@@ -1291,7 +1291,7 @@ function connectCMD(connId) {
     // Suppress duplicate — onRawData handles IPC
   });
 
-  pty.onExit(() => {
+  pty.onExit(({ exitCode, reason }) => {
     cmdConnections.delete(connId);
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Command Prompt exited]\r\n');
     if (logId) closeSessionLog(logId);
@@ -1699,7 +1699,7 @@ function startWebBridgeServer(cfg) {
     const ip = req.socket.remoteAddress || 'unknown';
     log('WebBridge: client connected from', ip, 'id:', clientId);
 
-    webBridgeClients.set(clientId, { ws, ip, sessions: new Set(), connections: new Set() });
+    webBridgeClients.set(clientId, { ws, ip, sessions: new Set(), connections: new Set(), authenticated: false });
 
     ws.on('message', async (data) => {
       try {
@@ -1743,9 +1743,6 @@ function startWebBridgeServer(cfg) {
     ws.on('error', (e) => {
       log('WebBridge: socket error:', e.message);
     });
-
-    // Send welcome message
-    ws.send(JSON.stringify({ type: 'connected', clientId }));
   });
 
   webBridgeServer.on('error', (e) => {
@@ -1761,6 +1758,10 @@ function stopWebBridgeServer() {
     webBridgeServer = null;
     log('WebBridge server stopped');
   }
+}
+
+function generateToken() {
+  return crypto.randomBytes(32).toString('hex');
 }
 
 // ── Web UI HTTP Server (for browser access) ──────────────────────────────────
@@ -1990,12 +1991,27 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       }
 
       // App info
-      case 'app:getInfo':
+      case 'app:getInfo': {
+        const nets = os.networkInterfaces();
+        let lanIp = '127.0.0.1';
+        for (const name of Object.keys(nets)) {
+          for (const net of nets[name]) {
+            if (net.family === 'IPv4' && !net.internal) {
+              lanIp = net.address;
+              break;
+            }
+          }
+          if (lanIp !== '127.0.0.1') break;
+        }
         return {
           version: app.getVersion(),
           webBridgeClients: webBridgeClients.size,
           webBridgeEnabled: true,
+          lanIp: lanIp,
+          webUiPort: 9383,
+          webBridgePort: 9382,
         };
+      }
 
       // Connection management
       case 'loadConnections':
@@ -2025,6 +2041,61 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
         return 'invalid id';
 
+      // WebBridge config
+      case 'webBridge:getConfig': {
+        const connectedIps = [];
+        for (const [, cl] of webBridgeClients) {
+          if (cl.authenticated) connectedIps.push(cl.ip);
+        }
+        const nets2 = os.networkInterfaces();
+        let lanIp2 = '127.0.0.1';
+        for (const name of Object.keys(nets2)) {
+          for (const net of nets2[name]) {
+            if (net.family === 'IPv4' && !net.internal) {
+              lanIp2 = net.address;
+              break;
+            }
+          }
+          if (lanIp2 !== '127.0.0.1') break;
+        }
+        return {
+          enabled: appConfig.webBridge?.enabled ?? true,
+          token: appConfig.webBridge?.token ?? null,
+          port: appConfig.webBridge?.port || 9382,
+          connectedIps,
+          lanIp: lanIp2,
+        };
+      }
+      case 'webBridge:setEnabled': {
+        // IPC: data is the boolean directly; WebBridge: data is wrapped in object
+        const enabled = (typeof data === 'boolean') ? data : (data && typeof data.enabled === 'boolean' ? data.enabled : null);
+        if (enabled === null) return { ok: false, error: 'enabled boolean required' };
+        if (!appConfig.webBridge) appConfig.webBridge = {};
+        appConfig.webBridge.enabled = enabled;
+        saveConfig(appConfig);
+        if (enabled) {
+          startWebBridgeServer(appConfig.webBridge);
+        } else {
+          stopWebBridgeServer();
+        }
+        return { ok: true };
+      }
+      case 'webBridge:regenerateToken': {
+        const newToken = generateToken();
+        if (!appConfig.webBridge) appConfig.webBridge = {};
+        appConfig.webBridge.token = newToken;
+        saveConfig(appConfig);
+        return newToken;
+      }
+      case 'webBridge:setToken': {
+        const t = (typeof data === 'string') ? data : (data && typeof data.token === 'string' ? data.token : null);
+        if (!t || t.length < 8) return { ok: false, error: 'Token must be at least 8 characters' };
+        if (!appConfig.webBridge) appConfig.webBridge = {};
+        appConfig.webBridge.token = t;
+        saveConfig(appConfig);
+        return { ok: true };
+      }
+
       // Control commands - delegate to handleControlCommand
       default:
         return handleControlCommand({ cmd: action, args: [data] });
@@ -2038,6 +2109,21 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 async function handleWebBridgeMessage(clientId, msg, ws) {
   const { type, action, sessionId, data } = msg;
   const client = webBridgeClients.get(clientId);
+
+  // Auth gate: require valid token on first message
+  if (!client.authenticated) {
+    const token = appConfig.webBridge?.token;
+    if (type === 'auth' && msg.token === token) {
+      client.authenticated = true;
+      log('WebBridge: client authenticated, id:', clientId);
+      ws.send(JSON.stringify({ type: 'connected', clientId }));
+    } else {
+      log('WebBridge: auth failed from client', clientId);
+      ws.send(JSON.stringify({ type: 'error', error: 'Invalid token' }));
+      ws.close();
+    }
+    return;
+  }
 
   switch (type) {
     case 'invoke': {
@@ -5178,6 +5264,14 @@ async function handleControlCommand(req) {
 app.whenReady().then(() => {
   log('App ready');
 
+  // Ensure WebBridge token exists (generate on first run)
+  if (!appConfig.webBridge) appConfig.webBridge = { enabled: true, host: '0.0.0.0', port: 9382 };
+  if (!appConfig.webBridge.token) {
+    appConfig.webBridge.token = generateToken();
+    saveConfig(appConfig);
+    log('WebBridge token generated');
+  }
+
   // Ensure log directory exists on startup
   const logDir = getLogDir();
   if (!fs.existsSync(logDir)) {
@@ -5291,9 +5385,10 @@ ipcMain.handle('ps:disconnect', async (event, connId) => {
 
 // CMD
 ipcMain.handle('cmd:connect', async (event, { connId }) => {
-  log('CMD connect requested:', connId);
   try {
-    return await connectCMD(connId);
+    const result = await connectCMD(connId);
+    log('CMD connect result:', result);
+    return result;
   } catch (e) {
     log('CMD connect error:', e.message);
     return 'error: ' + e.message;
@@ -5301,7 +5396,6 @@ ipcMain.handle('cmd:connect', async (event, { connId }) => {
 });
 
 ipcMain.handle('cmd:execute', async (event, { connId, cmd }) => {
-  log('CMD execute for', connId, ':', JSON.stringify(cmd));
   const conn = cmdConnections.get(connId);
   if (conn && conn.pty) {
     try {
@@ -5970,6 +6064,19 @@ ipcMain.handle('plugin:openFolder', async () => {
 
 // Get app info (paths)
 ipcMain.handle('app:getInfo', async () => {
+  // Get the LAN IP address that other machines can use to reach this host
+  const nets = os.networkInterfaces();
+  let lanIp = '127.0.0.1';
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name]) {
+      if (net.family === 'IPv4' && !net.internal) {
+        lanIp = net.address;
+        break;
+      }
+    }
+    if (lanIp !== '127.0.0.1') break;
+  }
+
   return {
     exePath: app.isPackaged
       ? process.execPath
@@ -5981,7 +6088,80 @@ ipcMain.handle('app:getInfo', async () => {
     userDataPath: app.getPath('userData'),
     webBridgeClients: webBridgeClients.size,
     webBridgeEnabled: appConfig.webBridge?.enabled ?? true,
+    lanIp: lanIp,
+    webUiPort: 9383,
+    webBridgePort: 9382,
   };
+});
+
+// ============================================================
+// Settings API - WebBridge Management
+// ============================================================
+
+ipcMain.handle('webBridge:getConfig', async () => {
+  // Collect connected client IPs
+  const connectedIps = [];
+  for (const [, client] of webBridgeClients) {
+    if (client.authenticated) {
+      connectedIps.push(client.ip);
+    }
+  }
+  // Get LAN IP
+  const nets = os.networkInterfaces();
+  let lanIp = '127.0.0.1';
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name]) {
+      if (net.family === 'IPv4' && !net.internal) {
+        lanIp = net.address;
+        break;
+      }
+    }
+    if (lanIp !== '127.0.0.1') break;
+  }
+
+  return {
+    enabled: appConfig.webBridge?.enabled ?? true,
+    token: appConfig.webBridge?.token ?? null,
+    port: appConfig.webBridge?.port || 9382,
+    connectedIps,
+    lanIp,
+  };
+});
+
+ipcMain.handle('webBridge:setEnabled', async (event, enabled) => {
+  log('webBridge:setEnabled', enabled);
+  if (!appConfig.webBridge) appConfig.webBridge = {};
+  appConfig.webBridge.enabled = enabled;
+  saveConfig(appConfig);
+
+  if (enabled) {
+    startWebBridgeServer(appConfig.webBridge);
+  } else {
+    stopWebBridgeServer();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle('webBridge:regenerateToken', async () => {
+  const newToken = generateToken();
+  log('webBridge:regenerateToken');
+  if (!appConfig.webBridge) appConfig.webBridge = {};
+  appConfig.webBridge.token = newToken;
+  saveConfig(appConfig);
+  return newToken;
+});
+
+ipcMain.handle('webBridge:setToken', async (event, token) => {
+  // IPC: token is first arg; WebBridge: token is in data.token
+  const t = (typeof token === 'string') ? token : (token && typeof token.token === 'string' ? token.token : null);
+  if (!t || typeof t !== 'string' || t.length < 8) {
+    return { ok: false, error: 'Token must be at least 8 characters' };
+  }
+  log('webBridge:setToken');
+  if (!appConfig.webBridge) appConfig.webBridge = {};
+  appConfig.webBridge.token = t;
+  saveConfig(appConfig);
+  return { ok: true };
 });
 
 // ============================================================

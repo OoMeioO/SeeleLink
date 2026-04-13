@@ -194,6 +194,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Platform Info
   controlPlatformInfo: () => ipcRenderer.invoke('control:platform:info'),
 
+  // ── WebBridge Management ──────────────────────────────────────────────
+  webBridgeGetConfig: () => ipcRenderer.invoke('webBridge:getConfig'),
+  webBridgeSetEnabled: (enabled) => ipcRenderer.invoke('webBridge:setEnabled', enabled),
+  webBridgeRegenerateToken: () => ipcRenderer.invoke('webBridge:regenerateToken'),
+  webBridgeSetToken: (token) => ipcRenderer.invoke('webBridge:setToken', token),
+
   // ── Android Network Discovery ──────────────────────────────────────────
   // Get local machine IP addresses
   androidGetLocalIp: () => ipcRenderer.invoke('android:getLocalIp'),

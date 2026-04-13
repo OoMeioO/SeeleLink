@@ -68,6 +68,7 @@ export default function App() {
   const [activeConnTabId, setActiveConnTabId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   // Android page state - lifted here so it survives tab switches
   const [androidTabs, setAndroidTabs] = useState<ConnectionTab[]>([]);
@@ -90,20 +91,44 @@ export default function App() {
     }
 
     // Otherwise, we're in browser mode - use WebBridge API
-    // Get WebBridge URL from query param or use default
+    // Get WebBridge URL and token from query params
     const params = new URLSearchParams(window.location.search);
-    const wsUrl = params.get('ws') || 'ws://localhost:9382';
-    console.log('[App] Browser mode detected, connecting to WebBridge:', wsUrl);
+    const wsToken = params.get('token') || '';
+    let wsUrl = params.get('ws');
+    if (!wsUrl) {
+      // Derive WebBridge URL from current page hostname
+      // e.g., if accessing http://192.168.137.1:9383, connect to ws://192.168.137.1:9382
+      const host = window.location.hostname;
+      wsUrl = `ws://${host}:9382`;
+    }
+
+    // Token is required - no token means no access
+    if (!wsToken) {
+      setAuthError('No token provided. Please use a URL with a valid token from Settings → WebBridge.');
+      return;
+    }
+
+    console.log('[App] Browser mode detected, connecting to WebBridge:', wsUrl, 'token: provided');
 
     // Dynamically import and initialize webAPI
-    import('./webAPI').then(({ createWebAPI }) => {
-      const api = createWebAPI(wsUrl);
+    import('./webAPI').then(async ({ createWebAPI, getWebAPI }) => {
+      const api = createWebAPI(wsUrl, wsToken);
       // @ts-ignore - we're setting a runtime property
       window.electronAPI = api;
-      setApiReady(true);
-      console.log('[App] WebBridge API initialized');
+      // Wait for auth to succeed or fail
+      const instance = getWebAPI();
+      if (instance) {
+        try {
+          await instance.connect(wsUrl, wsToken);
+          setApiReady(true);
+          console.log('[App] WebBridge API initialized and authenticated');
+        } catch (err: any) {
+          setAuthError(err?.message || 'Authentication failed. Invalid token.');
+        }
+      }
     }).catch(err => {
       console.error('[App] Failed to initialize WebBridge API:', err);
+      setAuthError('Failed to connect to WebBridge server.');
     });
   }, []);
 
@@ -541,11 +566,25 @@ export default function App() {
   return (
     <div style={styles.container}>
       {/* Loading screen when API is not ready in browser mode */}
-      {!apiReady && !window.electronAPI && (
+      {!apiReady && !window.electronAPI && !authError && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
           <Activity size={48} style={{ color: colors.primary, animation: 'pulse 1.5s infinite' }} />
           <div style={{ fontSize: 14, color: colors.textSecondary }}>Connecting to WebBridge...</div>
           <div style={{ fontSize: 11, color: colors.textTertiary }}>ws://localhost:9382</div>
+        </div>
+      )}
+
+      {/* Auth error screen - blocks access without valid token */}
+      {authError && (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
+          <div style={{ fontSize: 48 }}>🔒</div>
+          <div style={{ fontSize: 18, fontWeight: 600, color: colors.text }}>Access Denied</div>
+          <div style={{ fontSize: 13, color: colors.textSecondary, textAlign: 'center', maxWidth: 360, lineHeight: 1.6 }}>
+            {authError}
+          </div>
+          <div style={{ fontSize: 12, color: colors.textTertiary, marginTop: 8 }}>
+            Token is required to access SeeleLink Web UI.
+          </div>
         </div>
       )}
 
@@ -845,64 +884,244 @@ function SessionLogSettings() {
 function WebBridgeSettings() {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
-  const [connectedClients, setConnectedClients] = React.useState(0);
-  const isElectron = typeof window !== 'undefined' && window.navigator.userAgent.includes('Electron');
+  const [wbEnabled, setWbEnabled] = React.useState(true);
+  const [wbToken, setWbToken] = React.useState<string>('');
+  const [tokenInput, setTokenInput] = React.useState<string>('');
+  const [connectedIps, setConnectedIps] = React.useState<string[]>([]);
+  const [lanIp, setLanIp] = React.useState<string>('');
+  const [wsConnected, setWsConnected] = React.useState(false);
+  const [copied, setCopied] = React.useState<string | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const [saveMsg, setSaveMsg] = React.useState<string | null>(null);
 
-  React.useEffect(() => {
-    // Poll for connected clients count every 5 seconds
-    const interval = setInterval(async () => {
-      try {
-        const info = await window.electronAPI?.appGetInfo?.();
-        if (info && info.webBridgeClients !== undefined) {
-          setConnectedClients(info.webBridgeClients);
-        }
-      } catch (e) {
-        // Ignore errors
+  const loadConfig = React.useCallback(async () => {
+    try {
+      const cfg = await window.electronAPI?.webBridgeGetConfig?.();
+      if (cfg) {
+        setWbEnabled(cfg.enabled ?? true);
+        setWbToken(cfg.token ?? '');
+        setConnectedIps(cfg.connectedIps ?? []);
+        setLanIp(cfg.lanIp ?? '');
       }
-    }, 5000);
-    return () => clearInterval(interval);
+    } catch (e) { /* ignore */ }
   }, []);
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text).catch(() => {});
+  React.useEffect(() => {
+    loadConfig();
+    const interval = setInterval(loadConfig, 3000);
+    return () => clearInterval(interval);
+  }, [loadConfig]);
+
+  // Sync tokenInput when wbToken changes externally
+  React.useEffect(() => {
+    setTokenInput(wbToken);
+  }, [wbToken]);
+
+  // Detect WebBridge connection status
+  React.useEffect(() => {
+    const check = () => setWsConnected(!!window.electronAPI);
+    check();
+    window.addEventListener('seelelink:connected', check);
+    return () => window.removeEventListener('seelelink:connected', check);
+  }, []);
+
+  const copyToClipboard = (text: string, key: string) => {
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(key);
+      setTimeout(() => setCopied(null), 1500);
+    }).catch(() => {});
   };
+
+  const handleToggle = async (enabled: boolean) => {
+    setWbEnabled(enabled);
+    await window.electronAPI?.webBridgeSetEnabled?.(enabled);
+    await loadConfig();
+  };
+
+  const handleSaveToken = async () => {
+    const t = tokenInput.trim();
+    if (!t || t.length < 8) {
+      setSaveMsg('Token 长度至少 8 个字符');
+      setTimeout(() => setSaveMsg(null), 3000);
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await window.electronAPI?.webBridgeSetToken?.(t);
+      if (result && result.ok === false) {
+        setSaveMsg(result.error || '保存失败');
+      } else {
+        setWbToken(t);
+        setSaveMsg('保存成功');
+      }
+    } catch (e) {
+      setSaveMsg('保存失败');
+    } finally {
+      setSaving(false);
+      setTimeout(() => setSaveMsg(null), 3000);
+    }
+  };
+
+  const handleRegenerateToken = async () => {
+    const newToken = await window.electronAPI?.webBridgeRegenerateToken?.();
+    if (newToken) {
+      setWbToken(newToken);
+      setTokenInput(newToken);
+      setSaveMsg('已重置');
+      setTimeout(() => setSaveMsg(null), 3000);
+    }
+  };
+
+  const localHttp = `http://localhost:9383/?token=${wbToken}`;
+  const lanHttp = lanIp ? `http://${lanIp}:9383/?token=${wbToken}` : null;
+  const statusOk = wbEnabled && wsConnected;
+  const statusWarn = wbEnabled && !wsConnected;
+  const statusOff = !wbEnabled;
+
+  const subCardStyle = (dim: boolean) => ({
+    marginTop: 8,
+    padding: '8px 12px',
+    backgroundColor: colors.bgSecondary,
+    borderRadius: 6,
+    opacity: dim ? 0.5 : 1,
+  });
+
+  const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 };
 
   return (
     <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Globe size={16} style={{ color: colors.textSecondary, verticalAlign: 'middle' }} />
           <div>
             <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>WebBridge</div>
-            <div style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>ws://localhost:9382</div>
+            <div style={{ fontSize: 11, marginTop: 2 }}>
+              {statusOk && <span style={{ color: colors.success }}>已连接</span>}
+              {statusWarn && <span style={{ color: colors.warning || '#f59e0b' }}>未连接（服务开启但无客户端）</span>}
+              {statusOff && <span style={{ color: colors.textTertiary }}>已关闭</span>}
+            </div>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, backgroundColor: colors.success + '22', color: colors.success }}>Enabled</span>
-          {connectedClients > 0 && (
+          <button
+            type="button"
+            onClick={() => handleToggle(!wbEnabled)}
+            style={{
+              height: 24,
+              padding: '0 10px',
+              fontSize: 11,
+              borderRadius: 4,
+              border: `1px solid ${wbEnabled ? colors.success : colors.border}`,
+              backgroundColor: wbEnabled ? colors.success + '22' : colors.bg,
+              color: wbEnabled ? colors.success : colors.textTertiary,
+              cursor: 'pointer',
+              fontWeight: 500,
+            }}
+          >
+            {wbEnabled ? '关闭' : '开启'}
+          </button>
+          {wbEnabled && connectedIps.length > 0 && (
             <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, backgroundColor: colors.primary + '22', color: colors.primary }}>
-              {connectedClients} client{connectedClients !== 1 ? 's' : ''}
+              {connectedIps.length} 连接
             </span>
           )}
         </div>
       </div>
 
-      {/* Web UI Access - always show in both Electron and Browser */}
-      <div style={{ marginTop: 12, padding: '8px 12px', backgroundColor: colors.bgSecondary, borderRadius: 6 }}>
-        <div style={{ fontSize: 12, fontWeight: 500, color: colors.text, marginBottom: 6 }}>Web UI 访问 / Web UI Access</div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.primary }}>http://localhost:9383</code>
-          <button
-            type="button"
-            title="Copy URL"
-            onClick={() => copyToClipboard('http://localhost:9383')}
-            style={{ ...styles.button, height: 22, padding: '0 8px', fontSize: 10, display: 'flex', alignItems: 'center', gap: 3 }}
-          >
-            <span style={{ fontSize: 10 }}>复制</span>
+      {/* Connected IPs */}
+      {wbEnabled && connectedIps.length > 0 && (
+        <div style={{ marginBottom: 8 }}>
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginBottom: 4 }}>已连接 IP</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {connectedIps.map((ip, i) => (
+              <span key={i} style={{
+                fontSize: 11,
+                padding: '2px 8px',
+                borderRadius: 4,
+                backgroundColor: colors.success + '22',
+                color: colors.success,
+                border: `1px solid ${colors.success}44`,
+              }}>
+                {ip}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* HTTP URLs — always shown */}
+      <div style={subCardStyle(statusOff)}>
+        <div style={{ fontSize: 11, fontWeight: 500, color: colors.text, marginBottom: 6 }}>HTTP 访问地址（浏览器直接打开）</div>
+        <div style={rowStyle}>
+          <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.textSecondary, flex: 1 }}>本机: {localHttp}</code>
+          <button type="button" onClick={() => copyToClipboard(localHttp, 'lh')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+            {copied === 'lh' ? '✓' : '复制'}
           </button>
         </div>
-        <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
-          在浏览器中打开此地址访问 SeeleLink Web UI / Open this URL in browser to access SeeleLink Web UI
+        {lanHttp && lanHttp !== localHttp && (
+          <div style={rowStyle}>
+            <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.primary, flex: 1 }}>局域网: {lanHttp}</code>
+            <button type="button" onClick={() => copyToClipboard(lanHttp, 'lws-h')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+              {copied === 'lws-h' ? '✓' : '复制'}
+            </button>
+          </div>
+        )}
+        {statusOff && (
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+            服务已关闭，请先开启
+          </div>
+        )}
+        {wbEnabled && (
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+            直接粘贴上方地址到浏览器即可访问，token 已包含在地址中
+          </div>
+        )}
+      </div>
+
+      {/* Token 管理 */}
+      <div style={subCardStyle(false)}>
+        <div style={{ fontSize: 11, fontWeight: 500, color: colors.text, marginBottom: 6 }}>Token 配置</div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
+          <input
+            type="text"
+            value={tokenInput}
+            onChange={e => setTokenInput(e.target.value)}
+            placeholder="输入 token（至少 8 个字符）"
+            style={{
+              flex: 1,
+              padding: '4px 8px',
+              fontSize: 11,
+              backgroundColor: colors.bg,
+              color: colors.text,
+              border: `1px solid ${saveMsg && saveMsg.includes('失败') ? '#f87171' : colors.border}`,
+              borderRadius: 4,
+              outline: 'none',
+            }}
+          />
+          <button
+            type="button"
+            onClick={handleSaveToken}
+            disabled={saving}
+            style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11 }}
+          >
+            {saving ? '保存中...' : '保存'}
+          </button>
+          <button
+            type="button"
+            onClick={handleRegenerateToken}
+            style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11, color: colors.warning || '#f59e0b' }}
+          >
+            重置
+          </button>
+        </div>
+        {saveMsg && (
+          <div style={{ fontSize: 10, color: saveMsg.includes('成功') ? colors.success : '#f87171', marginBottom: 4 }}>
+            {saveMsg}
+          </div>
+        )}
+        <div style={{ fontSize: 10, color: colors.textTertiary }}>
+          修改后旧的 WebSocket 地址失效，请重新复制
         </div>
       </div>
     </div>

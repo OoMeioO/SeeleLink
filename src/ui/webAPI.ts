@@ -146,6 +146,12 @@ interface WebAPI {
   connect: (url: string) => Promise<void>;
   disconnect: () => void;
   isConnected: () => boolean;
+
+  // --- WebBridge ---
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
+  webBridgeRegenerateToken: () => Promise<string>;
+  webBridgeSetToken: (token: string) => Promise<void>;
 }
 
 type MessageHandler = (data: any) => void;
@@ -154,6 +160,7 @@ type ResponseHandler = (result: any) => void;
 class WebAPIClient {
   private ws: WebSocket | null = null;
   private url: string = '';
+  private token: string = '';
   private clientId: number | null = null;
   private connected: boolean = false;
   private pendingRequests: Map<string, ResponseHandler> = new Map();
@@ -161,21 +168,23 @@ class WebAPIClient {
   private messageIdCounter: number = 1;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect: boolean = true;
+  private authResolve: ((() => void) & { reject?: (e: Error) => void }) | null = null;
 
-  connect(url: string): Promise<void> {
+  connect(url: string, token: string = ''): Promise<void> {
     return new Promise((resolve, reject) => {
       this.url = url;
+      this.token = token;
       this.shouldReconnect = true;
+      // Store resolve so auth phase can call it
+      this.authResolve = Object.assign(resolve, { reject });
 
       try {
         this.ws = new WebSocket(url);
 
         this.ws.onopen = () => {
-          console.log('[WebAPI] Connected to WebBridge');
-          this.connected = true;
-          // Dispatch event to notify that we reconnected - useful for refreshing state
-          window.dispatchEvent(new CustomEvent('seelelink:connected'));
-          resolve();
+          console.log('[WebAPI] Connected to WebBridge, sending token...');
+          // Send token as first message for authentication
+          this.ws!.send(JSON.stringify({ type: 'auth', token: this.token }));
         };
 
         this.ws.onmessage = (event) => {
@@ -189,6 +198,7 @@ class WebAPIClient {
 
         this.ws.onclose = () => {
           console.log('[WebAPI] Disconnected from WebBridge');
+          const wasConnected = this.connected;
           this.connected = false;
           this.clientId = null;
 
@@ -198,11 +208,17 @@ class WebAPIClient {
           }
           this.pendingRequests.clear();
 
+          // Reject pending auth if we were never authenticated
+          if (this.authResolve && !this.connected) {
+            this.authResolve.reject?.(new Error('Authentication failed'));
+            this.authResolve = null;
+          }
+
           // Attempt reconnect if should
           if (this.shouldReconnect) {
             console.log('[WebAPI] Reconnecting in 3 seconds...');
             this.reconnectTimer = setTimeout(() => {
-              this.connect(this.url).catch(() => {});
+              this.connect(this.url, this.token).catch(() => {});
             }, 3000);
           }
         };
@@ -210,7 +226,8 @@ class WebAPIClient {
         this.ws.onerror = (error) => {
           console.error('[WebAPI] WebSocket error:', error);
           if (!this.connected) {
-            reject(new Error('Failed to connect to WebBridge'));
+            this.authResolve?.reject?.(new Error('Failed to connect to WebBridge'));
+            this.authResolve = null;
           }
         };
       } catch (e) {
@@ -237,10 +254,13 @@ class WebAPIClient {
   }
 
   private handleMessage(msg: any) {
-    // Handle connection confirmation
+    // Handle connection confirmation (after auth)
     if (msg.type === 'connected') {
       this.clientId = msg.clientId;
-      console.log('[WebAPI] Assigned client ID:', this.clientId);
+      this.connected = true;
+      console.log('[WebAPI] Authenticated, client ID:', this.clientId);
+      window.dispatchEvent(new CustomEvent('seelelink:connected'));
+      if (this.authResolve) { this.authResolve(); this.authResolve = null; }
       return;
     }
 
@@ -293,17 +313,17 @@ class WebAPIClient {
 
   private sendMessage(type: string, action: string, data: any = {}): Promise<any> {
     return new Promise((resolve, reject) => {
-      // Wait for connection if not yet connected
+      // Wait for authenticated connection before sending
       const waitForConnection = () => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN && this.connected) {
           this.sendMessageInternal(type, action, data, resolve, reject);
-        } else if (!this.ws || this.ws.readyState === WebSocket.CLOSED) {
-          // Try to reconnect
-          this.connect(this.url).then(() => {
+        } else if (!this.ws || this.ws.readyState === WebSocket.CLOSED || !this.connected) {
+          // Try to reconnect with token
+          this.connect(this.url, this.token).then(() => {
             this.sendMessageInternal(type, action, data, resolve, reject);
           }).catch(reject);
         } else {
-          // CONNECTING or CLOSING - wait a bit and check again
+          // CONNECTING - wait a bit and check again
           setTimeout(waitForConnection, 100);
         }
       };
@@ -776,20 +796,43 @@ class WebAPIClient {
   }
 
   // --- App Info ---
-  async appGetInfo(): Promise<{ version: string; webBridgeClients: number; webBridgeEnabled: boolean }> {
+  async appGetInfo(): Promise<{
+    version: string;
+    webBridgeClients: number;
+    webBridgeEnabled: boolean;
+    lanIp: string;
+    webUiPort: number;
+    webBridgePort: number;
+  }> {
     return this.sendMessage('invoke', 'app:getInfo', {});
+  }
+
+  // --- WebBridge (IPC bypass — these go through main process IPC, not WebBridge) ---
+  // Note: These are only available in Electron mode; in browser mode they fail silently.
+  // The Settings component always runs in Electron renderer, so it's fine.
+  async webBridgeGetConfig(): Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }> {
+    return this.sendMessage('invoke', 'webBridge:getConfig', {});
+  }
+  async webBridgeSetEnabled(enabled: boolean): Promise<void> {
+    return this.sendMessage('invoke', 'webBridge:setEnabled', enabled);
+  }
+  async webBridgeRegenerateToken(): Promise<string> {
+    return this.sendMessage('invoke', 'webBridge:regenerateToken', {});
+  }
+  async webBridgeSetToken(token: string): Promise<void> {
+    return this.sendMessage('invoke', 'webBridge:setToken', token);
   }
 }
 
 // Singleton instance
 let webAPIInstance: WebAPIClient | null = null;
 
-export function createWebAPI(wsUrl: string = 'ws://localhost:9382'): WebAPI {
+export function createWebAPI(wsUrl: string = 'ws://localhost:9382', token: string = ''): WebAPI {
   if (!webAPIInstance) {
     webAPIInstance = new WebAPIClient();
   }
   // Initiate connection (non-blocking)
-  webAPIInstance.connect(wsUrl).catch(console.error);
+  webAPIInstance.connect(wsUrl, token).catch(console.error);
   return webAPIInstance as unknown as WebAPI;
 }
 
@@ -802,4 +845,12 @@ export function disconnectWebAPI(): void {
     webAPIInstance.disconnect();
     webAPIInstance = null;
   }
+}
+
+export function reconnectWebAPI(wsUrl: string, token: string): WebAPI {
+  if (webAPIInstance) {
+    webAPIInstance.disconnect();
+    webAPIInstance = null;
+  }
+  return createWebAPI(wsUrl, token);
 }

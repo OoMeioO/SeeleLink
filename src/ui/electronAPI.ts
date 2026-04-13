@@ -134,6 +134,25 @@ export interface ElectronAPI {
 
   // --- Console ---
   consoleLog: (...args: unknown[]) => void;
+
+  // --- App Info ---
+  appGetInfo: () => Promise<{
+    exePath: string;
+    mdPath: string;
+    version: string;
+    userDataPath: string;
+    webBridgeClients: number;
+    webBridgeEnabled: boolean;
+    lanIp: string;
+    webUiPort: number;
+    webBridgePort: number;
+  }>;
+
+  // --- WebBridge ---
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
+  webBridgeRegenerateToken: () => Promise<string>;
+  webBridgeSetToken: (token: string) => Promise<void>;
 }
 
 declare global {
