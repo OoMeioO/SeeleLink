@@ -1274,27 +1274,69 @@ function connectCMD(connId) {
 
   const logId = createSessionLog('bash', `Bash_${connId}`);
 
-  // Use ConPTY for Windows CMD (better terminal emulation, no extra dependencies needed)
-  const env = { ...process.env };
-  const pty = ptyLib.spawn('cmd.exe', [], {
-    name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(), env, conpty: true,
+  // Find Git Bash using `where bash` (Windows native, more reliable than cygpath)
+  let bashPath = 'bash';
+  try {
+    const { execSync } = require('child_process');
+    const whereOut = execSync('where bash 2>/dev/null', { encoding: 'utf8', timeout: 5000, shell: true }).trim().split('\n')[0];
+    if (whereOut && require('fs').existsSync(whereOut.trim())) {
+      bashPath = whereOut.trim();
+    }
+  } catch (e) {
+    // where failed, try direct paths
+    const possiblePaths = [
+      'E:\\workspace\\tools\\Git\\Git\\usr\\bin\\bash.exe',
+      'F:\\worksapce\\app\\Git\\usr\\bin\\bash.exe',
+      'C:\\Windows\\System32\\bash.exe',
+      'C:\\Program Files\\Git\\bin\\bash.exe',
+      'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
+    ];
+    for (const p of possiblePaths) {
+      try {
+        if (require('fs').existsSync(p)) {
+          bashPath = p;
+          break;
+        }
+      } catch (e2) { /* ignore */ }
+    }
+  }
+
+  log('Using bash at:', bashPath);
+
+  // Git Bash uses MSYS2, does not support ConPTY, use WinPTY mode (conpty: false)
+  // Set LC_ALL=en_US.UTF-8 / LANG=en_US.UTF-8 to ensure UTF-8 output
+  // Set a simple PS1 to avoid special character rendering issues in hostname
+  const env = {
+    ...process.env,
+    LC_ALL: 'en_US.UTF-8',
+    LANG: 'en_US.UTF-8',
+    MSYS: 'enablewjdriver',  // Enable wide character support
+    PS1: '\\u@\\h:\\w\\$ ',  // Simple prompt: user@host:path$
+  };
+  const pty = ptyLib.spawn(bashPath, ['--login', '-i'], {
+    name: 'xterm-256color',
+    cols: 120, rows: 30,
+    cwd: os.homedir(),
+    env,
+    conpty: false,  // Git Bash doesn't support ConPTY
   });
 
-  // ConPTY outputs UTF-8 directly; onRawData gets raw buffer for direct UTF-8 decode
-  pty.onRawData((chunk) => {
-    const data = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+  // node-pty's outSocket.setEncoding('utf8') handles decoding
+  pty.onData((data) => {
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, data);
     if (logId) writeSessionLog(logId, 'receive', data);
-  });
-  // onData echo: keep terminal component happy but don't duplicate to IPC
-  pty.onData((data) => {
-    // Suppress duplicate — onRawData handles IPC
+    // Forward to WebBridge client if this connection is owned by one
+    const wbClientId = webBridgeOwnedConnections.get(connId);
+    if (wbClientId) sendToWebBridgeByConnId(connId, 'data', data);
   });
 
-  pty.onExit(({ exitCode, reason }) => {
+  pty.onExit(() => {
     cmdConnections.delete(connId);
-    if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Command Prompt exited]\r\n');
+    webBridgeOwnedConnections.delete(connId);
+    if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Bash exited]\r\n');
     if (logId) closeSessionLog(logId);
+    // Notify WebBridge client
+    sendToWebBridgeByConnId(connId, 'data', '\r\n[Bash exited]\r\n');
   });
   cmdConnections.set(connId, { pty, connId, logId });
   return Promise.resolve('connected');
