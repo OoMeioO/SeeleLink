@@ -764,6 +764,7 @@ function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, onAdd, o
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
+  const coloredBtn = modalBtn;
   const [name, setName] = useState('');
   const [connType, setConnType] = useState<'usb-serial' | 'usb-adb' | 'network-adb'>('usb-adb');
   const [port, setPort] = useState('');
@@ -828,6 +829,7 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
+  const coloredBtn = modalBtn;
   const [name, setName] = useState(initial?.name || '');
   const [category, setCategory] = useState(initial?.category || '');
   const [deviceTypeId, setDeviceTypeId] = useState(initial?.deviceTypeId || '');
@@ -895,6 +897,7 @@ function AddTypeModal({ initial, onAdd, onClose }: {
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
+  const coloredBtn = modalBtn;
   const [name, setName] = useState(initial?.name || '');
   const [category, setCategory] = useState(initial?.category || '');
   const [description, setDescription] = useState(initial?.description || '');
@@ -925,6 +928,7 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
+  const coloredBtn = modalBtn;
   const [name, setName] = useState('');
   const [deviceId, setDeviceId] = useState(devices[0]?.id || '');
   const [steps, setSteps] = useState<{ commandId: string; delayMs: number }[]>([]);
@@ -979,12 +983,13 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
 // ============================================================
 
 function Modal({ title, onClose, theme, children }: { title: string; onClose: () => void; theme: Theme; children: React.ReactNode }) {
+  const tc = theme.colors;
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
       onClick={onClose}>
-      <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 20, width: 420, maxHeight: '80vh', overflow: 'auto' }}
+      <div style={{ background: tc.bgSecondary, border: `1px solid ${tc.border}`, borderRadius: 8, padding: 20, width: 420, maxHeight: '80vh', overflow: 'auto' }}
         onClick={e => e.stopPropagation()}>
-        <div style={{ fontWeight: 600, fontSize: 15, color: colors.text, marginBottom: 16 }}>{title}</div>
+        <div style={{ fontWeight: 600, fontSize: 15, color: tc.text, marginBottom: 16 }}>{title}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>
       </div>
     </div>
@@ -1009,12 +1014,13 @@ function ModalFooter({ children }: { children: React.ReactNode }) {
 }
 
 function inputStyle(theme: Theme): React.CSSProperties {
+  const tc = theme.colors;
   return {
     width: '100%',
     padding: '8px 10px',
-    background: colors.bg,
-    color: colors.text,
-    border: `1px solid ${colors.border}`,
+    background: tc.bg,
+    color: tc.text,
+    border: `1px solid ${tc.border}`,
     borderRadius: 4,
     fontSize: 13,
     outline: 'none',
@@ -1022,11 +1028,22 @@ function inputStyle(theme: Theme): React.CSSProperties {
   };
 }
 
+// Module-level button helper for sub-modals (auto-contrast text on colored bg).
+// Mirrors the component-scoped coloredBtn in IRPage for modules that can't
+// see that closure scope.
+function modalBtn(bg: string, extra?: React.CSSProperties): React.CSSProperties {
+  return {
+    padding: '6px 12px', background: bg, color: textColorForBg(bg),
+    border: '1px solid transparent', borderRadius: 4, cursor: 'pointer', fontSize: 12, ...extra,
+  };
+}
+
 function btnBase(theme: Theme): React.CSSProperties {
+  const tc = theme.colors;
   return {
     padding: '7px 16px',
-    color: colors.text,
-    border: `1px solid ${colors.border}`,
+    color: tc.text,
+    border: `1px solid ${tc.border}`,
     borderRadius: 4,
     cursor: 'pointer',
     fontSize: 13,

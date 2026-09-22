@@ -14,5 +14,9 @@ export function createSshAdapter(_options: ProtocolAdapterOptions): ProtocolAdap
       if (!window.electronAPI) return;
       electronAPI.sshDisconnect(_options.connId);
     },
+    resize: (cols: number, rows: number) => {
+      if (!window.electronAPI) return;
+      window.electronAPI.sshResize(_options.connId, cols, rows);
+    },
   };
 }

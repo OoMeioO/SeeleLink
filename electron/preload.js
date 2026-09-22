@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   psConnect: (connId) => ipcRenderer.invoke('ps:connect', { connId }),
   psExecute: (connId, cmd) => ipcRenderer.invoke('ps:execute', { connId, cmd }),
   psDisconnect: (connId) => ipcRenderer.invoke('ps:disconnect', connId),
+  psResize: (connId, cols, rows) => ipcRenderer.invoke('ps:resize', { connId, cols, rows }),
   onPsData: (connId, callback) => {
     const channel = 'ps:data:' + connId;
     ipcRenderer.removeAllListeners(channel);
@@ -20,6 +21,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   cmdExecute: (connId, cmd) => ipcRenderer.invoke('cmd:execute', { connId, cmd }),
   cmdDisconnect: (connId) => ipcRenderer.invoke('cmd:disconnect', connId),
   cmdReady: (connId) => ipcRenderer.invoke('cmd:ready', { connId }),
+  cmdResize: (connId, cols, rows) => ipcRenderer.invoke('cmd:resize', { connId, cols, rows }),
   onCmdData: (connId, callback) => {
     const channel = 'cmd:data:' + connId;
     console.log('[Preload] onCmdData setting up for:', channel);
@@ -34,6 +36,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sshConnect: (config) => ipcRenderer.invoke('ssh:connect', config),
   sshDisconnect: (connId) => ipcRenderer.invoke('ssh:disconnect', connId),
   sshExecute: (connId, cmd) => ipcRenderer.invoke('ssh:execute', { connId, cmd }),
+  sshResize: (connId, cols, rows) => ipcRenderer.invoke('ssh:resize', { connId, cols, rows }),
   onSshData: (connId, callback) => {
     const channel = 'ssh:data:' + connId;
     ipcRenderer.removeAllListeners(channel);
@@ -116,6 +119,46 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ADB commands
   execAdb: (args) => ipcRenderer.invoke('exec:adb', args),
   execAdbScreenshot: (deviceId) => ipcRenderer.invoke('exec:adb:screenshot', deviceId),
+
+  // FTP commands (browse/upload/download remote files)
+  ftpConnect: (params) => ipcRenderer.invoke('ftp:connect', params),
+  ftpDisconnect: (connId) => ipcRenderer.invoke('ftp:disconnect', { connId }),
+  ftpList: (connId, dir) => ipcRenderer.invoke('ftp:list', { connId, dir }),
+  ftpPwd: (connId) => ipcRenderer.invoke('ftp:pwd', { connId }),
+  ftpCwd: (connId, dir) => ipcRenderer.invoke('ftp:cwd', { connId, dir }),
+  ftpMkdir: (connId, dir) => ipcRenderer.invoke('ftp:mkdir', { connId, dir }),
+  ftpDelete: (connId, path) => ipcRenderer.invoke('ftp:delete', { connId, path }),
+  ftpUpload: (connId, localPath, remoteDir) => ipcRenderer.invoke('ftp:upload', { connId, localPath, remoteDir }),
+  ftpDownload: (connId, remotePath, localDir) => ipcRenderer.invoke('ftp:download', { connId, remotePath, localDir }),
+  onFtpProgress: (connId, callback) => {
+    const ch = 'ftp:progress:' + connId;
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_, data) => callback(data));
+  },
+
+  // ADB Bridge — expose local adb server to a remote Linux host via SSH tunnel
+  adbBridgeStatus: () => ipcRenderer.invoke('adb-bridge:status'),
+  adbBridgeStartServer: () => ipcRenderer.invoke('adb-bridge:start-server'),
+  adbBridgeStart: (cfg) => ipcRenderer.invoke('adb-bridge:start', cfg),
+  adbBridgeStop: () => ipcRenderer.invoke('adb-bridge:stop'),
+  adbBridgeTunnelStatus: () => ipcRenderer.invoke('adb-bridge:tunnel-status'),
+
+  // ── Operation Presets ──────────────────────────────────────────────────
+  // JSON-driven device operation "手法" registry (builtin + plugin presets).
+  presetsList: () => ipcRenderer.invoke('presets:list'),
+  presetsGet: (id) => ipcRenderer.invoke('presets:get', id),
+
+  // ── Log Sessions ──────────────────────────────────────────────────────
+  // Managed log capture storage: per-device session dirs, size rollover,
+  // global quota + cleanup, tag whitelist/blacklist filtering.
+  logSessionStart: (params) => ipcRenderer.invoke('log-session:start', params),
+  logSessionStop: (connId) => ipcRenderer.invoke('log-session:stop', connId),
+  logSessionList: () => ipcRenderer.invoke('log-session:list'),
+  logSessionCleanup: () => ipcRenderer.invoke('log-session:cleanup'),
+  logSessionDelete: (device, session) => ipcRenderer.invoke('log-session:delete', { device, session }),
+  logSessionOpen: (device, session) => ipcRenderer.invoke('log-session:open', { device, session }),
+  logSessionConfig: (cfg) => ipcRenderer.invoke('log-session:config', cfg),
+
   // Move mouse to window-relative coordinates
   windowMoveMouse: (x, y) => ipcRenderer.send('window:moveMouse', { x, y }),
   // Switch to a specific tab (e.g., 'settings', 'ssh', 'serial', etc.)

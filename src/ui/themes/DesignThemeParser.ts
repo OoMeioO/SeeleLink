@@ -13,7 +13,7 @@
  * 9. Agent Prompt Guide
  */
 
-import type { DesignTheme, DesignThemeColors } from './types';
+import type { DesignTheme, DesignThemeColors, DesignThemeFont } from './types';
 
 /**
  * Parse a DESIGN.md markdown content into a DesignTheme object
@@ -66,35 +66,6 @@ export function parseDesignMd(content: string, source: 'uploaded' | 'imported' =
  */
 function parseColorPalette(content: string): DesignThemeColors {
   const colors: DesignThemeColors = {};
-
-  // Common color extraction patterns
-  const colorPatterns: Array<[string, keyof DesignThemeColors]> = [
-    // Primary colors
-    [/(?:primary|accent)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'primary'],
-    [/(?:primary|accent)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{3,4})/i, 'primaryHover'],
-    [/(?:primary|accent)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{3,4})/i, 'primaryActive'],
-
-    // Background colors
-    [/(?:background|bg)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'bg'],
-    [/(?:background|bg)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{3,4})/i, 'bgSecondary'],
-    [/(?:background|bg)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{3,4})/i, 'bgTertiary'],
-
-    // Surface colors
-    [/(?:surface)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'surface'],
-
-    // Text colors
-    [/(?:text|foreground)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'text'],
-    [/(?:text\s+secondary|muted)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'textSecondary'],
-
-    // Border colors
-    [/(?:border)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'border'],
-
-    // Semantic colors
-    [/(?:success|green)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'success'],
-    [/(?:warning|yellow|amber)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'warning'],
-    [/(?:error|red)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'error'],
-    [/(?:danger)[\s:]+(?:rgba?\()?#?([0-9A-Fa-f]{6})/i, 'danger'],
-  ];
 
   // Extract hex colors from content
   const hexMatches = content.matchAll(/#([0-9A-Fa-f]{6})/g);
@@ -243,8 +214,8 @@ function applyDefaults(colors: DesignThemeColors): DesignThemeColors {
 /**
  * Parse typography from DESIGN.md content
  */
-function parseTypography(content: string) {
-  const font: DesignTheme['tokens'] extends { font: infer F } ? F : never = {
+function parseTypography(content: string): NonNullable<DesignTheme['tokens']['font']> {
+  const font: DesignThemeFont = {
     family: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
     size: { xs: 11, sm: 12, md: 13, lg: 14, xl: 16 },
   };

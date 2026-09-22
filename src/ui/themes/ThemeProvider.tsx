@@ -95,6 +95,17 @@ function applyDesignThemeColors(
   return result;
 }
 
+/** Default visual tokens (elegance layer): soft shadows, glow, motion. */
+export const defaultVisuals = {
+  shadows: {
+    sm: '0 1px 3px rgba(0,0,0,0.35)',
+    md: '0 4px 16px rgba(0,0,0,0.35)',
+    lg: '0 12px 40px rgba(0,0,0,0.45)',
+  },
+  glow: '0 0 24px rgba(74,158,255,0.35)',
+  transition: '0.15s cubic-bezier(0.2, 0, 0, 1)',
+};
+
 /** Get theme from design theme */
 function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
   if (!designTheme) return defaultTheme;
@@ -106,11 +117,11 @@ function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
     ? applyDesignThemeColors(base.colors, designTheme.tokens.colors)
     : base.colors;
 
-  // Apply design theme spacing (with defaults)
-  const spacing = designTheme.tokens.spacing || base.spacing;
+  // Apply design theme spacing (merge with base so all keys present)
+  const spacing = { ...base.spacing, ...designTheme.tokens.spacing };
 
-  // Apply design theme radius (with defaults)
-  const radius = designTheme.tokens.radius || base.radius;
+  // Apply design theme radius (merge with base so all keys present)
+  const radius = { ...base.radius, ...designTheme.tokens.radius };
 
   // Apply design theme font (with defaults)
   const font = designTheme.tokens.font
@@ -160,6 +171,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       bgSelected: c.bgSelected,
       surface: c.surface,
       surfaceHover: c.surfaceHover,
+      surfaceActive: c.surfaceActive,
       text: c.text,
       textSecondary: c.textSecondary,
       textTertiary: c.textTertiary,
@@ -185,6 +197,8 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       inputPlaceholder: c.inputPlaceholder,
       scrollbar: c.scrollbar,
       scrollbarHover: c.scrollbarHover,
+      // createStyles takes the full Theme['colors'] shape incl. terminal
+      terminal: c.terminal,
     };
   }, [theme]);
 
@@ -214,7 +228,20 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       root.style.setProperty(key, value);
     });
 
-    root.setAttribute('data-theme', 'dark');
+    // Elegance tokens (shadows / glow / motion) — prefer theme-specified,
+    // fall back to measured defaults derived from bg darkness.
+    const isDark = designTheme?.mode !== 'light';
+    const primary = theme.colors.primary || '#4A9EFF';
+    const visuals = designTheme?.tokens.visuals;
+    const glow = visuals?.glow || `0 0 0 1px ${primary}40, 0 0 20px ${primary}30`;
+    const shadowBase = isDark ? 'rgba(0,0,0,0.55)' : 'rgba(20,20,35,0.18)';
+    root.style.setProperty('--shadow-sm', visuals?.shadows?.sm || `0 1px 3px ${shadowBase}`);
+    root.style.setProperty('--shadow-md', visuals?.shadows?.md || `0 6px 24px ${shadowBase}`);
+    root.style.setProperty('--shadow-lg', visuals?.shadows?.lg || `0 16px 48px ${shadowBase}`);
+    root.style.setProperty('--glow', glow);
+    root.style.setProperty('--transition', visuals?.transition || defaultVisuals.transition);
+
+    root.setAttribute('data-theme', designTheme?.mode || 'dark');
     root.setAttribute('data-design-theme', designTheme?.id || 'default');
   }, [theme, designTheme]);
 

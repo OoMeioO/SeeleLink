@@ -14,5 +14,10 @@ export function createPowershellAdapter(_options: ProtocolAdapterOptions): Proto
       if (!window.electronAPI) return;
       electronAPI.psDisconnect(_options.connId);
     },
+    resize: (cols: number, rows: number) => {
+      if (!window.electronAPI) return;
+      // Fire-and-forget: ConPTY size sync keeps cursor/echo aligned while typing.
+      window.electronAPI.psResize(_options.connId, cols, rows);
+    },
   };
 }

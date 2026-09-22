@@ -33,6 +33,8 @@ export interface TerminalSession {
 export interface ProtocolAdapter {
   send(data: string): void;
   disconnect(): void;
+  /** Notify the backend of a terminal size change (PTY/SSH pty resize). */
+  resize?(cols: number, rows: number): void;
 }
 
 /** Props passed to each protocol adapter factory */

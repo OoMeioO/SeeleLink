@@ -145,6 +145,10 @@ export interface DesignThemeColors {
   inputBorder?: string;
   inputPlaceholder?: string;
 
+  // Scrollbar
+  scrollbar?: string;
+  scrollbarHover?: string;
+
   // Overlay
   focusRing?: string;
   overlay?: string;
@@ -175,6 +179,20 @@ export interface DesignThemeRadius {
   lg?: number;
 }
 
+/** Shadows + glow + motion — the "elegance" tokens the old themes lacked. */
+export interface DesignThemeVisuals {
+  /** Soft shadows: sm (edges), md (cards/dropdowns), lg (modals). Keys are RGBA-able hex. */
+  shadows?: {
+    sm?: string;
+    md?: string;
+    lg?: string;
+  };
+  /** Colored glow for primary accents (buttons, focus, active tab). */
+  glow?: string;
+  /** Motion curve tokens. */
+  transition?: string;
+}
+
 export interface DesignTheme {
   id: string;
   name: string;
@@ -182,11 +200,14 @@ export interface DesignTheme {
   source: DesignThemeSource;
   // Color swatches for preview (3 primary colors)
   swatches: [string, string, string];
+  /** Dark | light — used to bucket themes in the gallery & pick correct text contrast. */
+  mode?: 'dark' | 'light';
   tokens: {
     colors: DesignThemeColors;
     font?: DesignThemeFont;
     spacing?: DesignThemeSpacing;
     radius?: DesignThemeRadius;
+    visuals?: DesignThemeVisuals;
   };
   // Original DESIGN.md content
   raw?: string;

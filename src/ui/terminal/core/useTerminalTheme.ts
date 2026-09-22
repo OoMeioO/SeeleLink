@@ -7,12 +7,23 @@
 import { useMemo } from 'react';
 import { useTheme } from '../../themes';
 
+/** Rough luminance check — "dark vs light" for the terminal ANSI palette. */
+function isDarkBg(bg?: string): boolean {
+  if (!bg) return true;
+  const hex = bg.replace('#', '');
+  if (!/^[0-9a-f]{6}$/i.test(hex)) return true;
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 128;
+}
+
 export function useTerminalTheme() {
-  const { theme, themeName } = useTheme();
+  const { theme } = useTheme();
   const colors = theme.colors;
 
   return useMemo(() => {
-    const isDark = themeName === 'dark';
+    const isDark = isDarkBg(colors.bg);
 
     return {
       background:   colors.bg || '#1e1e1e',
@@ -43,5 +54,5 @@ export function useTerminalTheme() {
       selectionBackground: isDark ? 'rgba(13,125,217,0.3)' : 'rgba(0,102,204,0.3)',
       selectionForeground: colors.text || '#d4d4d4',
     };
-  }, [colors, themeName]);
+  }, [colors]);
 }

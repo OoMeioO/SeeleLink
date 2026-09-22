@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent };
 
 export interface ElectronAPI {
   // --- Connection management ---
@@ -19,6 +19,7 @@ export interface ElectronAPI {
   psConnect:      (connId: string) => Promise<void>;
   psExecute:      (connId: string, cmd: string) => Promise<void>;
   psDisconnect:   (connId: string) => Promise<void>;
+  psResize:       (connId: string, cols: number, rows: number) => Promise<string>;
   onPsData:      (connId: string, cb: (data: string) => void) => void;
   onPsError:     (connId: string, cb: (data: string) => void) => void;
 
@@ -27,12 +28,14 @@ export interface ElectronAPI {
   cmdExecute:     (connId: string, cmd: string) => Promise<void>;
   cmdDisconnect:  (connId: string) => Promise<void>;
   cmdReady:       (connId: string) => Promise<void>;
+  cmdResize:      (connId: string, cols: number, rows: number) => Promise<string>;
   onCmdData:      (connId: string, cb: (data: string) => void) => void;
 
   // --- SSH ---
   sshConnect:     (config: { connId: string; host: string; port?: string; username: string; password: string }) => Promise<void>;
   sshDisconnect:  (connId: string) => Promise<void>;
   sshExecute:     (connId: string, cmd: string) => Promise<void>;
+  sshResize:      (connId: string, cols: number, rows: number) => Promise<string>;
   onSshData:     (connId: string, cb: (data: string) => void) => void;
 
   // --- Serial ---
@@ -125,6 +128,18 @@ export interface ElectronAPI {
   execAdb:          (args: string[]) => Promise<string>;
   execAdbScreenshot: (deviceId: string) => Promise<string>;
 
+  // --- FTP ---
+  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
+  ftpList:       (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
+  ftpPwd:        (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpCwd:        (connId: string, dir: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpMkdir:      (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpDelete:     (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpUpload:     (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
+  ftpDownload:   (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
+  onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
+
   // --- IR ---
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
@@ -155,9 +170,9 @@ export interface ElectronAPI {
   webBridgeSetToken: (token: string) => Promise<void>;
 }
 
-declare global {
-  interface Window { electronAPI: ElectronAPI; }
-}
+// The global window.electronAPI type is declared in ./types.ts (WindowAPI).
+// This module re-exports ElectronAPI for explicit usage but must NOT redeclare
+// the Window interface (avoid conflicting global augmentations).
 
 export const electronAPI: ElectronAPI = new Proxy({} as ElectronAPI, {
   get(_target, prop) {
@@ -165,6 +180,6 @@ export const electronAPI: ElectronAPI = new Proxy({} as ElectronAPI, {
       console.warn(`electronAPI.${String(prop)} called before API was ready`);
       return undefined;
     }
-    return (window.electronAPI as ElectronAPI)[prop as keyof ElectronAPI];
+    return (window.electronAPI as unknown as ElectronAPI)[prop as keyof ElectronAPI];
   }
 });

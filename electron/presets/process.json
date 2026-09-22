@@ -1,0 +1,39 @@
+{
+  "id": "control-process",
+  "name": "进程控制",
+  "description": "管理 atlas/cortex 常驻进程 (ps / 强停 / 重启)",
+  "category": "hisense",
+  "icon": "cpu",
+  "inputs": [
+    { "key": "process", "label": "进程名", "type": "text", "default": "cortex" }
+  ],
+  "variants": [
+    {
+      "id": "adb-ps",
+      "label": "ADB ps",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ps", "-A", "|", "grep", "{process}"], "name": "查进程" }
+      ]
+    },
+    {
+      "id": "adb-kill-cortex",
+      "label": "ADB ctl.stop cortex (防守护复活)",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ctl.stop", "{process}"], "name": "ctl.stop" }
+      ]
+    },
+    {
+      "id": "adb-start-cortex",
+      "label": "ADB ctl.start cortex",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ctl.start", "{process}"], "name": "ctl.start" }
+      ]
+    }
+  ]
+}

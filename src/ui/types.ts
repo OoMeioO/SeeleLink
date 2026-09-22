@@ -14,7 +14,7 @@ export interface ComPortInfo {
 export interface SavedConn {
   id: string;
   name: string;
-  type: 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket';
+  type: 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'ftp';
   host?: string;
   port?: string;
   username?: string;
@@ -24,12 +24,70 @@ export interface SavedConn {
   url?: string;
 }
 
+// FTP types
+export interface FtpFileEntry {
+  name: string;
+  type: 'dir' | 'file' | 'unknown';
+  size: number;
+  mtime: string;
+}
+
+export interface FtpProgressEvent {
+  op: 'upload' | 'download';
+  file: string;
+  sent: number;
+  total: number;
+  size: string;
+  pct: number;
+}
+
 export interface ConnectionTab {
   id: string;
   connId: string;
   conn: SavedConn;
   isConnected: boolean;
   isInitializing?: boolean;
+}
+
+// ADB Bridge types
+export interface AdbBridgeDevice {
+  serial: string;
+  state: string;
+  model?: string;
+}
+
+export interface AdbBridgeStatus {
+  ok: boolean;
+  adbPath?: string;
+  serverRunning: boolean;
+  devices: AdbBridgeDevice[];
+  winIps: { name: string; ip: string }[];
+  sshAvailable: boolean;
+  sshPath?: string | null;
+  error?: string;
+}
+
+export interface AdbBridgeTunnelCfg {
+  host: string;
+  user: string;
+  sshPort?: string | number;
+  keyPath?: string;
+  bindPort?: string | number;
+}
+
+export interface AdbBridgeTunnelStatus {
+  ok: boolean;
+  running: boolean;
+  pid?: number;
+  host?: string;
+  user?: string;
+  sshPort?: string | number;
+  bindPort?: string | number;
+  keyPath?: string;
+  startedAt?: string;
+  exitCode?: number | null;
+  linuxPortInUse?: boolean;
+  error?: string;
 }
 
 // Android types (P2-1)
@@ -44,6 +102,18 @@ export interface AndroidDevice {
   version?: string;
   error?: string;
   deviceId?: string;
+  /** adb devices -l product: field */
+  product?: string;
+  /** adb devices -l usb:/transport serial (USB serial) */
+  serial?: string;
+}
+
+export interface ConnectionTab {
+  id: string;
+  connId: string;
+  device: AndroidDevice;
+  isConnected: boolean;
+  [key: string]: unknown;
 }
 
 export interface AndroidHierarchy {
@@ -129,17 +199,121 @@ export interface CommandButton {
   commands: string[];
 }
 
+// ── Operation Presets ────────────────────────────────────────────────────
+// A preset describes a device operation (install APK, power off, pull
+// hisenselog, dump props…) as data — one or more VARIANT recipes that run
+// the SAME operation through different transports (adb / serial / ssh).
+// Builtin presets live in electron/presets/*.json; users/teams add more via
+// ~/.seelelink/plugins/<plugin>/presets/*.json (later source overrides).
+export interface PresetInput {
+  key: string;
+  label: string;
+  type?: 'text' | 'password' | 'file' | 'device';
+  default?: string;
+  help?: string;
+}
+
+export type PresetStep =
+  | { action: 'adb'; args: string[]; name?: string }
+  | { action: 'adbKeyevent'; code: number; name?: string }
+  | { action: 'serial'; send: string; expect?: string; name?: string }
+  | { action: 'ssh'; cmd: string; name?: string }
+  | { action: 'wait'; ms: number; name?: string }
+  | { action: 'ftpUpload'; localPath: string; remoteDir?: string; name?: string }
+  | { action: 'logSession.start'; params?: Record<string, unknown>; name?: string }
+  | { action: 'logSession.stop'; connIdKey?: string; name?: string }
+  | { action: 'prop'; tag?: string; key?: string; name?: string }
+  | { action: 'note'; text?: string; name?: string };
+
+export interface PresetVariant {
+  id: string;
+  label: string;
+  transport: 'adb' | 'serial' | 'ssh';
+  requires?: { device?: boolean; conn?: boolean };
+  steps: PresetStep[];
+}
+
+export interface OperationPreset {
+  id: string;
+  name: string;
+  description?: string;
+  category?: string;
+  icon?: string;
+  inputs?: PresetInput[];
+  variants: PresetVariant[];
+  _source?: 'builtin' | 'plugin';
+  _plugin?: string;
+  _file?: string;
+}
+
+// ── Log Sessions ─────────────────────────────────────────────────────────
+// Managed log capture storage: per-device session dir ~/.seelelink/logs/<dev>/
+// <sessionId>/ with single-file SIZE ROLLOVER (seg-NNNN.log) and a GLOBAL
+// QUOTA + LRU cleanup so a debug session can't grow unbounded.
+export interface LogSessionStartParams {
+  connId: string;
+  device: string;
+  tags?: string[];        // whitelist: keep line if it contains ANY of these
+  excludeTags?: string[]; // blacklist: drop line if it contains ANY of these
+  maxFileMb?: number;
+  maxTotalMb?: number;
+  suffix?: string;
+  fileName?: string;
+}
+
+export interface LogSessionInfo {
+  ok: boolean;
+  error?: string;
+  connId?: string;
+  sessionId?: string;
+  device?: string;
+  sessionDir?: string;
+  startedAt?: string;
+  running?: boolean;
+  sizeMb?: number;
+  seg?: number;
+  tags?: string[];
+  excludeTags?: string[];
+}
+
+export interface LogSessionEntry {
+  device: string;
+  session: string;
+  sessionDir: string;
+  sizeMb: number;
+  mtime: string | number | Date;
+}
+
+export interface LogSessionListResult {
+  ok: boolean;
+  sessions: LogSessionEntry[];
+  totalMb: number;
+  config: {
+    logsRoot: string;
+    maxFileMb: number;
+    maxTotalMb: number;
+  };
+}
+
+export interface LogSessionConfig {
+  logsRoot?: string;
+  maxFileMb?: number;
+  maxTotalMb?: number;
+}
+
 export interface WindowAPI {
   // PowerShell
   psConnect: (connId: string) => Promise<void>;
   psExecute: (connId: string, cmd: string) => Promise<void>;
   psDisconnect: (connId: string) => Promise<void>;
+  psResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onPsData: (connId: string, callback: (data: string) => void) => void;
   
   // SSH
   sshConnect: (config: { connId: string; host: string; port?: string; username: string; password?: string }) => Promise<void>;
   sshDisconnect: (connId: string) => Promise<void>;
   sshExecute: (connId: string, cmd: string) => Promise<void>;
+  sshResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onSshData: (connId: string, callback: (data: string) => void) => void;
   
   // Serial
@@ -159,6 +333,7 @@ export interface WindowAPI {
   cmdConnect: (connId: string) => Promise<void>;
   cmdExecute: (connId: string, cmd: string) => Promise<void>;
   cmdDisconnect: (connId: string) => Promise<void>;
+  cmdResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onCmdData: (connId: string, callback: (data: string) => void) => void;
   
   // Misc
@@ -204,12 +379,59 @@ export interface WindowAPI {
   execAdb: (args: string[]) => Promise<{ ok: boolean; stdout?: string; stderr?: string; code?: number; error?: string }>;
   execAdbScreenshot: (deviceId: string) => Promise<{ ok: boolean; screenshot?: string; error?: string }>;
 
+  // ADB Bridge — expose local adb server to remote Linux via SSH reverse tunnel
+  adbBridgeStatus: () => Promise<AdbBridgeStatus>;
+  adbBridgeStartServer: () => Promise<{ ok: boolean; error?: string }>;
+  adbBridgeStart: (cfg: AdbBridgeTunnelCfg) => Promise<{ ok: boolean; error?: string; pid?: number; bindPort?: number; host?: string; user?: string }>;
+  adbBridgeStop: () => Promise<{ ok: boolean; stopped?: boolean }>;
+  adbBridgeTunnelStatus: () => Promise<AdbBridgeTunnelStatus>;
+
+  // FTP
+  ftpConnect: (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
+  ftpList: (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
+  ftpPwd: (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpCwd: (connId: string, dir: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpMkdir: (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpDelete: (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
+  ftpDownload: (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
+  onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
+
   // IR Storage
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
 
   // Dialog
   dialogOpenDirectory: () => Promise<string | null>;
+
+  // ── Legacy Session Log API (preload log:* — distinct from log-session:*) ──
+  logGetConfig: () => Promise<{ enabled: boolean; path: string | null } | null>;
+  logSetConfig: (config: { enabled: boolean; path?: string | null }) => Promise<void>;
+  logOpenFolder: (logId: string | null) => Promise<void>;
+
+  // ── WebBridge management ─────────────────────────────────────────────
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
+  webBridgeRegenerateToken: () => Promise<string>;
+  webBridgeSetToken: (token: string) => Promise<{ ok: boolean; error?: string }>;
+  controlApiRestart?: () => Promise<void>;
+  mcpApiRestart?: () => Promise<void>;
+  onConnectionsChanged?: (cb: () => void) => void;
+
+  // ── Operation Presets ─────────────────────────────────────────────────
+  presetsList: () => Promise<{ ok: boolean; presets: OperationPreset[]; sources: { source: string; dir: string; count: number }[] }>;
+  presetsGet: (id: string) => Promise<OperationPreset | null>;
+
+  // ── Log Sessions ──────────────────────────────────────────────────────
+  logSessionStart: (params: LogSessionStartParams) => Promise<LogSessionInfo>;
+  logSessionStop: (connId: string) => Promise<LogSessionInfo>;
+  logSessionList: () => Promise<LogSessionListResult>;
+  logSessionCleanup: () => Promise<{ ok: boolean; removed?: { session: string; device: string; sizeMb: number }[]; totalMb?: number; over?: boolean }>;
+  logSessionDelete: (device: string, session: string) => Promise<{ ok: boolean; error?: string }>;
+  logSessionOpen: (device: string, session: string) => Promise<{ ok: boolean; error?: string }>;
+  logSessionConfig: (cfg?: LogSessionConfig) => Promise<{ ok: boolean; config: { logsRoot: string; maxFileMb: number; maxTotalMb: number } }>;
+
   // Window Capture Config
   windowCaptureGetConfig: () => Promise<{ mode: 'auto' | 'foreground' | 'gdi' }>;
   windowCaptureSetConfig: (mode: { mode: 'auto' | 'foreground' | 'gdi' }) => Promise<{ mode: string } | { error: string }>;

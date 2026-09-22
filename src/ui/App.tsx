@@ -12,18 +12,24 @@ import { TerminalPanel, type TerminalPanelTab } from './terminal';
 import { AndroidPage } from './components/AndroidPage';
 import type { ConnectionTab } from './components/AndroidPage';
 import { IRPage } from './components/IRPage';
+import { FtpPage } from './components/FtpPage';
+import { AdbBridgePage } from './components/AdbBridgePage';
+import { PresetPage } from './components/PresetPage';
+import { LogSessionsPage } from './components/LogSessionsPage';
+import { DesignThemeGallery } from './themes/DesignThemeGallery';
+import type { DesignTheme } from './themes/types';
 import type { SavedConn, ComPortInfo, IRData } from './types';
 
 // Lucide icons for consistent icon set
 import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
-  ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Monitor as MonitorIcon, TerminalSquare, Hash,
-  Palette,
+  ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash,
+  Palette, Wrench,
 } from 'lucide-react';
 
 // Tab type
-export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ir' | 'settings';
+export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
 
 // Helper: wrap Lucide icon in a fixed-size centering box
 // Lucide SVG content sits slightly high within the 24x24 viewBox.
@@ -35,14 +41,20 @@ const iconWrap = (icon: React.ReactNode, color?: string) => (
 );
 
 // Tab config with Lucide icon components (not pre-rendered, to allow dynamic coloring)
-const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{size: number}> }[] = [
+// Lucide icons are ForwardRefExoticComponent<LucideProps> — using a loose
+// component type avoids the propTypes.size string|number mismatch.
+const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ size?: number | string; color?: string }> }[] = [
   { id: 'ssh', label: 'SSH', IconComponent: Monitor },
   { id: 'serial', label: 'Serial', IconComponent: Cable },
   { id: 'powershell', label: 'PowerShell', IconComponent: TerminalIcon },
   { id: 'cmd', label: 'Bash', IconComponent: Command },
   { id: 'websocket', label: 'WebSocket', IconComponent: Globe },
   { id: 'android', label: 'Android', IconComponent: Smartphone },
+  { id: 'ftp', label: 'FTP', IconComponent: Database },
+  { id: 'adb-bridge', label: 'ADB Bridge', IconComponent: Network },
   { id: 'ir', label: 'IR', IconComponent: Tv },
+  { id: 'presets', label: '预设', IconComponent: Wrench },
+  { id: 'logs', label: '日志', IconComponent: FileText },
   { id: 'settings', label: 'Settings', IconComponent: Settings },
 ];
 
@@ -52,6 +64,7 @@ const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{si
 
 export default function App() {
   const { theme, styles, designTheme, setDesignTheme, availableDesignThemes } = useTheme();
+  const [showGallery, setShowGallery] = useState(false);
   // Destructure colors for convenience - theme.colors has all color tokens
   const colors = theme.colors;
   
@@ -134,8 +147,8 @@ export default function App() {
 
   // Load IR data on mount
   useEffect(() => {
-    window.electronAPI?.irLoad().then(data => {
-      if (data) setIrData(data);
+    window.electronAPI?.irLoad().then((data) => {
+      if (data) setIrData(data as IRData);
     }).catch(console.error);
   }, []);
 
@@ -354,7 +367,7 @@ export default function App() {
         </div>
         {/* Row 3: Dark Themes */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 28, marginBottom: 8 }}>
-          {availableDesignThemes.filter(t => !t.id.includes('light')).map(t => {
+          {availableDesignThemes.filter(t => !(t.mode === 'light' || (t.mode === undefined && t.id.includes('light')))).map(t => {
             const isActive = designTheme?.id === t.id;
             return (
               <button
@@ -400,7 +413,7 @@ export default function App() {
         </div>
         {/* Row 4: Light Themes */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 28 }}>
-          {availableDesignThemes.filter(t => t.id.includes('light')).map(t => {
+          {availableDesignThemes.filter(t => t.mode === 'light' || (t.mode === undefined && t.id.includes('light'))).map(t => {
             const isActive = designTheme?.id === t.id;
             return (
               <button
@@ -557,6 +570,17 @@ export default function App() {
             <div style={{ fontSize: 12, color: colors.textTertiary }}>Connect to WebSocket servers</div>
           </div>
         );
+      case 'ftp':
+        return (
+          <div style={{
+            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+            height: '100%', color: colors.textSecondary,
+          }}>
+            <Database size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
+            <div style={{ fontSize: 14, marginBottom: 4 }}>FTP Transfer</div>
+            <div style={{ fontSize: 12, color: colors.textTertiary }}>Browse and transfer files over FTP</div>
+          </div>
+        );
       default:
         return null;
     }
@@ -644,21 +668,64 @@ export default function App() {
         </div>
         
         <div style={{ flex: 1 }} />
-        
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, WebkitAppRegion: 'no-drag' as const }}>
+
+        {/* Design Theme gallery trigger — current theme swatch + name */}
+        <button
+          onClick={() => setShowGallery(true)}
+          title="Theme Gallery"
+          style={{
+            display: 'flex', alignItems: 'center', gap: 8, marginRight: 8,
+            padding: '3px 10px 3px 8px', borderRadius: theme.radius.sm,
+            background: colors.bgHover, border: `1px solid ${colors.border}`,
+            color: colors.textSecondary, cursor: 'pointer', fontSize: 11,
+            ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties),
+          }}
+        >
+          <span style={{ display: 'flex', gap: 3, marginRight: 2 }}>
+            {(designTheme?.swatches || ['#4A9EFF', '#4CAF50', '#F5A623']).map((c, i) => (
+              <span key={i} style={{ width: 7, height: 7, borderRadius: '50%', backgroundColor: c, border: '1px solid rgba(128,128,128,0.4)', display: 'inline-block' }} />
+            ))}
+          </span>
+          <Palette size={12} />
+          <span style={{ maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {designTheme?.name || 'Default'}
+          </span>
+        </button>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) }}>
           <button className="window-control-btn" onClick={() => window.electronAPI?.windowMinimize()} title="Minimize"><Minus size={16} /></button>
           <button className="window-control-btn" onClick={() => window.electronAPI?.windowMaximize()} title="Maximize"><Square size={14} /></button>
           <button className="window-control-btn close" onClick={() => window.electronAPI?.windowClose()} title="Close"><X size={16} /></button>
         </div>
       </div>
 
-      {/* Protocol Tab Bar */}
-      <div role="tablist" aria-label="Connection type" style={{ display: 'flex', backgroundColor: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`, padding: '0 16px', gap: 2, overflowX: 'auto' }}>
+      {/* Protocol Tab Bar — rounded pill tabs with soft active glow */}
+      <div role="tablist" aria-label="Connection type" style={{
+        display: 'flex', alignItems: 'center', gap: 4,
+        backgroundColor: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`,
+        padding: '6px 16px', overflowX: 'auto',
+      }}>
         {TABS.map(tab => {
           const Icon = tab.IconComponent;
+          const isActive = activeTab === tab.id;
           return (
-            <button role="tab" key={tab.id} aria-selected={activeTab === tab.id ? "true" : "false"} onClick={() => setActiveTab(tab.id)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '0 16px', fontSize: 13, color: colors.primary, backgroundColor: activeTab === tab.id ? colors.bg : 'transparent', border: 'none', borderBottom: activeTab === tab.id ? `2px solid ${colors.primary}` : '2px solid transparent', cursor: 'pointer', transition: 'all 0.1s ease', height: 40, whiteSpace: 'nowrap' as const }}>
-              <Icon size={16} color={colors.primary} />
+            <button
+              role="tab"
+              key={tab.id}
+              aria-selected={isActive ? "true" : "false"}
+              onClick={() => setActiveTab(tab.id)}
+              style={{
+                display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8,
+                padding: '6px 14px', fontSize: 13, borderRadius: theme.radius.md,
+                color: isActive ? colors.primary : colors.textSecondary,
+                backgroundColor: isActive ? colors.primary + '1F' : 'transparent',
+                border: `1px solid ${isActive ? colors.primary + '55' : 'transparent'}`,
+                cursor: 'pointer', height: 32, whiteSpace: 'nowrap' as const,
+                boxShadow: isActive ? `inset 0 1px 0 ${colors.primary + '22'}` : 'none',
+                fontWeight: isActive ? 600 : 400,
+              }}
+            >
+              <Icon size={15} color={isActive ? colors.primary : colors.textSecondary} />
               <span style={{ lineHeight: 1 }}>{tab.label}</span>
             </button>
           );
@@ -667,8 +734,8 @@ export default function App() {
 
       {/* Main Content */}
       <div style={styles.content}>
-        {/* Sidebar - only for connection tabs, hidden for android/ir */}
-        {activeTab !== 'settings' && !['android', 'ir'].includes(activeTab) && (
+        {/* Sidebar - only for connection tabs, hidden for android/ftp/adb-bridge/ir/presets/logs */}
+        {activeTab !== 'settings' && !['android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs'].includes(activeTab) && (
           <div style={styles.sidebar}>
             <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
               <span style={styles.sidebarTitle}>{activeTab.toUpperCase()}</span>
@@ -689,13 +756,41 @@ export default function App() {
                 </div>
               ) : (
                 <div role="list">
-                  {activeTabConns.map(conn => (
-                    <div role="listitem" key={conn.id} style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 16px', cursor: 'pointer', backgroundColor: 'transparent', transition: 'background-color 0.1s' }} onClick={() => openConnection(conn)}>
-                      <div style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: connTabs.some(t => t.conn.id === conn.id && t.isConnected) ? colors.success : colors.textTertiary, flexShrink: 0 }} />
-                      <span style={{ flex: 1, fontSize: 13, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{conn.name}</span>
-                      <button aria-label="Delete connection" onClick={e => { e.stopPropagation(); deleteConnection(conn.id); }} style={{ width: 20, height: 20, border: 'none', borderRadius: 4, backgroundColor: 'transparent', color: colors.textTertiary, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><X size={12} style={{ verticalAlign: 'middle' }} /></button>
-                    </div>
-                  ))}
+                  {activeTabConns.map(conn => {
+                      const isActive = connTabs.some(t => t.conn.id === conn.id && t.id === activeConnTabId);
+                      const isConnected = connTabs.some(t => t.conn.id === conn.id && t.isConnected);
+                      return (
+                        <div role="listitem" key={conn.id} onClick={() => openConnection(conn)}
+                          className="fade-up"
+                          style={{
+                            display: 'flex', alignItems: 'center', gap: 10, margin: '2px 8px',
+                            padding: '8px 10px', cursor: 'pointer', borderRadius: theme.radius.md,
+                            backgroundColor: isActive ? colors.bgSelected : 'transparent',
+                            border: `1px solid ${isActive ? colors.primary + '40' : 'transparent'}`,
+                            transition: 'background-color 0.12s, border-color 0.12s',
+                          }}
+                          onMouseEnter={e => { if (!isActive) e.currentTarget.style.backgroundColor = colors.bgHover; }}
+                          onMouseLeave={e => { if (!isActive) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                        >
+                          <div style={{
+                            width: 8, height: 8, borderRadius: '50%', flexShrink: 0,
+                            backgroundColor: isConnected ? colors.success : (isActive ? colors.primary : colors.textTertiary),
+                            boxShadow: isConnected ? `0 0 6px ${colors.success}aa` : 'none',
+                          }} />
+                          <span style={{ flex: 1, fontSize: 13, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{conn.name}</span>
+                          <button aria-label="Delete connection"
+                            onClick={e => { e.stopPropagation(); deleteConnection(conn.id); }}
+                            style={{
+                              width: 20, height: 20, border: 'none', borderRadius: theme.radius.sm,
+                              backgroundColor: 'transparent', color: colors.textTertiary, cursor: 'pointer',
+                              display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0,
+                            }}
+                            onMouseEnter={e => e.currentTarget.style.opacity = '1'}
+                            onMouseLeave={e => e.currentTarget.style.opacity = '0'}
+                          ><X size={12} style={{ verticalAlign: 'middle' }} /></button>
+                        </div>
+                      );
+                    })}
                 </div>
               )}
             </div>
@@ -706,7 +801,7 @@ export default function App() {
         <div style={styles.mainArea}>
           {/* Connection tab bar — always rendered to keep tab state */}
           {connTabs.length > 0 && (
-            <div style={{ ...styles.tabBar, padding: '0 16px', minHeight: 40 }}>
+            <div style={{ ...styles.tabBar, padding: '0 16px', minHeight: 40, overflowX: 'auto' as const, overflowY: 'hidden' as const }}>
               {connTabs.map(tab => {
                 const isActive = activeConnTabId === tab.id;
                 return (
@@ -737,7 +832,7 @@ export default function App() {
           )}
 
           {/* TerminalPanel is ALWAYS mounted — hidden via display:none when viewing other tabs */}
-          <div style={{ ...styles.terminalContainer, display: ['android', 'ir', 'settings'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
+          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs', 'settings'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
@@ -747,7 +842,7 @@ export default function App() {
             />
           </div>
 
-          {/* Settings / Android / IR rendered in same space as terminal */}
+          {/* Settings / Android / FTP / IR rendered in same space as terminal */}
           {activeTab === 'settings' && renderSettings()}
           {activeTab === 'android' && (
             <AndroidPage
@@ -757,14 +852,20 @@ export default function App() {
               setAndroidActiveTab={setAndroidActiveTab}
             />
           )}
+          {activeTab === 'ftp' && <FtpPage key="ftp-page" />}
+          {activeTab === 'adb-bridge' && <AdbBridgePage key="adb-bridge-page" />}
           {activeTab === 'ir' && (
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
               window.electronAPI?.irSave(data);
             }} />
           )}
+          {activeTab === 'presets' && (
+            <PresetPage onOpenLogs={() => setActiveTab('logs')} />
+          )}
+          {activeTab === 'logs' && <LogSessionsPage key="logs-page" />}
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
-          {!['settings', 'android', 'ir'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
+          {!['settings', 'android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
         </div>
       </div>
 
@@ -786,6 +887,15 @@ export default function App() {
         <span>•</span>
         <span style={styles.statusItem}>{savedConns.length} connections</span>
       </div>
+
+      {/* Design Theme Gallery */}
+      {showGallery && (
+        <DesignThemeGallery
+          currentTheme={designTheme}
+          onSelect={setDesignTheme}
+          onClose={() => setShowGallery(false)}
+        />
+      )}
 
       {/* Modal */}
       {showModal && (
@@ -907,9 +1017,22 @@ function WebBridgeSettings() {
   }, []);
 
   React.useEffect(() => {
-    loadConfig();
-    const interval = setInterval(loadConfig, 3000);
-    return () => clearInterval(interval);
+    let cancelled = false;
+    const tick = () => { if (!cancelled) loadConfig(); };
+    // Poll only while this settings page is actually visible in the viewport —
+    // skips the periodic webBridgeGetConfig IPC when user is on another tab /
+    // window minimized. loadConfig is cheap but 3s×IPC adds up.
+    const onVis = () => { if (!document.hidden) tick(); };
+    document.addEventListener('visibilitychange', onVis);
+    if (!document.hidden) tick();
+    const interval = setInterval(() => {
+      if (!document.hidden) tick();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVis);
+    };
   }, [loadConfig]);
 
   // Sync tokenInput when wbToken changes externally
@@ -1146,8 +1269,10 @@ function MenuButton({ label, shortcut, icon, onClick }: { label: string; shortcu
 }
 
 
+type ModalForm = Omit<SavedConn, 'id' | 'type'>;
+
 function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAvailableComPorts, onSave, onClose }: {
-  activeTab: TabType; form: SavedConn; setForm: React.Dispatch<React.SetStateAction<SavedConn | null>>; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => void; onClose: () => void;
+  activeTab: TabType; form: ModalForm; setForm: React.Dispatch<React.SetStateAction<ModalForm>>; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => void; onClose: () => void;
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
@@ -1172,7 +1297,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
   const handleSave = () => {
     const conn: SavedConn = {
       id: `conn-${Date.now()}`, name: localForm.name || `${localForm.host || localForm.serialPort || localForm.url}`,
-      type: activeTab, host: localForm.host, port: localForm.port, username: localForm.username, password: localForm.password,
+      type: activeTab as SavedConn['type'], host: localForm.host, port: localForm.port, username: localForm.username, password: localForm.password,
       serialPort: localForm.serialPort, baudRate: localForm.baudRate, url: localForm.url,
     };
     onSave(conn);
@@ -1180,7 +1305,11 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
 
   return (
     <div style={styles.modal} onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="modal-title">
-      <div style={styles.modalContent} onClick={e => e.stopPropagation()}>
+      <div
+        className="scale-in"
+        style={{ ...styles.modalContent, boxShadow: 'var(--shadow-lg)', border: `1px solid ${colors.border}` }}
+        onClick={e => e.stopPropagation()}
+      >
         <h2 id="modal-title" style={styles.modalTitle}>New Connection</h2>
 
         <SimpleInput label="Name" icon={<Activity size={11} />} value={localForm.name} onChange={v => setLocalForm({ ...localForm, name: v })} placeholder="My Server" />

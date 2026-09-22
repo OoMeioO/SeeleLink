@@ -6,15 +6,20 @@
  * - Upload custom DESIGN.md
  * - Import from URL
  * - Preview and apply themes
+ *
+ * V2: theme-token-driven (pulls active theme colors via useTheme), so the
+ * gallery modal itself adapts to dark AND light themes; uses the shadow and
+ * glow elegance tokens.
  */
 import React, { useState, useRef } from 'react';
 import {
   X, Upload, Link, Check, Palette, Moon, Sun,
-  ChevronLeft, ChevronRight, Sparkles
+  ChevronRight, Sparkles,
 } from 'lucide-react';
 import type { DesignTheme } from './types';
 import { builtinDesignThemes } from './design-themes';
 import { parseUploadedDesignMd, fetchDesignMd } from './DesignThemeParser';
+import { useTheme } from './ThemeProvider';
 
 interface DesignThemeGalleryProps {
   currentTheme: DesignTheme | null;
@@ -27,21 +32,20 @@ export function DesignThemeGallery({
   onSelect,
   onClose,
 }: DesignThemeGalleryProps) {
+  const { theme /* active theme for this modal's own chrome */ } = useTheme();
+  const c = theme.colors;
+
   const [activeTab, setActiveTab] = useState<'builtin' | 'upload' | 'import'>('builtin');
   const [uploadedThemes, setUploadedThemes] = useState<DesignTheme[]>([]);
   const [importUrl, setImportUrl] = useState('');
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
-  const [previewTheme, setPreviewTheme] = useState<DesignTheme | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Filter built-in themes by dark/light
-  const builtinDark = builtinDesignThemes.filter(t =>
-    t.id.includes('light') === false && t.source === 'builtin'
-  );
-  const builtinLight = builtinDesignThemes.filter(t =>
-    t.id.includes('light') === true && t.source === 'builtin'
-  );
+  // Filter built-in themes by dark/light — explicit mode wins over id convention.
+  const isLightThread = (t: DesignTheme) => t.mode === 'light' || (t.mode === undefined && t.id.includes('light'));
+  const builtinDark = builtinDesignThemes.filter(t => !isLightThread(t) && t.source === 'builtin');
+  const builtinLight = builtinDesignThemes.filter(t => isLightThread(t) && t.source === 'builtin');
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -52,18 +56,13 @@ export function DesignThemeGallery({
       setUploadedThemes(prev => [...prev, theme]);
       onSelect(theme);
     }
-    // Reset input
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleImportUrl = async () => {
     if (!importUrl.trim()) return;
-
     setImporting(true);
     setImportError(null);
-
     try {
       const theme = await fetchDesignMd(importUrl.trim());
       if (theme) {
@@ -73,72 +72,56 @@ export function DesignThemeGallery({
       } else {
         setImportError('Failed to parse DESIGN.md from URL');
       }
-    } catch (error) {
+    } catch {
       setImportError('Failed to fetch or parse DESIGN.md');
     } finally {
       setImporting(false);
     }
   };
 
-  const handleReset = () => {
-    onSelect(null);
+  const handleReset = () => onSelect(null);
+
+  const isActive = (t: DesignTheme | null) => {
+    if (!currentTheme && !t) return true;
+    if (!currentTheme || !t) return false;
+    return currentTheme.id === t.id;
   };
 
-  const isActive = (theme: DesignTheme | null) => {
-    if (!currentTheme && !theme) return true;
-    if (!currentTheme || !theme) return false;
-    return currentTheme.id === theme.id;
-  };
+  const border = c.border || '#3C3C3C';
 
   return (
     <div style={{
-      position: 'fixed',
-      inset: 0,
-      backgroundColor: 'rgba(0, 0, 0, 0.7)',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      zIndex: 2000,
+      position: 'fixed', inset: 0, backgroundColor: c.overlay || 'rgba(0,0,0,0.7)',
+      display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000,
     }} onClick={onClose}>
       <div
+        className="scale-in"
         style={{
-          backgroundColor: '#1C1C1E',
-          border: '1px solid #3C3C3C',
-          borderRadius: 12,
-          width: '90vw',
-          maxWidth: 900,
-          height: '80vh',
-          maxHeight: 600,
-          display: 'flex',
-          flexDirection: 'column',
-          overflow: 'hidden',
+          backgroundColor: c.bg || '#1C1C1E',
+          border: `1px solid ${border}`,
+          borderRadius: theme.radius.lg || 12,
+          width: '90vw', maxWidth: 900, height: '80vh', maxHeight: 600,
+          display: 'flex', flexDirection: 'column', overflow: 'hidden',
+          boxShadow: 'var(--shadow-lg)' as any,
         }}
         onClick={e => e.stopPropagation()}
       >
         {/* Header */}
         <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '16px 20px',
-          borderBottom: '1px solid #3C3C3C',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+          padding: '16px 20px', borderBottom: `1px solid ${border}`,
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <Palette size={20} style={{ color: '#4A9EFF' }} />
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: '#E5E5E5' }}>
+            <Palette size={20} style={{ color: c.primary || '#4A9EFF' }} />
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: c.text || '#E5E5E5' }}>
               Theme Gallery
             </h2>
           </div>
           <button
             onClick={onClose}
             style={{
-              background: 'none',
-              border: 'none',
-              color: '#858585',
-              cursor: 'pointer',
-              padding: 4,
-              display: 'flex',
-              alignItems: 'center',
+              background: 'none', border: 'none', color: c.textTertiary || '#858585',
+              cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center',
             }}
           >
             <X size={20} />
@@ -147,34 +130,30 @@ export function DesignThemeGallery({
 
         {/* Tabs */}
         <div style={{
-          display: 'flex',
-          gap: 4,
-          padding: '12px 20px',
-          borderBottom: '1px solid #3C3C3C',
+          display: 'flex', gap: 4, padding: '12px 20px', borderBottom: `1px solid ${border}`,
         }}>
-          {(['builtin', 'upload', 'import'] as const).map(tab => (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              style={{
-                padding: '8px 16px',
-                fontSize: 13,
-                border: 'none',
-                borderRadius: 6,
-                cursor: 'pointer',
-                backgroundColor: activeTab === tab ? '#4A9EFF' : 'transparent',
-                color: activeTab === tab ? '#FFF' : '#ABABAB',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-              }}
-            >
-              {tab === 'builtin' && <Sparkles size={14} />}
-              {tab === 'upload' && <Upload size={14} />}
-              {tab === 'import' && <Link size={14} />}
-              {tab === 'builtin' ? 'Built-in' : tab === 'upload' ? 'Upload' : 'Import URL'}
-            </button>
-          ))}
+          {(['builtin', 'upload', 'import'] as const).map(tab => {
+            const on = activeTab === tab;
+            return (
+              <button
+                key={tab}
+                onClick={() => setActiveTab(tab)}
+                style={{
+                  padding: '8px 16px', fontSize: 13, border: 'none',
+                  borderRadius: theme.radius.md || 6, cursor: 'pointer',
+                  backgroundColor: on ? c.primary || '#4A9EFF' : 'transparent',
+                  color: on ? '#FFF' : (c.textSecondary || '#ABABAB'),
+                  display: 'flex', alignItems: 'center', gap: 6,
+                  boxShadow: on ? 'var(--glow)' as any : 'none',
+                }}
+              >
+                {tab === 'builtin' && <Sparkles size={14} />}
+                {tab === 'upload' && <Upload size={14} />}
+                {tab === 'import' && <Link size={14} />}
+                {tab === 'builtin' ? 'Built-in' : tab === 'upload' ? 'Upload' : 'Import URL'}
+              </button>
+            );
+          })}
         </div>
 
         {/* Content */}
@@ -190,48 +169,23 @@ export function DesignThemeGallery({
 
           {activeTab === 'upload' && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".md,text/markdown"
-                onChange={handleFileUpload}
-                style={{ display: 'none' }}
-                id="design-md-upload"
-              />
-              <label
-                htmlFor="design-md-upload"
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  gap: 12,
-                  padding: 32,
-                  border: '2px dashed #3C3C3C',
-                  borderRadius: 12,
-                  cursor: 'pointer',
-                  transition: 'border-color 0.2s',
-                }}
-              >
-                <Upload size={32} style={{ color: '#4A9EFF' }} />
-                <span style={{ color: '#E5E5E5', fontSize: 14 }}>
-                  Click to upload DESIGN.md
-                </span>
-                <span style={{ color: '#6E6E6E', fontSize: 12 }}>
-                  Supports Markdown files
-                </span>
+              <input ref={fileInputRef} type="file" accept=".md,text/markdown" onChange={handleFileUpload} style={{ display: 'none' }} id="design-md-upload" />
+              <label htmlFor="design-md-upload" style={{
+                display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12,
+                padding: 32, border: `2px dashed ${border}`, borderRadius: 12, cursor: 'pointer',
+                transition: 'border-color 0.2s',
+              }}>
+                <Upload size={32} style={{ color: c.primary || '#4A9EFF' }} />
+                <span style={{ color: c.text || '#E5E5E5', fontSize: 14 }}>Click to upload DESIGN.md</span>
+                <span style={{ color: c.textTertiary || '#6E6E6E', fontSize: 12 }}>Supports Markdown files</span>
               </label>
 
               {uploadedThemes.length > 0 && (
                 <div style={{ width: '100%', marginTop: 20 }}>
-                  <h4 style={{ color: '#ABABAB', fontSize: 12, marginBottom: 12 }}>Uploaded Themes</h4>
+                  <h4 style={{ color: c.textSecondary || '#ABABAB', fontSize: 12, marginBottom: 12 }}>Uploaded Themes</h4>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
-                    {uploadedThemes.map(theme => (
-                      <ThemeCard
-                        key={theme.id}
-                        theme={theme}
-                        isActive={isActive(theme)}
-                        onSelect={() => onSelect(theme)}
-                      />
+                    {uploadedThemes.map(t => (
+                      <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />
                     ))}
                   </div>
                 </div>
@@ -248,45 +202,30 @@ export function DesignThemeGallery({
                   onChange={e => setImportUrl(e.target.value)}
                   placeholder="https://raw.githubusercontent.com/.../DESIGN.md"
                   style={{
-                    flex: 1,
-                    padding: '10px 12px',
-                    fontSize: 13,
-                    backgroundColor: '#2D2D2F',
-                    border: '1px solid #3C3C3C',
-                    borderRadius: 6,
-                    color: '#E5E5E5',
-                    outline: 'none',
+                    flex: 1, padding: '10px 12px', fontSize: 13,
+                    backgroundColor: c.input || '#2D2D2F', border: `1px solid ${border}`,
+                    borderRadius: theme.radius.md || 6, color: c.text || '#E5E5E5', outline: 'none',
                   }}
                 />
                 <button
                   onClick={handleImportUrl}
                   disabled={importing || !importUrl.trim()}
                   style={{
-                    padding: '10px 16px',
-                    fontSize: 13,
-                    backgroundColor: importing ? '#3C3C3C' : '#4A9EFF',
-                    color: '#FFF',
-                    border: 'none',
-                    borderRadius: 6,
-                    cursor: importing ? 'not-allowed' : 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
+                    padding: '10px 16px', fontSize: 13,
+                    backgroundColor: importing ? border : (c.primary || '#4A9EFF'),
+                    color: '#FFF', border: 'none', borderRadius: theme.radius.md || 6,
+                    cursor: importing ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: 6,
                   }}
                 >
-                  {importing ? <ChevronRight size={14} /> : <Link size={14} />}
+                  <Link size={14} />
                   {importing ? 'Importing...' : 'Import'}
                 </button>
               </div>
-              {importError && (
-                <div style={{ color: '#E53935', fontSize: 12 }}>
-                  {importError}
-                </div>
-              )}
-              <p style={{ color: '#6E6E6E', fontSize: 12, margin: 0 }}>
+              {importError && <div style={{ color: c.error || '#E53935', fontSize: 12 }}>{importError}</div>}
+              <p style={{ color: c.textTertiary || '#6E6E6E', fontSize: 12, margin: 0 }}>
                 Paste a raw GitHub URL to a DESIGN.md file. Example:
                 <br />
-                <code style={{ color: '#858585' }}>
+                <code style={{ color: c.textSecondary || '#858585' }}>
                   https://raw.githubusercontent.com/VoltAgent/awesome-design-md/main/design-md/claude/README.md
                 </code>
               </p>
@@ -297,29 +236,22 @@ export function DesignThemeGallery({
         {/* Footer */}
         {currentTheme && (
           <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '12px 20px',
-            borderTop: '1px solid #3C3C3C',
-            backgroundColor: '#141417',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+            padding: '12px 20px', borderTop: `1px solid ${border}`,
+            backgroundColor: c.bgSecondary || '#141417',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Check size={16} style={{ color: '#4CAF50' }} />
-              <span style={{ color: '#E5E5E5', fontSize: 13 }}>
+              <Check size={16} style={{ color: c.success || '#4CAF50' }} />
+              <span style={{ color: c.text || '#E5E5E5', fontSize: 13 }}>
                 Active: <strong>{currentTheme.name}</strong>
               </span>
             </div>
             <button
               onClick={handleReset}
               style={{
-                padding: '6px 12px',
-                fontSize: 12,
-                backgroundColor: 'transparent',
-                color: '#ABABAB',
-                border: '1px solid #3C3C3C',
-                borderRadius: 4,
-                cursor: 'pointer',
+                padding: '6px 12px', fontSize: 12, backgroundColor: 'transparent',
+                color: c.textSecondary || '#ABABAB', border: `1px solid ${border}`,
+                borderRadius: theme.radius.sm || 4, cursor: 'pointer',
               }}
             >
               Reset to Default
@@ -341,10 +273,7 @@ interface BuiltinThemesSectionProps {
 }
 
 function BuiltinThemesSection({
-  darkThemes,
-  lightThemes,
-  currentTheme,
-  onSelect,
+  darkThemes, lightThemes, currentTheme, onSelect,
 }: BuiltinThemesSectionProps) {
   const [darkExpanded, setDarkExpanded] = useState(true);
   const [lightExpanded, setLightExpanded] = useState(true);
@@ -357,40 +286,15 @@ function BuiltinThemesSection({
       <div>
         <button
           onClick={() => setDarkExpanded(!darkExpanded)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer',
-            marginBottom: 12,
-          }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >
-          <Moon size={14} style={{ color: '#858585' }} />
-          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>
-            Dark Themes ({darkThemes.length})
-          </span>
-          <ChevronRight
-            size={14}
-            style={{
-              color: '#6E6E6E',
-              transform: darkExpanded ? 'rotate(90deg)' : 'none',
-              transition: 'transform 0.2s',
-            }}
-          />
+          <Moon size={14} style={{ color: '#ABABAB' }} />
+          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>Dark Themes ({darkThemes.length})</span>
+          <ChevronRight size={14} style={{ color: '#6E6E6E', transform: darkExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
         </button>
-
         {darkExpanded && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-            {darkThemes.map(theme => (
-              <ThemeCard
-                key={theme.id}
-                theme={theme}
-                isActive={isActive(theme)}
-                onSelect={() => onSelect(theme)}
-              />
-            ))}
+            {darkThemes.map(t => <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />)}
           </div>
         )}
       </div>
@@ -399,44 +303,19 @@ function BuiltinThemesSection({
       <div>
         <button
           onClick={() => setLightExpanded(!lightExpanded)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer',
-            marginBottom: 12,
-          }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >
-          <Sun size={14} style={{ color: '#858585' }} />
-          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>
-            Light Themes ({lightThemes.length})
-          </span>
-          <ChevronRight
-            size={14}
-            style={{
-              color: '#6E6E6E',
-              transform: lightExpanded ? 'rotate(90deg)' : 'none',
-              transition: 'transform 0.2s',
-            }}
-          />
+          <Sun size={14} style={{ color: '#ABABAB' }} />
+          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>Light Themes ({lightThemes.length})</span>
+          <ChevronRight size={14} style={{ color: '#6E6E6E', transform: lightExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
         </button>
-
         {lightExpanded && (
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
-            {lightThemes.map(theme => (
-              <ThemeCard
-                key={theme.id}
-                theme={theme}
-                isActive={isActive(theme)}
-                onSelect={() => onSelect(theme)}
-              />
-            ))}
+            {lightThemes.map(t => <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />)}
           </div>
         )}
       </div>
-    </div>
+      </div>
   );
 }
 
@@ -455,69 +334,32 @@ function ThemeCard({ theme, isActive, onSelect }: ThemeCardProps) {
     <button
       onClick={onSelect}
       style={{
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 8,
-        padding: 12,
+        display: 'flex', flexDirection: 'column', gap: 8, padding: 12,
         backgroundColor: colors.bg || '#1C1C1E',
         border: isActive ? `2px solid ${colors.primary || '#4A9EFF'}` : '2px solid transparent',
-        borderRadius: 8,
-        cursor: 'pointer',
-        textAlign: 'left',
-        transition: 'all 0.15s',
-        position: 'relative',
+        borderRadius: 8, cursor: 'pointer', textAlign: 'left', transition: 'all 0.15s',
+        position: 'relative', boxShadow: isActive ? 'var(--glow)' as any : 'none',
       }}
     >
-      {/* Preview swatches */}
       <div style={{ display: 'flex', gap: 4 }}>
         {theme.swatches.map((color, i) => (
-          <div
-            key={i}
-            style={{
-              width: 20,
-              height: 20,
-              borderRadius: 4,
-              backgroundColor: color,
-              border: '1px solid rgba(128,128,128,0.2)',
-            }}
-          />
+          <div key={i} style={{ width: 20, height: 20, borderRadius: 4, backgroundColor: color, border: '1px solid rgba(128,128,128,0.2)' }} />
         ))}
       </div>
 
-      {/* Theme name */}
       <div>
-        <div style={{
-          fontSize: 12,
-          fontWeight: 500,
-          color: colors.text || '#E5E5E5',
-          marginBottom: 2,
-        }}>
+        <div style={{ fontSize: 12, fontWeight: 500, color: colors.text || '#E5E5E5', marginBottom: 2 }}>
           {theme.name}
         </div>
-        <div style={{
-          fontSize: 10,
-          color: colors.textSecondary || '#ABABAB',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-          whiteSpace: 'nowrap',
-        }}>
+        <div style={{ fontSize: 10, color: colors.textSecondary || '#ABABAB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {theme.description}
         </div>
       </div>
 
-      {/* Active indicator */}
       {isActive && (
         <div style={{
-          position: 'absolute',
-          top: 8,
-          right: 8,
-          width: 16,
-          height: 16,
-          borderRadius: '50%',
-          backgroundColor: colors.primary || '#4A9EFF',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
+          position: 'absolute', top: 8, right: 8, width: 16, height: 16, borderRadius: '50%',
+          backgroundColor: colors.primary || '#4A9EFF', display: 'flex', alignItems: 'center', justifyContent: 'center',
         }}>
           <Check size={10} color="#FFF" />
         </div>

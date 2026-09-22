@@ -134,6 +134,29 @@ function log(...args) {
   } catch (e) { console.error('log error:', e); }
 }
 
+// FTP backend — zero-dependency FTP client + ftp:* IPC handlers.
+// Registered before app.whenReady() so handlers are armed at window load.
+const { registerFtpIpc } = require('./ftp-ipc.cjs');
+const ftpOps = registerFtpIpc({ ipcMain, log });
+
+// ADB Bridge — expose the local adb server to a remote Linux host via SSH
+// reverse tunnel (adb devices / Android Studio on Linux see the Windows ADB).
+const { registerAdbBridge } = require('./adb-bridge.cjs');
+const adbBridgeOps = registerAdbBridge({ ipcMain, log, findAdbPath });
+
+// Operation presets — JSON-driven device operation "手法" registry
+// (builtin electron/presets/*.json + user ~/.seelelink/plugins/<p>/presets/*.json).
+// Rendering/execution of preset steps happens in the renderer so transports
+// (adb / serial / ssh / ftpUpload) stay on the existing electronAPI bridge.
+const { registerPresetIpc } = require('./presets.cjs');
+const presetOps = registerPresetIpc({ ipcMain, log });
+
+// Log sessions — managed log capture storage: per-device session dirs,
+// single-file size rollover (seg-NNNN.log), global quota + LRU cleanup,
+// tag whitelist/blacklist filtering before write.
+const { registerLogSessionIpc } = require('./log-session.cjs');
+const logSessionOps = registerLogSessionIpc({ ipcMain, log, findAdbPath });
+
 // Use node-pty for proper PTY support (required for interactive PowerShell)
 // Lazy-loaded on first use to avoid startup overhead
 let nodePty = null;
@@ -1708,6 +1731,42 @@ function sendToWebBridgeByConnId(connId, dataType, payload) {
   }
 }
 
+// Tear down all connections owned by a WebBridge client (called on abrupt
+// disconnect so pty processes / sockets / connection slots don't leak)
+function cleanupWebBridgeClientConnections(clientId) {
+  const client = webBridgeClients.get(clientId);
+  if (!client || !client.connections || client.connections.size === 0) return;
+  const count = client.connections.size;
+  for (const connId of client.connections) {
+    try {
+      if (cmdConnections.has(connId)) {
+        const conn = cmdConnections.get(connId);
+        try { conn.pty.kill(); } catch (e) {}
+        if (conn.logId) closeSessionLog(conn.logId);
+        cmdConnections.delete(connId);
+      }
+      if (psConnections.has(connId)) {
+        const conn = psConnections.get(connId);
+        try { conn.pty.kill(); } catch (e) {}
+        psConnections.delete(connId);
+      }
+      if (sshConnections.has(connId)) {
+        const sshConn = sshConnections.get(connId);
+        try { sshConn.client.end(); } catch (e) {}
+        sshConnections.delete(connId);
+      }
+      if (serialConnections.has(connId)) disconnectSerialByConnId(connId);
+      if (wsConnections.has(connId)) disconnectWebSocket(connId);
+      if (androidConnections.has(connId)) androidConnections.delete(connId);
+      webBridgeOwnedConnections.delete(connId);
+    } catch (e) {
+      log('WebBridge: cleanup error for', connId, ':', e.message);
+    }
+  }
+  client.connections.clear();
+  log('WebBridge: cleaned up', count, 'owned connections for client', clientId);
+}
+
 // Broadcast connection changes to all WebBridge clients and Electron renderer
 function broadcastConnectionsChanged() {
   const conns = loadConnections();
@@ -1755,6 +1814,8 @@ function startWebBridgeServer(cfg) {
 
     ws.on('close', () => {
       log('WebBridge: client disconnected', clientId);
+      // Release connections owned by this client (pty slots, ssh, serial...)
+      cleanupWebBridgeClientConnections(clientId);
       // Clean up client sessions
       const client = webBridgeClients.get(clientId);
       if (client) {
@@ -1923,6 +1984,13 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           return 'executed';
         }
         return 'not connected';
+      case 'cmd:resize': {
+        const cConn = cmdConnections.get(connId);
+        if (cConn && cConn.pty && typeof cConn.pty.resize === 'function') {
+          try { cConn.pty.resize(rest.cols, rest.rows); return 'resized'; } catch (e) { return { error: e.message }; }
+        }
+        return 'not connected';
+      }
 
       // PowerShell
       case 'ps:connect': {
@@ -1946,6 +2014,13 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           return 'executed';
         }
         return 'not connected';
+      case 'ps:resize': {
+        const pc = psConnections.get(connId);
+        if (pc && pc.pty && typeof pc.pty.resize === 'function') {
+          try { pc.pty.resize(rest.cols, rest.rows); return 'resized'; } catch (e) { return { error: e.message }; }
+        }
+        return 'not connected';
+      }
 
       // SSH
       case 'ssh:connect':
@@ -1987,6 +2062,13 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           return 'executed';
         }
         return 'not connected';
+      case 'ssh:resize': {
+        const sc = sshConnections.get(connId);
+        if (sc && sc.stream && typeof sc.stream.setWindow === 'function') {
+          try { sc.stream.setWindow(Number(rest.rows) || 24, Number(rest.cols) || 80, 0, 0); return 'resized'; } catch (e) { return { error: e.message }; }
+        }
+        return 'not connected';
+      }
 
       // Serial
       case 'serial:list':
@@ -2054,6 +2136,60 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           webBridgePort: 9382,
         };
       }
+
+      // ADB Bridge — delegate to adbBridgeOps (registered from ./adb-bridge.cjs)
+      case 'adb-bridge:status':
+        return await adbBridgeOps.status();
+      case 'adb-bridge:start-server':
+        return await adbBridgeOps.startServer();
+      case 'adb-bridge:start':
+        return await adbBridgeOps.startTunnel(rest);
+      case 'adb-bridge:stop':
+        return adbBridgeOps.stopTunnel();
+      case 'adb-bridge:tunnel-status':
+        return await adbBridgeOps.tunnelStatus();
+
+      // FTP — delegate to ftpOps (registered from ./ftp-ipc.cjs)
+      case 'ftp:connect':
+        return await ftpOps.connect(rest.connId, data);
+      case 'ftp:list':
+        return await ftpOps.list(rest.connId, rest.dir);
+      case 'ftp:pwd':
+        return await ftpOps.pwd(rest.connId);
+      case 'ftp:cwd':
+        return await ftpOps.cwd(rest.connId, rest.dir);
+      case 'ftp:mkdir':
+        return await ftpOps.mkdir(rest.connId, rest.dir);
+      case 'ftp:delete':
+        return await ftpOps.del(rest.connId, rest.path);
+      case 'ftp:upload':
+        return await ftpOps.upload(rest.connId, rest.localPath, rest.remoteDir);
+      case 'ftp:download':
+        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir);
+      case 'ftp:disconnect':
+        return ftpOps.disconnect(rest.connId);
+
+      // Operation presets — delegate to presetOps (registered from ./presets.cjs)
+      case 'presets:list':
+        return await presetOps.list();
+      case 'presets:get':
+        return await presetOps.get(rest && rest.id);
+
+      // Log sessions — delegate to logSessionOps (registered from ./log-session.cjs)
+      case 'log-session:start':
+        return await logSessionOps.startLogcat(data && data.connId, data);
+      case 'log-session:stop':
+        return logSessionOps.stopLogcat(data && data.connId);
+      case 'log-session:list':
+        return logSessionOps.list();
+      case 'log-session:cleanup':
+        return logSessionOps.cleanup();
+      case 'log-session:delete':
+        return logSessionOps.delSession(rest && rest.device, rest && rest.session);
+      case 'log-session:open':
+        return logSessionOps.openSession(rest && rest.device, rest && rest.session);
+      case 'log-session:config':
+        return logSessionOps.getSetConfig(data);
 
       // Connection management
       case 'loadConnections':
@@ -5339,9 +5475,10 @@ app.on('window-all-closed', async () => {
   if (psProcess) psProcess.kill();
   for (const [id, conn] of sshConnections) { try { conn.client.end(); } catch (e) {} }
   sshConnections.clear();
-  // Clean up session logs
+  // Clean up session logs — flushTimer is a setTimeout (writeSessionLog), so
+  // clear it with clearTimeout; end() the stream and drop the map entry.
   for (const [logId, sessionLog] of sessionLogs) {
-    if (sessionLog.flushTimer) clearInterval(sessionLog.flushTimer);
+    if (sessionLog.flushTimer) { clearTimeout(sessionLog.flushTimer); sessionLog.flushTimer = null; }
     try { sessionLog.stream.end(); } catch (e) {}
     sessionLogs.delete(logId);
   }
@@ -5420,6 +5557,17 @@ ipcMain.handle('ps:execute', async (event, { connId, cmd }) => {
   return 'not connected';
 });
 
+ipcMain.handle('ps:resize', async (event, { connId, cols, rows }) => {
+  const conn = psConnections.get(connId);
+  if (conn && conn.pty && typeof conn.pty.resize === 'function') {
+    try {
+      conn.pty.resize(cols, rows);
+      return 'resized';
+    } catch (e) { return 'error: ' + e.message; }
+  }
+  return 'not connected';
+});
+
 ipcMain.handle('ps:disconnect', async (event, connId) => {
   log('PS disconnect:', connId);
   return disconnectPowerShell(connId);
@@ -5454,6 +5602,17 @@ ipcMain.handle('cmd:execute', async (event, { connId, cmd }) => {
 ipcMain.handle('cmd:ready', async (event, { connId }) => {
   log('CMD ready for', connId);
   return 'ready';
+});
+
+ipcMain.handle('cmd:resize', async (event, { connId, cols, rows }) => {
+  const conn = cmdConnections.get(connId);
+  if (conn && conn.pty && typeof conn.pty.resize === 'function') {
+    try {
+      conn.pty.resize(cols, rows);
+      return 'resized';
+    } catch (e) { return 'error: ' + e.message; }
+  }
+  return 'not connected';
 });
 
 ipcMain.handle('cmd:disconnect', async (event, connId) => {
@@ -5538,6 +5697,17 @@ ipcMain.handle('ssh:execute', async (event, { connId, cmd }) => {
   }
   catch (e) { log('SSH execute error for', connId, ':', e.message); }
   return 'executed';
+});
+
+ipcMain.handle('ssh:resize', async (event, { connId, cols, rows }) => {
+  const conn = sshConnections.get(connId);
+  if (conn && conn.stream && typeof conn.stream.setWindow === 'function') {
+    try {
+      conn.stream.setWindow(Number(rows) || 24, Number(cols) || 80, 0, 0);
+      return 'resized';
+    } catch (e) { return 'error: ' + e.message; }
+  }
+  return 'not connected';
 });
 
 ipcMain.handle('ssh:disconnect', async (event, connId) => {

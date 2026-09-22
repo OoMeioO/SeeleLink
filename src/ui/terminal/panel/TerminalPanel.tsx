@@ -112,6 +112,14 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
     }
   }, [connTabs]);
 
+  // Sync terminal size to the backend PTY/SSH stream once xterm fits.
+  const handleOnResize = useCallback((tabId: string, cols: number, rows: number) => {
+    const adapter = adapterMapRef.current.get(tabId);
+    if (adapter && typeof adapter.resize === 'function') {
+      try { adapter.resize(cols, rows); } catch (e) { /* ignore */ }
+    }
+  }, []);
+
   // Connect a tab and register its handle
   // P1-9 fix: use connTabsRef to avoid stale closure
   const handleOnReady = useCallback(async (tabId: string, handle: TerminalHandle) => {
@@ -172,6 +180,7 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
           tabId={tab.id}
           visible={tab.id === activeConnTabId}
           onReady={handleOnReady}
+          onResize={handleOnResize}
         />
       ))}
     </div>

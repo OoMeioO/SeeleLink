@@ -14,5 +14,9 @@ export function createCmdAdapter(_options: ProtocolAdapterOptions): ProtocolAdap
       if (!window.electronAPI) return;
       electronAPI.cmdDisconnect(_options.connId);
     },
+    resize: (cols: number, rows: number) => {
+      if (!window.electronAPI) return;
+      window.electronAPI.cmdResize(_options.connId, cols, rows);
+    },
   };
 }

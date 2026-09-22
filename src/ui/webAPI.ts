@@ -9,9 +9,9 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo };
 
 interface WebAPI {
   // --- Connection management ---
@@ -23,6 +23,7 @@ interface WebAPI {
   psConnect: (connId: string) => Promise<void>;
   psExecute: (connId: string, cmd: string) => Promise<void>;
   psDisconnect: (connId: string) => Promise<void>;
+  psResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onPsData: (connId: string, cb: (data: string) => void) => void;
   onPsError: (connId: string, cb: (data: string) => void) => void;
 
@@ -31,12 +32,14 @@ interface WebAPI {
   cmdExecute: (connId: string, cmd: string) => Promise<void>;
   cmdDisconnect: (connId: string) => Promise<void>;
   cmdReady: (connId: string) => Promise<void>;
+  cmdResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onCmdData: (connId: string, cb: (data: string) => void) => void;
 
   // --- SSH ---
   sshConnect: (config: { connId: string; host: string; port?: string; username: string; password: string }) => Promise<void>;
   sshDisconnect: (connId: string) => Promise<void>;
   sshExecute: (connId: string, cmd: string) => Promise<void>;
+  sshResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onSshData: (connId: string, cb: (data: string) => void) => void;
 
   // --- Serial ---
@@ -129,12 +132,44 @@ interface WebAPI {
   execAdb: (args: string[]) => Promise<string>;
   execAdbScreenshot: (deviceId: string) => Promise<string>;
 
+  // --- ADB Bridge ---
+  adbBridgeStatus: () => Promise<AdbBridgeStatus>;
+  adbBridgeStartServer: () => Promise<{ ok: boolean; error?: string }>;
+  adbBridgeStart: (cfg: AdbBridgeTunnelCfg) => Promise<{ ok: boolean; error?: string; pid?: number; bindPort?: number; host?: string; user?: string }>;
+  adbBridgeStop: () => Promise<{ ok: boolean; stopped?: boolean }>;
+  adbBridgeTunnelStatus: () => Promise<AdbBridgeTunnelStatus>;
+
+  // --- FTP ---
+  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
+  ftpList:       (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
+  ftpPwd:        (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpCwd:        (connId: string, dir: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
+  ftpMkdir:      (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpDelete:     (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpUpload:     (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
+  ftpDownload:   (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
+  onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
+
   // --- IR ---
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
 
   // --- Dialog ---
   dialogOpenDirectory: () => Promise<string | null>;
+
+  // --- Operation Presets ---
+  presetsList: () => Promise<{ ok: boolean; presets: OperationPreset[]; sources: { source: string; dir: string; count: number }[] }>;
+  presetsGet: (id: string) => Promise<OperationPreset | null>;
+
+  // --- Log Sessions ---
+  logSessionStart: (params: LogSessionStartParams) => Promise<LogSessionInfo>;
+  logSessionStop: (connId: string) => Promise<LogSessionInfo>;
+  logSessionList: () => Promise<{ ok: boolean; sessions: { device: string; session: string; sessionDir: string; sizeMb: number; mtime: string | number | Date }[]; totalMb: number; config: { logsRoot: string; maxFileMb: number; maxTotalMb: number } }>;
+  logSessionCleanup: () => Promise<{ ok: boolean; removed?: { session: string; device: string; sizeMb: number }[]; totalMb?: number; over?: boolean }>;
+  logSessionDelete: (device: string, session: string) => Promise<{ ok: boolean; error?: string }>;
+  logSessionOpen: (device: string, session: string) => Promise<{ ok: boolean; error?: string }>;
+  logSessionConfig: (cfg?: { logsRoot?: string; maxFileMb?: number; maxTotalMb?: number }) => Promise<{ ok: boolean; config: { logsRoot: string; maxFileMb: number; maxTotalMb: number } }>;
 
   // --- Console ---
   consoleLog: (...args: unknown[]) => void;
@@ -143,7 +178,7 @@ interface WebAPI {
   appGetInfo: () => Promise<{ version: string; webBridgeClients: number; webBridgeEnabled: boolean }>;
 
   // --- WebBridge specific ---
-  connect: (url: string) => Promise<void>;
+  connect: (url: string, token?: string) => Promise<void>;
   disconnect: () => void;
   isConnected: () => boolean;
 
@@ -169,6 +204,16 @@ class WebAPIClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private shouldReconnect: boolean = true;
   private authResolve: ((() => void) & { reject?: (e: Error) => void }) | null = null;
+
+  /**
+   * Register a data handler under a unique key, REPLACING any prior handler
+   * for the same key. Mirrors preload's removeAllListeners+on semantics so a
+   * connection that disconnects/reconnects (or is re-registered) never stacks
+   * duplicate callbacks — this was an unbounded-growth leak in web mode.
+   */
+  private onDataKey(key: string, cb: MessageHandler): void {
+    this.dataHandlers.set(key, [cb]);
+  }
 
   connect(url: string, token: string = ''): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -247,6 +292,10 @@ class WebAPIClient {
       this.ws = null;
     }
     this.connected = false;
+    // Full teardown: drop all pending requests + data handlers so a reconnect
+    // doesn't carry stale callbacks into the new connection.
+    this.pendingRequests.clear();
+    this.dataHandlers.clear();
   }
 
   isConnected(): boolean {
@@ -379,19 +428,15 @@ class WebAPIClient {
   }
 
   onPsData(connId: string, cb: (data: string) => void): void {
-    const key = `ps:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`ps:${connId}`, cb);
   }
 
   onPsError(connId: string, cb: (data: string) => void): void {
-    const key = `ps:error:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`ps:error:${connId}`, cb);
+  }
+
+  async psResize(connId: string, cols: number, rows: number): Promise<string> {
+    return this.sendMessage('invoke', 'ps:resize', { connId, cols, rows });
   }
 
   // --- CMD ---
@@ -411,12 +456,12 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'cmd:ready', { connId });
   }
 
+  async cmdResize(connId: string, cols: number, rows: number): Promise<string> {
+    return this.sendMessage('invoke', 'cmd:resize', { connId, cols, rows });
+  }
+
   onCmdData(connId: string, cb: (data: string) => void): void {
-    const key = `cmd:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`cmd:${connId}`, cb);
   }
 
   // --- SSH ---
@@ -432,12 +477,12 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'ssh:execute', { connId, cmd });
   }
 
+  async sshResize(connId: string, cols: number, rows: number): Promise<string> {
+    return this.sendMessage('invoke', 'ssh:resize', { connId, cols, rows });
+  }
+
   onSshData(connId: string, cb: (data: string) => void): void {
-    const key = `ssh:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`ssh:${connId}`, cb);
   }
 
   // --- Serial ---
@@ -458,11 +503,7 @@ class WebAPIClient {
   }
 
   onSerialData(connId: string, cb: (data: string) => void): void {
-    const key = `serial:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`serial:${connId}`, cb);
   }
 
   // --- WebSocket ---
@@ -479,11 +520,7 @@ class WebAPIClient {
   }
 
   onWsData(connId: string, cb: (data: string) => void): void {
-    const key = `ws:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`ws:${connId}`, cb);
   }
 
   // --- Android ---
@@ -536,11 +573,7 @@ class WebAPIClient {
   }
 
   onAndroidData(connId: string, cb: (data: string) => void): void {
-    const key = `android:${connId}`;
-    if (!this.dataHandlers.has(key)) {
-      this.dataHandlers.set(key, []);
-    }
-    this.dataHandlers.get(key)!.push(cb);
+    this.onDataKey(`android:${connId}`, cb);
   }
 
   // --- Window ---
@@ -772,6 +805,56 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'exec:adb', { args });
   }
 
+  // --- ADB Bridge ---
+  async adbBridgeStatus(): Promise<AdbBridgeStatus> {
+    return this.sendMessage('invoke', 'adb-bridge:status', {});
+  }
+  async adbBridgeStartServer(): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'adb-bridge:start-server', {});
+  }
+  async adbBridgeStart(cfg: AdbBridgeTunnelCfg): Promise<{ ok: boolean; error?: string; pid?: number; bindPort?: number; host?: string; user?: string }> {
+    return this.sendMessage('invoke', 'adb-bridge:start', cfg);
+  }
+  async adbBridgeStop(): Promise<{ ok: boolean; stopped?: boolean }> {
+    return this.sendMessage('invoke', 'adb-bridge:stop', {});
+  }
+  async adbBridgeTunnelStatus(): Promise<AdbBridgeTunnelStatus> {
+    return this.sendMessage('invoke', 'adb-bridge:tunnel-status', {});
+  }
+
+  // --- FTP ---
+  async ftpConnect(params: { connId: string; host: string; port?: string | number; username?: string; password?: string }): Promise<{ ok: boolean; error?: string; cwd?: string }> {
+    return this.sendMessage('invoke', 'ftp:connect', params);
+  }
+  async ftpDisconnect(connId: string): Promise<{ ok: boolean }> {
+    return this.sendMessage('invoke', 'ftp:disconnect', { connId });
+  }
+  async ftpList(connId: string, dir?: string): Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:list', { connId, dir });
+  }
+  async ftpPwd(connId: string): Promise<{ ok: boolean; cwd?: string; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:pwd', { connId });
+  }
+  async ftpCwd(connId: string, dir: string): Promise<{ ok: boolean; cwd?: string; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:cwd', { connId, dir });
+  }
+  async ftpMkdir(connId: string, dir: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:mkdir', { connId, dir });
+  }
+  async ftpDelete(connId: string, path: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:delete', { connId, path });
+  }
+  async ftpUpload(connId: string, localPath: string, remoteDir?: string): Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }> {
+    return this.sendMessage('invoke', 'ftp:upload', { connId, localPath, remoteDir });
+  }
+  async ftpDownload(connId: string, remotePath: string, localDir: string): Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }> {
+    return this.sendMessage('invoke', 'ftp:download', { connId, remotePath, localDir });
+  }
+  onFtpProgress(_connId: string, _cb: (evt: FtpProgressEvent) => void): void {
+    // WebBridge mode: progress is surfaced via list/upload/download responses
+    // (invoke is request/response); keep a registered no-op for interface parity.
+  }
+
   async execAdbScreenshot(deviceId: string): Promise<string> {
     return this.sendMessage('invoke', 'exec:adb:screenshot', { deviceId });
   }
@@ -788,6 +871,37 @@ class WebAPIClient {
   // --- Dialog ---
   async dialogOpenDirectory(): Promise<string | null> {
     return this.sendMessage('invoke', 'dialog:openDirectory', {});
+  }
+
+  // --- Operation Presets ---
+  async presetsList(): Promise<{ ok: boolean; presets: OperationPreset[]; sources: { source: string; dir: string; count: number }[] }> {
+    return this.sendMessage('invoke', 'presets:list', {});
+  }
+  async presetsGet(id: string): Promise<OperationPreset | null> {
+    return this.sendMessage('invoke', 'presets:get', { id });
+  }
+
+  // --- Log Sessions ---
+  async logSessionStart(params: LogSessionStartParams): Promise<LogSessionInfo> {
+    return this.sendMessage('invoke', 'log-session:start', params);
+  }
+  async logSessionStop(connId: string): Promise<LogSessionInfo> {
+    return this.sendMessage('invoke', 'log-session:stop', { connId });
+  }
+  async logSessionList(): Promise<{ ok: boolean; sessions: { device: string; session: string; sessionDir: string; sizeMb: number; mtime: string | number | Date }[]; totalMb: number; config: { logsRoot: string; maxFileMb: number; maxTotalMb: number } }> {
+    return this.sendMessage('invoke', 'log-session:list', {});
+  }
+  async logSessionCleanup(): Promise<{ ok: boolean; removed?: { session: string; device: string; sizeMb: number }[]; totalMb?: number; over?: boolean }> {
+    return this.sendMessage('invoke', 'log-session:cleanup', {});
+  }
+  async logSessionDelete(device: string, session: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'log-session:delete', { device, session });
+  }
+  async logSessionOpen(device: string, session: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'log-session:open', { device, session });
+  }
+  async logSessionConfig(cfg?: { logsRoot?: string; maxFileMb?: number; maxTotalMb?: number }): Promise<{ ok: boolean; config: { logsRoot: string; maxFileMb: number; maxTotalMb: number } }> {
+    return this.sendMessage('invoke', 'log-session:config', cfg);
   }
 
   // --- Console ---

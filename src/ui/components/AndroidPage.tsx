@@ -12,6 +12,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useTheme, textColorForBg } from '../themes';
 import { RefreshCw, Wifi, Cable, Plus, AlertTriangle, Smartphone, Loader, Search, WifiOff, X, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CornerDownLeft, Home, LayoutGrid } from 'lucide-react';
 import type { AndroidDevice } from '../types';
+import { QuickKeys } from './QuickKeys';
 
 interface NetworkInterface {
   name: string;
@@ -380,10 +381,12 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({
     })();
   }, []);
 
-  // Refresh page info (screenshot)
-  const refreshPageInfo = useCallback(async (tab: ConnectionTab) => {
+  // Refresh page info (screenshot). quiet=true = background auto-refresh:
+  // skip the loading spinner churn + adb device re-scan so the 3s tick doesn't
+  // re-render the whole page (and doesn't fight a manual refresh).
+  const refreshPageInfo = useCallback(async (tab: ConnectionTab, quiet = false) => {
     if (!tab) return;
-    setLoading(true);
+    if (!quiet) setLoading(true);
     try {
       const result = await window.electronAPI.execAdbScreenshot(tab.deviceId);
       let screenshot = '';
@@ -396,12 +399,12 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({
       ));
 
       if (activeTab?.id === tab.id) {
-        setActiveTab(prev => prev ? { ...prev, screenshot } : null);
+        setActiveTab(activeTab ? { ...activeTab, screenshot } : null);
       }
     } catch (e: any) {
       console.error('Page info error:', e);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   }, [activeTab]);
 
@@ -531,7 +534,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({
     scanTimerRef.current = setInterval(() => {
       if (!loading) {
         const tab = activeTabRef.current;
-        if (tab) refreshPageInfo(tab);
+        if (tab) refreshPageInfo(tab, true); // quiet: no spinner churn on auto-tick
       }
     }, refreshInterval);
 
@@ -990,6 +993,17 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({
                   ><LayoutGrid size={14} /></button>
                 </div>
               </div>
+            </div>
+
+            {/* Port forward + HDMI remote keys */}
+            <div style={{
+              padding: '10px 12px', background: colors.bgSecondary, borderTop: `1px solid ${colors.border}`,
+            }}>
+              <QuickKeys
+                deviceId={activeTab.deviceId}
+                execAdb={execAdb}
+                onKey={() => refreshPageInfo(activeTab)}
+              />
             </div>
           </>
         ) : (

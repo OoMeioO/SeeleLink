@@ -13,6 +13,13 @@ html, body {
   background: var(--terminal-bg, var(--bg, #1C1C1E));
 }
 
+/* Smooth text + consistent font stack */
+body, button, input, select, textarea {
+  font-family: var(--font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
 /* Override xterm.js viewport — hide scrollbar completely since terminal
    content is managed by xterm.fitAddon and overflow is controlled by the
    container's overflow:hidden */
@@ -35,7 +42,7 @@ html, body {
   background: transparent !important;
 }
 
-/* Window control button hover effects */
+/* ── Window control buttons ─────────────────────────────────────────── */
 .window-control-btn {
   width: 40px;
   height: 28px;
@@ -43,7 +50,7 @@ html, body {
   border: none;
   color: var(--text-secondary, #ABABAB);
   cursor: pointer;
-  border-radius: 4px;
+  border-radius: var(--radius-sm, 4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -62,34 +69,108 @@ html, body {
   color: #ffffff;
 }
 
-/* Custom thin scrollbar styling for elements that need it */
+/* ── Elegant thin scrollbar ─────────────────────────────────────────── */
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
-
 ::-webkit-scrollbar-track {
   background: transparent;
 }
-
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.4);
-  border-radius: 4px;
+  background: var(--scrollbar, rgba(128, 128, 128, 0.4));
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
-
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.6);
+  background: var(--scrollbar-hover, rgba(128, 128, 128, 0.6));
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
-
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
 
-/* Refresh spin animation */
+/* Selected text follows theme */
+::selection {
+  background: var(--focus-ring, rgba(74, 158, 255, 0.3));
+}
+
+/* Smooth element transitions driven by --transition token */
+button, input, select, textarea, [role="button"] {
+  transition: background-color var(--transition, 0.15s ease),
+              border-color var(--transition, 0.15s ease),
+              color var(--transition, 0.15s ease),
+              box-shadow var(--transition, 0.15s ease),
+              opacity var(--transition, 0.15s ease);
+}
+
+/* General focus ring — glow-driven, not hard outline */
+:focus-visible {
+  outline: none;
+  box-shadow: var(--glow, 0 0 0 2px rgba(74,158,255,0.4));
+}
+
+/* Inputs: soft border hover + glow focus (inputs don't do :focus-visible) */
+input, select, textarea {
+  border-radius: var(--radius-sm, 4px);
+}
+input:focus, select:focus, textarea:focus {
+  outline: none;
+  border-color: var(--primary, #4A9EFF) !important;
+  box-shadow: var(--glow, 0 0 0 2px rgba(74,158,255,0.4));
+}
+input:hover:not(:focus):not(:disabled),
+select:hover:not(:focus):not(:disabled),
+textarea:hover:not(:focus):not(:disabled) {
+  border-color: var(--border-strong, #505050);
+}
+
+/* ── Glassmorphism helpers ──────────────────────────────────────────── */
+.glass {
+  background: linear-gradient(160deg, var(--surface, #252526) 0%, var(--bg-secondary, #1C1C1E) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border, #3C3C3C);
+}
+
+/* Elevated card with soft shadow */
+.card {
+  background: var(--surface, #252526);
+  border: 1px solid var(--border, #3C3C3C);
+  border-radius: var(--radius-md, 6px);
+  box-shadow: var(--shadow-sm, 0 1px 3px rgba(0,0,0,0.35));
+}
+
+/* ── Refresh spin animation ─────────────────────────────────────────── */
 @keyframes spin {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
 }
 .spinning {
   animation: spin 0.8s linear infinite;
+}
+
+/* ── Fade/stagger entrance (used by pages & lists) ─────────────────── */
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fade-up {
+  animation: fadeUp 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+.fade-in {
+  animation: fadeIn 0.2s ease both;
+}
+@keyframes scaleIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to   { opacity: 1; transform: scale(1); }
+}
+.scale-in {
+  animation: scaleIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

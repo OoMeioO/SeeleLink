@@ -1,0 +1,46 @@
+{
+  "id": "dump-props",
+  "name": "设备属性",
+  "description": "抓取 getprop 或指定属性(如 atlas 能力档位 persist.vt.atlas.*)",
+  "category": "inspect",
+  "icon": "info",
+  "inputs": [
+    { "key": "key", "label": "属性前缀 (留空=全部)", "type": "text", "default": "" }
+  ],
+  "variants": [
+    {
+      "id": "adb-getprop",
+      "label": "ADB getprop",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "getprop", "{key}"], "name": "查属性" }
+      ]
+    },
+    {
+      "id": "adb-atlas-capability",
+      "label": "atlas 能力档位 (7 biz)",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.tvlogo.version"], "name": "tvlogo" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aipq.version"], "name": "aipq" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aipqv1.version"], "name": "aipqv1" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.game.version"], "name": "game" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiod.version"], "name": "aiod" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiaq.version"], "name": "aiaq" },
+        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiscene.version"], "name": "aiscene" }
+      ]
+    },
+    {
+      "id": "adb-settings-keys",
+      "label": "atlas 对外 Settings 键",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "settings", "get", "atlas_tvlogo_infos"], "name": "atlas_tvlogo_infos" },
+        { "action": "adb", "args": ["shell", "settings", "get", "atlas_model_capabilities"], "name": "atlas_model_capabilities" }
+      ]
+    }
+  ]
+}

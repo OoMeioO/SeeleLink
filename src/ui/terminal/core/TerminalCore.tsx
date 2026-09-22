@@ -16,10 +16,12 @@ interface TerminalCoreProps {
   visible?: boolean;
   /** Called once after xterm.open() — caller uses handle to write/receive data */
   onReady?: (tabId: string, handle: TerminalHandle) => void;
+  /** Called after a size change (fit) — caller can sync the backend PTY size. */
+  onResize?: (tabId: string, cols: number, rows: number) => void;
 }
 
 export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
-  ({ tabId, visible = true, onReady }, _ref) => {
+  ({ tabId, visible = true, onReady, onResize }, _ref) => {
     const containerRef = useRef<HTMLDivElement>(null);
     const termRef      = useRef<XTerminal | null>(null);
     const fitRef       = useRef<FitAddon | null>(null);
@@ -51,9 +53,11 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
           fontFamily: '"Cascadia Code", "Fira Code", Consolas, "Microsoft YaHei", monospace',
           theme: xtermTheme,
           cursorStyle: 'block',
-          bellStyle: 'none',
+          // bellStyle was removed from ITerminalOptions in newer xterm; suppress
+          // the beep via the options bag cast.
+          ...({ bellStyle: 'none' } as Record<string, unknown>),
           scrollback: 10000,
-        });
+        } as any);
       } catch (e) {
         console.error('[Terminal] Failed to create terminal:', e);
         initedRef.current = false;
@@ -156,9 +160,16 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         document.body.appendChild(menu);
       });
 
-      // Fit after DOM paint
+      // Fit after DOM paint, then notify caller so backend PTY/SSH size syncs.
+      const fitAndNotify = () => {
+        try {
+          fit.fit();
+          onResize?.(tabId, term.cols, term.rows);
+        } catch { /* container may be hidden */ }
+      };
       requestAnimationFrame(() => requestAnimationFrame(() => {
-        try { fit.fit(); term.focus(); } catch { /* container may be hidden */ }
+        fitAndNotify();
+        try { term.focus(); } catch { /* ignore */ }
       }));
 
       termRef.current = term;
@@ -181,10 +192,18 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         if (sendInput) sendInput(tabId, data);
       });
 
-      // ResizeObserver for visible containers
+      // ResizeObserver for visible containers — fit + sync backend PTY size.
+      let lastW = 0, lastH = 0;
       const ro = new ResizeObserver(() => {
         if (containerRef.current && containerRef.current.style.display !== 'none') {
-          try { fit.fit(); } catch { /* ignore */ }
+          const w = containerRef.current.clientWidth, h = containerRef.current.clientHeight;
+          // Only act on real changes (avoid infinite loop on tiny deltas)
+          if (Math.abs(w - lastW) < 2 && Math.abs(h - lastH) < 2) return;
+          lastW = w; lastH = h;
+          try {
+            fit.fit();
+            onResize?.(tabId, term.cols, term.rows);
+          } catch { /* ignore */ }
         }
       });
       ro.observe(containerRef.current);
@@ -231,7 +250,10 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
     }, [xtermTheme]);
 
     useImperativeHandle(_ref, () => {
-      const term = termRef.current;
+      const term = termRef.current as (XTerminal & {
+        copySelection?: () => void;
+        buffer: { active: { viewportElement?: HTMLElement } };
+      }) | null;
       const fit  = fitRef.current;
       return {
         write:         (data) => term?.write(data),
@@ -242,7 +264,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         getVisibleText: ()   => term?.buffer.active.viewportElement?.textContent ?? '',
         hasSelection:  ()    => term?.hasSelection() ?? false,
         getSelection:  ()    => term?.getSelection() ?? '',
-        copySelection: ()    => term?.copySelection(),
+        copySelection: ()    => term?.copySelection?.(),
         paste:         (text) => term?.paste(text),
         selectAll:     ()    => term?.selectAll(),
         clearSelection:()    => term?.clearSelection(),
