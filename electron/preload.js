@@ -106,7 +106,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowMinimize: () => ipcRenderer.send('window:minimize'),
   windowMaximize: () => ipcRenderer.send('window:maximize'),
   windowClose: () => ipcRenderer.send('window:close'),
+  windowHide: () => ipcRenderer.send('window:hide'),
   windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+
+  // Startup / background-mode (tray, auto-launch)
+  startupGetConfig: () => ipcRenderer.invoke('startup:getConfig'),
+  startupSetConfig: (cfg) => ipcRenderer.invoke('startup:setConfig', cfg),
+
+  // ADB realtime status (device list snapshot + push events)
+  adbGetStatus: () => ipcRenderer.invoke('adb:getStatus'),
+  onAdbStatusChanged: (callback) => {
+    const ch = 'adb:status-changed';
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_, devices) => callback(devices));
+  },
+
+  // Real exit (File → Exit); differs from windowClose which hides to tray
+  appQuit: () => ipcRenderer.send('app:quit'),
 
   // ── Window Control & Automation API ────────────────────────────────────
   // Capture screenshot, returns base64 PNG

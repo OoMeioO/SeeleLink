@@ -9,9 +9,9 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
 interface WebAPI {
   // --- Connection management ---
@@ -74,7 +74,19 @@ interface WebAPI {
   windowMinimize: () => void;
   windowMaximize: () => void;
   windowClose: () => void;
+  windowHide: () => void;
   windowIsMaximized: () => Promise<boolean>;
+
+  // --- Background / startup mode (tray, auto-launch) ---
+  startupGetConfig: () => Promise<StartupConfig>;
+  startupSetConfig: (cfg: Partial<StartupConfig>) => Promise<StartupConfig>;
+
+  // --- ADB realtime status ---
+  adbGetStatus: () => Promise<AdbDeviceStatus[]>;
+  onAdbStatusChanged: (cb: (devices: AdbDeviceStatus[]) => void) => void;
+
+  // --- Real exit ---
+  appQuit: () => void;
   windowCapture: () => Promise<string>;
   windowGetBounds: () => Promise<{ x: number; y: number; width: number; height: number }>;
   windowClick: (x: number, y: number, button?: number) => void;
@@ -202,6 +214,7 @@ class WebAPIClient {
   private dataHandlers: Map<string, MessageHandler[]> = new Map();
   private messageIdCounter: number = 1;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private adbPollTimer: ReturnType<typeof setInterval> | null = null;
   private shouldReconnect: boolean = true;
   private authResolve: ((() => void) & { reject?: (e: Error) => void }) | null = null;
 
@@ -286,6 +299,10 @@ class WebAPIClient {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.adbPollTimer) {
+      clearInterval(this.adbPollTimer);
+      this.adbPollTimer = null;
     }
     if (this.ws) {
       this.ws.close();
@@ -589,9 +606,50 @@ class WebAPIClient {
     this.sendMessage('invoke', 'window:close', {}).catch(() => {});
   }
 
+  windowHide(): void {
+    this.sendMessage('invoke', 'window:hide', {}).catch(() => {});
+  }
+
   async windowIsMaximized(): Promise<boolean> {
     const result = await this.sendMessage('invoke', 'window:isMaximized', {});
     return result?.isMaximized || false;
+  }
+
+  // --- Background / startup mode ---
+  async startupGetConfig(): Promise<StartupConfig> {
+    const r = await this.sendMessage('invoke', 'startup:getConfig', {});
+    return r && typeof r === 'object'
+      ? { autoLaunch: !!r.autoLaunch, launchHidden: r.launchHidden !== false, minimizeToTray: r.minimizeToTray !== false }
+      : { autoLaunch: false, launchHidden: true, minimizeToTray: true };
+  }
+
+  async startupSetConfig(cfg: Partial<StartupConfig>): Promise<StartupConfig> {
+    const r = await this.sendMessage('invoke', 'startup:setConfig', cfg || {});
+    return r && typeof r === 'object'
+      ? { autoLaunch: !!r.autoLaunch, launchHidden: r.launchHidden !== false, minimizeToTray: r.minimizeToTray !== false }
+      : { autoLaunch: false, launchHidden: true, minimizeToTray: true };
+  }
+
+  // --- ADB realtime status ---
+  async adbGetStatus(): Promise<AdbDeviceStatus[]> {
+    const r = await this.sendMessage('invoke', 'adb:getStatus', {});
+    return Array.isArray(r) ? r : [];
+  }
+
+  // WebBridge has no push channel for the renderer's adb:status-changed IPC
+  // (that is a main→renderer webContents broadcast). Simulate with polling.
+  onAdbStatusChanged(cb: (devices: AdbDeviceStatus[]) => void): void {
+    const poll = async () => {
+      if (!this.connected) return;
+      try { cb(await this.adbGetStatus()); } catch (e) { /* ignore */ }
+    };
+    poll();
+    this.adbPollTimer = setInterval(poll, 3000);
+  }
+
+  // --- Real exit ---
+  appQuit(): void {
+    this.sendMessage('invoke', 'app:quit', {}).catch(() => {});
   }
 
   async windowCapture(): Promise<string> {

@@ -301,6 +301,21 @@ export interface LogSessionConfig {
   maxTotalMb?: number;
 }
 
+/** Startup / background-mode settings (tray + auto-launch). */
+export interface StartupConfig {
+  autoLaunch: boolean;          // OS login item (开机自启)
+  launchHidden: boolean;        // start in tray-only background mode
+  minimizeToTray: boolean;      // close button hides instead of quitting
+}
+
+/** A single ADB device visible to the local adb server. */
+export interface AdbDeviceStatus {
+  id: string;                   // serial (e.g. 192.168.137.162:5555)
+  state: 'device' | 'offline' | 'unauthorized' | string;
+  model?: string;
+  product?: string;
+}
+
 export interface WindowAPI {
   // PowerShell
   psConnect: (connId: string) => Promise<void>;
@@ -348,6 +363,18 @@ export interface WindowAPI {
   windowMinimize: () => void;
   windowMaximize: () => void;
   windowClose: () => void;
+  windowHide: () => void;
+
+  // Background / startup mode (tray, auto-launch)
+  startupGetConfig: () => Promise<StartupConfig>;
+  startupSetConfig: (cfg: Partial<StartupConfig>) => Promise<StartupConfig>;
+
+  // ADB realtime status
+  adbGetStatus: () => Promise<AdbDeviceStatus[]>;
+  onAdbStatusChanged: (callback: (devices: AdbDeviceStatus[]) => void) => void;
+
+  // Real exit (File → Exit), distinct from windowClose (hide to tray)
+  appQuit: () => void;
   
   // Settings
   controlApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number } | null>;

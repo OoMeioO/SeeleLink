@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus };
 
 export interface ElectronAPI {
   // --- Connection management ---
@@ -70,7 +70,19 @@ export interface ElectronAPI {
   windowMinimize:    () => void;
   windowMaximize:     () => void;
   windowClose:       () => void;
+  windowHide:        () => void;
   windowIsMaximized: () => Promise<boolean>;
+
+  // --- Background / startup mode (tray, auto-launch) ---
+  startupGetConfig: () => Promise<StartupConfig>;
+  startupSetConfig: (cfg: Partial<StartupConfig>) => Promise<StartupConfig>;
+
+  // --- ADB realtime status ---
+  adbGetStatus: () => Promise<AdbDeviceStatus[]>;
+  onAdbStatusChanged: (cb: (devices: AdbDeviceStatus[]) => void) => void;
+
+  // --- Real exit (File → Exit), distinct from windowClose ---
+  appQuit: () => void;
   windowCapture:     () => Promise<string>; // base64 PNG
   windowGetBounds:   () => Promise<{ x: number; y: number; width: number; height: number }>;
   windowClick:       (x: number, y: number, button?: number) => void;

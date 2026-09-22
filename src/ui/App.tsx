@@ -18,14 +18,14 @@ import { PresetPage } from './components/PresetPage';
 import { LogSessionsPage } from './components/LogSessionsPage';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
-import type { SavedConn, ComPortInfo, IRData } from './types';
+import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus } from './types';
 
 // Lucide icons for consistent icon set
 import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
   ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash,
-  Palette, Wrench,
+  Palette, Wrench, Power, Wifi,
 } from 'lucide-react';
 
 // Tab type
@@ -492,6 +492,9 @@ export default function App() {
       {/* WebBridge - Web UI Access */}
       <WebBridgeSettings />
 
+      {/* Background mode + auto-launch */}
+      <BackgroundModeSettings />
+
       {/* Session Logs */}
       <SessionLogSettings />
 
@@ -628,7 +631,7 @@ export default function App() {
                 <MenuButton label="Import Connections..." icon={<Folder size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => setFileMenuOpen(false)} />
                 <MenuButton label="Export Connections..." icon={<FileText size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => setFileMenuOpen(false)} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
-                <MenuButton label="Exit" shortcut="Alt+F4" icon={<LogOut size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => window.electronAPI?.windowClose()} />
+                <MenuButton label="Exit" shortcut="Alt+F4" icon={<LogOut size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => window.electronAPI?.appQuit?.()} />
               </div>
             )}
           </div>
@@ -691,6 +694,8 @@ export default function App() {
             {designTheme?.name || 'Default'}
           </span>
         </button>
+
+        <AdbStatus />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) }}>
           <button className="window-control-btn" onClick={() => window.electronAPI?.windowMinimize()} title="Minimize"><Minus size={16} /></button>
@@ -1248,6 +1253,172 @@ function WebBridgeSettings() {
         </div>
       </div>
     </div>
+  );
+}
+
+// ============================================================
+// Background Mode + Auto-launch Settings
+// ============================================================
+function BackgroundModeSettings() {
+  const { theme, styles } = useTheme();
+  const colors = theme.colors;
+  const [startup, setStartup] = React.useState<StartupConfig | null>(null);
+  const [copied, setCopied] = React.useState<string | null>(null);
+  const [lanUrl, setLanUrl] = React.useState<string>('');
+
+  const load = React.useCallback(async () => {
+    try {
+      const cfg = await window.electronAPI?.startupGetConfig?.();
+      if (cfg) setStartup(cfg);
+      const wb = await window.electronAPI?.webBridgeGetConfig?.();
+      if (wb && wb.enabled && wb.token) {
+        setLanUrl(`http://${wb.lanIp || '127.0.0.1'}:9383/?token=${wb.token}`);
+      }
+    } catch (e) { /* ignore */ }
+  }, []);
+
+  React.useEffect(() => {
+    load();
+    const onVis = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => document.removeEventListener('visibilitychange', onVis);
+  }, [load]);
+
+  const set = async (patch: Partial<StartupConfig>) => {
+    try {
+      const next = await window.electronAPI?.startupSetConfig?.(patch);
+      if (next) setStartup(next);
+    } catch (e) { /* ignore */ }
+  };
+
+  const toggleRow = (on: boolean, label: string, desc: string, key: keyof Pick<StartupConfig, 'autoLaunch' | 'launchHidden' | 'minimizeToTray'>, color: string) => (
+    <button
+      type="button"
+      onClick={() => set({ [key]: !on } as Partial<StartupConfig>)}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '6px 0',
+        background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left',
+      }}
+    >
+      <span style={{
+        width: 32, height: 18, borderRadius: 9, position: 'relative', flexShrink: 0,
+        backgroundColor: on ? color : colors.bgTertiary, transition: 'all 0.15s',
+      }}>
+        <span style={{
+          position: 'absolute', top: 2, left: on ? 16 : 2, width: 14, height: 14, borderRadius: 7,
+          backgroundColor: '#fff', transition: 'all 0.15s',
+        }} />
+      </span>
+      <span>
+        <span style={{ display: 'block', fontSize: 13, color: colors.text, fontWeight: 500 }}>{label}</span>
+        <span style={{ display: 'block', fontSize: 11, color: colors.textSecondary, marginTop: 1 }}>{desc}</span>
+      </span>
+    </button>
+  );
+
+  return (
+    <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <Power size={16} style={{ color: colors.textSecondary, verticalAlign: 'middle' }} />
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>后台模式 & 开机自启</div>
+          <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>关闭窗口后仍保持后台运行（服务常驻），右下角托盘图标可随时唤出</div>
+        </div>
+      </div>
+
+      <div style={{ paddingLeft: 24 }}>
+        {startup && (
+          <>
+            {toggleRow(
+              !!startup.autoLaunch,
+              '开机自启',
+              '登录 Windows 后自动启动 SeeleLink',
+              'autoLaunch',
+              colors.primary,
+            )}
+            {toggleRow(
+              !!startup.launchHidden,
+              '启动时进入后台模式',
+              '开机启动后默认最小化到托盘（不弹出窗口）',
+              'launchHidden',
+              colors.success,
+            )}
+            {toggleRow(
+              startup.minimizeToTray !== false,
+              '关闭按钮隐藏到托盘',
+              '点击关闭按钮时不退出，仅隐藏（真退出请用托盘右键菜单）',
+              'minimizeToTray',
+              colors.warning || '#f59e0b',
+            )}
+          </>
+        )}
+
+        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <code style={{ fontSize: 11, padding: '3px 8px', backgroundColor: colors.bg, borderRadius: 3, color: lanUrl ? colors.primary : colors.textTertiary, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {lanUrl || '（WebBridge 未开启或未获取地址）'}
+          </code>
+          <button
+            type="button"
+            onClick={() => {
+              if (!lanUrl) return;
+              navigator.clipboard.writeText(lanUrl).then(() => { setCopied('lan'); setTimeout(() => setCopied(null), 1500); });
+            }}
+            disabled={!lanUrl}
+            style={{ ...styles.button, height: 24, padding: '0 8px', fontSize: 11 }}
+          >
+            {copied === 'lan' ? '✓ 已复制' : '复制局域网地址'}
+          </button>
+        </div>
+        <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+          {startup?.autoLaunch ? '已注册开机自启（Windows 登录项）' : '未开启开机自启'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ============================================================
+// ADB Realtime Status Bar (title bar right side)
+// ============================================================
+function AdbStatus() {
+  const { theme } = useTheme();
+  const colors = theme.colors;
+  const [devices, setDevices] = React.useState<AdbDeviceStatus[]>([]);
+
+  React.useEffect(() => {
+    let mounted = true;
+    const apply = (d: AdbDeviceStatus[]) => { if (mounted) setDevices(d); };
+    // Electron: subscribe to main-process push; browser: webAPI polls internally.
+    (window.electronAPI as any)?.adbGetStatus?.().then(apply).catch(() => {});
+    (window.electronAPI as any)?.onAdbStatusChanged?.(apply);
+    return () => { mounted = false; };
+  }, []);
+
+  const connected = devices.filter(d => d.state === 'device');
+  const total = devices.length;
+
+  if (total === 0) {
+    return (
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, color: colors.textTertiary, marginRight: 8 }}>
+        <Wifi size={12} /> ADB 未连接
+      </span>
+    );
+  }
+
+  return (
+    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11, marginRight: 8, color: colors.textSecondary }}>
+      <Wifi size={12} style={{ color: colors.success }} />
+      <span style={{ color: colors.success, fontWeight: 600 }}>ADB {connected.length}{total > connected.length ? `/${total}` : ''}</span>
+      {connected.slice(0, 3).map(d => (
+        <span key={d.id} title={`${d.id}${d.model ? ' · ' + d.model : ''}`} style={{
+          padding: '1px 6px', borderRadius: 3, backgroundColor: colors.success + '22',
+          color: colors.success, border: `1px solid ${colors.success}44`, fontSize: 10,
+        }}>
+          {d.model || d.id}
+        </span>
+      ))}
+      {connected.length > 3 && <span style={{ fontSize: 10, color: colors.textTertiary }}>+{connected.length - 3}</span>}
+    </span>
   );
 }
 

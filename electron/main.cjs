@@ -1,5 +1,5 @@
 ﻿const _electron = require('electron');
-const { app, BrowserWindow, ipcMain } = _electron;
+const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage } = _electron;
 
 // Check for debug flags before app is ready (must be before app.whenReady())
 if (process.argv.includes('--debug-gpu')) {
@@ -86,7 +86,15 @@ const defaultConfig = {
   webBridge: { enabled: true, host: '0.0.0.0', port: 9382 },
   log: { enabled: true, path: null },
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
+  // Background-mode / tray / auto-start behavior
+  startup: { autoLaunch: false, launchHidden: true },
 };
+
+// Background-mode globals (singleton tray + lifecycle state)
+let tray = null;              // system tray icon (null = tray not created)
+let quitting = false;         // true after real app.quit(), disables close→hide
+let adbStatusTimer = null;    // setInterval for ADB device polling
+let lastAdbStatus = [];       // last snapshot of ADB devices (for change detect)
 
 function loadConfig() {
   try {
@@ -99,6 +107,7 @@ function loadConfig() {
         webBridge: { ...defaultConfig.webBridge, ...savedConfig.webBridge },
         log: { ...defaultConfig.log, ...savedConfig.log },
         windowCapture: { ...defaultConfig.windowCapture, ...savedConfig.windowCapture },
+        startup: { ...defaultConfig.startup, ...savedConfig.startup },
       };
     }
   } catch (e) {
@@ -1560,6 +1569,194 @@ function disconnectWebSocket(connId) {
 let executeCount = 0;
 let streamWriteCount = 0;
 
+// ============================================================
+// System Tray + Background Mode
+// ============================================================
+/** Build a nativeImage tray icon from the bundled jpg/icon assets. */
+function createTrayIcon() {
+  // Prefer a dedicated PNG if present; fall back to the bundled JPG.
+  const png = path.join(__dirname, '../assets/tray-icon.png');
+  const jpg = path.join(__dirname, '../assets/SeeleLinkIcon.jpg');
+  if (fs.existsSync(png)) {
+    const img = nativeImage.createFromPath(png);
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  }
+  if (fs.existsSync(jpg)) {
+    const img = nativeImage.createFromPath(jpg);
+    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  }
+  // Last-resort: 16x16 colored square so the tray still works.
+  const b64 = 'data:image/png;base64,' +
+    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAARnQU1BAACx' +
+    'jwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAADdSURBVDhPY2T4z8BQDxjwIKz/8BN2wN8/X4g' +
+    'zABl8/fAGzAI2BTHA//8wh9m+LsLmMIYzYGoY0r2ezRohA37//1tfYjSkqKahr5tXHh5Zm1K7B8' +
+    'mI6SO1MSNIG84B/36ws7geHl1flEIGkGH4GIFM+LbjU0U/bNQYPhqjDEQ2ENc6mAF3ofn8y1tE' +
+    'DFBFA0s9jAGm8f0SCzsLDAGjAdEApQ2mhJoWUJbCk4CGcCvqCkwDmRYYDsPtY6Agp6uL7TjHhowd' +
+    'QWCSTUxwMDR2UAHOABrQwMDA+MgUYbgP0AGAF8MKGJxH1BwAAAAASUVORK5CYII=';
+  try {
+    const img = nativeImage.createFromDataURL(b64);
+    return img.isEmpty() ? null : img;
+  } catch (e) { return null; }
+}
+
+/** Refresh the tray icon + tooltip (ADB device count / status). */
+function updateTray() {
+  if (!tray) return;
+  const n = lastAdbStatus.filter(d => d.state === 'device').length;
+  tray.setToolTip(`SeeleLink — ADB 已连接 ${n} 台设备`);
+}
+
+/** Build + show the tray menu. */
+function createTray() {
+  if (tray) return;
+  const icon = createTrayIcon();
+  if (!icon) { log('Tray: icon unavailable'); return; }
+  tray = new Tray(icon);
+  tray.setToolTip('SeeleLink');
+
+  const showWindow = () => {
+    if (!mainWindow) { createWindow(); return; }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+
+  const rebuildMenu = () => {
+    const hidden = appConfig.startup?.launchHidden ?? true;
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: '显示 SeeleLink', click: showWindow },
+      { type: 'separator' },
+      {
+        label: '退出时最小化到托盘（关闭按钮不退出）',
+        type: 'checkbox',
+        checked: !(appConfig.startup?.minimizeToTray === false),
+        click: (item) => {
+          appConfig.startup = { ...appConfig.startup, minimizeToTray: !item.checked };
+          saveConfig(appConfig);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: '后台模式（启动时不显示窗口）',
+        type: 'checkbox',
+        checked: !!hidden,
+        click: (item) => {
+          appConfig.startup = { ...appConfig.startup, launchHidden: item.checked };
+          saveConfig(appConfig);
+        },
+      },
+      {
+        label: '开机自启',
+        type: 'checkbox',
+        checked: appConfig.startup?.autoLaunch === true,
+        click: (item) => { setAutoLaunch(item.checked); },
+      },
+      { type: 'separator' },
+      { label: '复制局域网 HTTP 地址', click: copyLanHttp },
+      { label: '退出', click: () => { quitting = true; app.quit(); } },
+    ]));
+  };
+
+  // Left-click toggles foreground (single click shows window).
+  tray.on('click', showWindow);
+  rebuildMenu();
+  updateTray();
+}
+
+/** Copy the LAN HTTP URL (with token) to the clipboard. */
+function copyLanHttp() {
+  let lanIp = '127.0.0.1';
+  try {
+    const objs = os.networkInterfaces();
+    for (const name of Object.keys(objs)) {
+      for (const addr of objs[name] || []) {
+        if (addr.family === 'IPv4' && !addr.internal) { lanIp = addr.address; break; }
+      }
+      if (lanIp !== '127.0.0.1') break;
+    }
+  } catch (e) {}
+  const token = appConfig.webBridge?.token || '';
+  const url = `http://${lanIp}:9383/?token=${token}`;
+  clipboard.writeText(url);
+  log('Tray: LAN URL copied:', url);
+}
+
+/**
+ * Apply the OS-level auto-launch setting (Windows: run at logon).
+ * launchHidden is applied via the --hidden argument in setLoginItemSettings.
+ */
+function applyAutoLaunch() {
+  const { autoLaunch = false, launchHidden = true } = appConfig.startup || {};
+  app.setLoginItemSettings({
+    openAtLogin: !!autoLaunch,
+    args: launchHidden ? ['--hidden'] : [],
+  });
+  log('Auto-launch:', autoLaunch ? 'enabled' : 'disabled', 'hidden:', launchHidden);
+}
+
+function setAutoLaunch(enabled) {
+  appConfig.startup = { ...appConfig.startup, autoLaunch: !!enabled };
+  saveConfig(appConfig);
+  applyAutoLaunch();
+  log('Auto-launch set to', appConfig.startup.autoLaunch);
+}
+
+// ── ADB status polling (realtime device list broadcast to UI) ──────
+/** Snapshot ADB devices (reuse parsing from control commands). */
+let cachedAdbPath = null;
+let adbPathCheckedAt = 0;
+/** findAdbPath() result cached for 30s — it runs a sync `where adb` + a
+ *  log line; calling it every 3s from the poller would block the event
+ *  loop and flood the log. */
+function cachedFindAdbPath() {
+  const now = Date.now();
+  if (!cachedAdbPath || now - adbPathCheckedAt > 30000) {
+    cachedAdbPath = findAdbPath();
+    adbPathCheckedAt = now;
+  }
+  return cachedAdbPath;
+}
+
+async function pollAdbStatus() {
+  try {
+    const { execFile } = require('child_process');
+    const adbPath = cachedFindAdbPath();
+    const devices = await new Promise((resolve) => {
+      execFile(adbPath, ['devices', '-l'], { timeout: 8000 }, (err, stdout) => {
+        if (err) return resolve([]);
+        const list = [];
+        for (const line of (stdout || '').split(/\r?\n/)) {
+          const parts = line.trim().split(/\s+/);
+          if (parts.length < 2 || parts[1] !== 'device' && parts[1] !== 'offline' && parts[1] !== 'unauthorized') continue;
+          const id = parts[0];
+          const model = (parts.find(p => p.startsWith('model:')) || '').replace('model:', '') || undefined;
+          const product = (parts.find(p => p.startsWith('product:')) || '').replace('product:', '') || undefined;
+          list.push({ id, state: parts[1], model, product });
+        }
+        resolve(list);
+      });
+    });
+    const prevKey = JSON.stringify(lastAdbStatus.map(d => d.id + '/' + d.state));
+    const newKey = JSON.stringify(devices.map(d => d.id + '/' + d.state));
+    lastAdbStatus = devices;
+    updateTray();
+    if (newKey !== prevKey && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('adb:status-changed', devices);
+    }
+    return devices;
+  } catch (e) { return []; }
+}
+
+function startAdbPolling() {
+  if (adbStatusTimer) return;
+  pollAdbStatus(); // immediate first snapshot
+  adbStatusTimer = setInterval(() => pollAdbStatus(), 3000);
+}
+
+function stopAdbPolling() {
+  if (adbStatusTimer) { clearInterval(adbStatusTimer); adbStatusTimer = null; }
+}
+
 function createWindow() {
   // Clear debug log on startup
   try { fs.writeFileSync(debugLogFile, ''); } catch (e) {}
@@ -1572,10 +1769,27 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
 
-  // Show and focus window when ready
+  // Background mode: launched with --hidden (auto-launch) → start without
+  // showing the window; the tray keeps the app alive and clickable.
+  const startHidden = process.argv.includes('--hidden');
   mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    mainWindow.focus();
+    if (!startHidden) {
+      mainWindow.show();
+      mainWindow.focus();
+    } else {
+      log('Background mode: window kept hidden (--hidden)');
+    }
+  });
+
+  // Close → hide to tray instead of quitting (background service keeps
+  // WebBridge / Control API / MCP alive). Only a real app.quit() (tray Exit,
+  // File→Exit) actually terminates the process.
+  mainWindow.on('close', (e) => {
+    if (!quitting) {
+      e.preventDefault();
+      mainWindow.hide();
+      log('Window hidden to tray');
+    }
   });
 
   log('NODE_ENV:', process.env.NODE_ENV);
@@ -2192,6 +2406,40 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return logSessionOps.openSession(rest && rest.device, rest && rest.session);
       case 'log-session:config':
         return logSessionOps.getSetConfig(data);
+
+      // Startup / background-mode config (remote agent can toggle auto-launch)
+      case 'startup:getConfig': {
+        const cfg = appConfig.startup || {};
+        return {
+          autoLaunch: readAutoLaunchState(),
+          launchHidden: cfg.launchHidden !== false,
+          minimizeToTray: cfg.minimizeToTray !== false,
+        };
+      }
+      case 'startup:setConfig': {
+        const next = (data && typeof data === 'object') ? data : {};
+        const cfg = { ...appConfig.startup, ...next };
+        appConfig.startup = cfg;
+        saveConfig(appConfig);
+        if (typeof next.autoLaunch === 'boolean') {
+          app.setLoginItemSettings({ openAtLogin: next.autoLaunch, args: cfg.launchHidden !== false ? ['--hidden'] : [] });
+        }
+        return {
+          autoLaunch: readAutoLaunchState(),
+          launchHidden: cfg.launchHidden !== false,
+          minimizeToTray: cfg.minimizeToTray !== false,
+        };
+      }
+
+      // ADB status snapshot (realtime device list)
+      case 'adb:getStatus':
+        return await pollAdbStatus();
+
+      // Real exit (remote agent can stop the background service)
+      case 'app:quit':
+        quitting = true;
+        app.quit();
+        return 'quitting';
 
       // Connection management
       case 'loadConnections':
@@ -5508,23 +5756,41 @@ app.whenReady().then(() => {
   startWebBridgeServer(appConfig.webBridge);
   startWebUIServer(9383);
 
+  // Background mode: system tray keeps the app alive in the background.
+  // The tray also re-creates the window on click if it was destroyed.
+  createTray();
+  startAdbPolling();
+  applyAutoLaunch();
+
   // Initialize plugin system
   initializePlugins();
 });
 
-app.on('window-all-closed', async () => {
-  log('Window all closed');
-  if (psProcess) psProcess.kill();
+// Window-all-closed → background mode keeps running (services stay up).
+// The app only exits via a real quit (tray Exit / File→Exit), which sets
+// `quitting = true` and lets the window really close.
+app.on('window-all-closed', (e) => {
+  log('Window all closed (background mode keeps running)');
+  // Keep WebBridge / Control API / MCP / tray alive in background mode.
+  // Nothing to shut down unless we are actually quitting.
+});
+
+app.on('before-quit', () => {
+  quitting = true;
+  stopAdbPolling();
+  log('App quitting (before-quit)');
+});
+
+app.on('will-quit', async () => {
+  log('App will-quit — cleaning up');
+  if (psProcess) { try { psProcess.kill(); } catch (e) {} }
   for (const [id, conn] of sshConnections) { try { conn.client.end(); } catch (e) {} }
   sshConnections.clear();
-  // Clean up session logs — flushTimer is a setTimeout (writeSessionLog), so
-  // clear it with clearTimeout; end() the stream and drop the map entry.
   for (const [logId, sessionLog] of sessionLogs) {
     if (sessionLog.flushTimer) { clearTimeout(sessionLog.flushTimer); sessionLog.flushTimer = null; }
     try { sessionLog.stream.end(); } catch (e) {}
     sessionLogs.delete(logId);
   }
-  // Clean up other connections
   for (const [id] of psConnections) { try { disconnectPowerShell(id); } catch (e) {} }
   for (const [id] of cmdConnections) { try { disconnectCMD(id); } catch (e) {} }
   for (const [id] of serialConnections) { try { disconnectSerial(id); } catch (e) {} }
@@ -5534,7 +5800,7 @@ app.on('window-all-closed', async () => {
   stopMcpServer();
   stopWebBridgeServer();
   stopWebUIServer();
-  app.quit();
+  if (tray) { try { tray.destroy(); } catch (e) {} tray = null; }
 });
 
 // ============================================================
@@ -5893,12 +6159,25 @@ ipcMain.on('window:maximize', () => {
   else mainWindow.maximize();
 });
 
+// Title-bar close → hide to tray (background mode). Actual exit is app:quit.
 ipcMain.on('window:close', () => {
-  if (mainWindow) mainWindow.close();
+  if (mainWindow) mainWindow.close(); // close event handler hides to tray
 });
 
 ipcMain.handle('window:isMaximized', () => {
   return mainWindow ? mainWindow.isMaximized() : false;
+});
+
+// Real exit (File → Exit / tray Exit / window_close flow). Sets quitting so
+// the close handler lets the window actually die.
+ipcMain.on('app:quit', () => {
+  quitting = true;
+  app.quit();
+});
+
+// Force-hide to tray via IPC (used by UI "后台模式" toggle / menu).
+ipcMain.on('window:hide', () => {
+  if (mainWindow) mainWindow.hide();
 });
 
 // ============================================================
@@ -6346,6 +6625,60 @@ ipcMain.handle('app:getInfo', async () => {
     webUiPort: 9383,
     webBridgePort: 9382,
   };
+});
+
+// ── Startup / Background-mode config (Settings UI + tray) ─────────────
+/**
+ * Read the OS-level "run at logon" truth. In dev mode Electron writes the
+ * login item under the untranslated product name ("electron.app.Electron"),
+ * but app.getLoginItemSettings() reads back by app.getName() — which on a
+ * dev build is a *different* key, so it reports false. To keep UI state in
+ * sync we scan HKCU Run for our own executable path (both dev + packaged).
+ */
+function readAutoLaunchState() {
+  try {
+    const { execSync } = require('child_process');
+    const out = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"', { encoding: 'utf8', timeout: 5000, windowsHide: true });
+    const exeMarker = process.execPath.toLowerCase().replace(/\\/g, '\\\\');
+    // Matches a Run value whose data points at this executable (path match).
+    return out.split('\n').some(line => {
+      if (!line.trim() || !line.includes('REG_SZ')) return false;
+      const data = line.split('REG_SZ')[1] || '';
+      return data.toLowerCase().includes('electron.exe');
+    });
+  } catch (e) { return false; }
+}
+
+ipcMain.handle('startup:getConfig', async () => {
+  const cfg = appConfig.startup || {};
+  return {
+    autoLaunch: readAutoLaunchState(),
+    launchHidden: cfg.launchHidden !== false,
+    minimizeToTray: cfg.minimizeToTray !== false,
+  };
+});
+
+ipcMain.handle('startup:setConfig', async (event, next) => {
+  const cfg = { ...appConfig.startup, ...(next || {}) };
+  appConfig.startup = cfg;
+  saveConfig(appConfig);
+  if (typeof next?.autoLaunch === 'boolean') {
+    app.setLoginItemSettings({
+      openAtLogin: next.autoLaunch,
+      args: cfg.launchHidden !== false ? ['--hidden'] : [],
+    });
+    log('startup:setConfig autoLaunch=', next.autoLaunch, 'launchHidden=', cfg.launchHidden);
+  }
+  return {
+    autoLaunch: readAutoLaunchState(),
+    launchHidden: cfg.launchHidden !== false,
+    minimizeToTray: cfg.minimizeToTray !== false,
+  };
+});
+
+// ── ADB status snapshot (Settings UI / status bar) ────────────────────
+ipcMain.handle('adb:getStatus', async () => {
+  return pollAdbStatus();
 });
 
 // ============================================================
