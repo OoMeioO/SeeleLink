@@ -2100,12 +2100,14 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // Android
       case 'android:devices':
-        return await getAndroidDevices();
+        // Reuse the Control-API implementation (devices enumeration + state).
+        return await handleControlCommand({ cmd: 'android:devices', args: [] });
       case 'android:connect':
-        return await connectAndroid(connId, rest.deviceId);
+        // Reuse the Control-API implementation (sanitizes deviceId, verifies
+        // get-state, records the connection in androidConnections).
+        return await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: rest.deviceId }] });
       case 'android:disconnect':
-        disconnectAndroid(connId);
-        return 'disconnected';
+        return await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
       case 'android:scanNetwork': {
         // WebBridge sends { options: { timeout, targetIp, port } }
         // Extract options from data
@@ -4617,22 +4619,37 @@ async function handleControlCommand(req) {
     }
 
     case 'android:screenshot': {
-      const [connId] = args;
+      // Accept both positional args ([connId]) and WebBridge object form ({ connId }).
+      const connId = typeof args[0] === 'object' && args[0] !== null ? args[0].connId : args[0];
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
-        // Take screenshot using screencap
-        const buffer = execSync(`adb -s ${conn.deviceId} exec-out screencap -p`, { encoding: 'buffer', timeout: 10000 });
-        const base64 = buffer.toString('base64');
-        return { ok: true, screenshot: base64 };
+        // Use spawn + chunk collect: execSync's default 1MB maxBuffer overflows
+        // on large TV screens ("ENOBUFS"). Same approach as exec:adb:screenshot.
+        const { spawn } = require('child_process');
+        const adbPath = findAdbPath();
+        return await new Promise((resolve) => {
+          const proc = spawn(adbPath, ['-s', conn.deviceId, 'exec-out', 'screencap', '-p']);
+          const chunks = [];
+          proc.stdout.on('data', (c) => chunks.push(c));
+          proc.on('error', (e) => resolve({ ok: false, error: e.message }));
+          proc.on('close', (code) => {
+            if (code === 0 && chunks.length > 0) {
+              const buffer = Buffer.concat(chunks);
+              resolve({ ok: true, screenshot: buffer.toString('base64') });
+            } else {
+              resolve({ ok: false, error: 'screencap failed with code ' + code });
+            }
+          });
+          setTimeout(() => { try { proc.kill(); } catch (e) {} resolve({ ok: false, error: 'timeout' }); }, 15000);
+        });
       } catch (e) {
         return { ok: false, error: e.message };
       }
     }
 
     case 'android:hierarchy': {
-      const [connId] = args;
+      const connId = typeof args[0] === 'object' && args[0] !== null ? args[0].connId : args[0];
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
@@ -4653,17 +4670,28 @@ async function handleControlCommand(req) {
     }
 
     case 'android:pageinfo': {
-      const [connId] = args;
+      const connId = typeof args[0] === 'object' && args[0] !== null ? args[0].connId : args[0];
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
         const { execSync } = require('child_process');
 
-        // Get screenshot
+        // Get screenshot (spawn + chunks — execSync's 1MB maxBuffer overflows on TV)
         let screenshot = '';
         try {
-          const buffer = execSync(`adb -s ${conn.deviceId} exec-out screencap -p`, { encoding: 'buffer', timeout: 10000 });
-          screenshot = buffer.toString('base64');
+          const { spawn } = require('child_process');
+          const adbPath = findAdbPath();
+          await new Promise((resolve) => {
+            const proc = spawn(adbPath, ['-s', conn.deviceId, 'exec-out', 'screencap', '-p']);
+            const chunks = [];
+            proc.stdout.on('data', (c) => chunks.push(c));
+            proc.on('error', () => resolve());
+            proc.on('close', (code) => {
+              if (code === 0 && chunks.length > 0) screenshot = Buffer.concat(chunks).toString('base64');
+              resolve();
+            });
+            setTimeout(() => { try { proc.kill(); } catch (e) {} resolve(); }, 15000);
+          });
         } catch (e) {}
 
         // Get hierarchy
@@ -4692,12 +4720,15 @@ async function handleControlCommand(req) {
     }
 
     case 'android:tap': {
-      const [connId, x, y] = args;
+      const [uid, x, y] = args;
+      const connId = typeof uid === 'object' && uid !== null ? uid.connId : uid;
+      const tapX = typeof uid === 'object' && uid !== null ? uid.x : x;
+      const tapY = typeof uid === 'object' && uid !== null ? uid.y : y;
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
         const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input tap ${x} ${y}`, { encoding: 'utf-8', timeout: 5000 });
+        execSync(`adb -s ${conn.deviceId} shell input tap ${tapX} ${tapY}`, { encoding: 'utf-8', timeout: 5000 });
         return { ok: true };
       } catch (e) {
         return { ok: false, error: e.message };
@@ -4705,12 +4736,18 @@ async function handleControlCommand(req) {
     }
 
     case 'android:swipe': {
-      const [connId, startX, startY, endX, endY, duration = 300] = args;
+      const [swId, startX, startY, endX, endY, duration = 300] = args;
+      const isObj = typeof swId === 'object' && swId !== null;
+      const [swX1, swY1, swX2, swY2] = isObj
+        ? [swId.startX, swId.startY, swId.endX, swId.endY]
+        : [startX, startY, endX, endY];
+      const swipeDuration = isObj ? (swId.duration ?? 300) : duration;
+      const connId = isObj ? swId.connId : swId;
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
         const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input touchscreen swipe ${startX} ${startY} ${endX} ${endY} ${duration}`, { encoding: 'utf-8', timeout: 5000 });
+        execSync(`adb -s ${conn.deviceId} shell input touchscreen swipe ${swX1} ${swY1} ${swX2} ${swY2} ${swipeDuration}`, { encoding: 'utf-8', timeout: 5000 });
         return { ok: true };
       } catch (e) {
         return { ok: false, error: e.message };
@@ -4718,7 +4755,9 @@ async function handleControlCommand(req) {
     }
 
     case 'android:text': {
-      const [connId, text] = args;
+      const [txtId, txt] = args;
+      const connId = typeof txtId === 'object' && txtId !== null ? txtId.connId : txtId;
+      const text = typeof txtId === 'object' && txtId !== null ? txtId.text : txt;
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
@@ -4735,12 +4774,14 @@ async function handleControlCommand(req) {
     }
 
     case 'android:key': {
-      const [connId, keycode] = args;
+      const [keyId, keyCode] = args;
+      const connId = typeof keyId === 'object' && keyId !== null ? keyId.connId : keyId;
+      const theKeycode = typeof keyId === 'object' && keyId !== null ? keyId.keycode : keyCode;
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
         const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input keyevent ${keycode}`, { encoding: 'utf-8', timeout: 5000 });
+        execSync(`adb -s ${conn.deviceId} shell input keyevent ${theKeycode}`, { encoding: 'utf-8', timeout: 5000 });
         return { ok: true };
       } catch (e) {
         return { ok: false, error: e.message };
@@ -4748,7 +4789,8 @@ async function handleControlCommand(req) {
     }
 
     case 'android:disconnect': {
-      const [connId] = args;
+      const [dcId] = args;
+      const connId = typeof dcId === 'object' && dcId !== null ? dcId.connId : dcId;
       const conn = androidConnections.get(connId);
       if (conn) {
         androidConnections.delete(connId);
