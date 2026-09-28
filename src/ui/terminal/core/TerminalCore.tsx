@@ -10,6 +10,7 @@ import { Terminal as XTerminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { TerminalHandle } from './types.js';
 import { useTerminalTheme } from './useTerminalTheme.js';
+import { useTheme } from '../../themes';
 
 interface TerminalCoreProps {
   tabId: string;
@@ -27,10 +28,18 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
     const fitRef       = useRef<FitAddon | null>(null);
     const initedRef    = useRef(false);
     const xtermTheme   = useTerminalTheme();
+    const { theme } = useTheme();
+    const colors = theme?.colors || { surface: '#2d2d2f', border: '#4e4e4e', text: '#e5e5e5', bgHover: '#3d3d40' };
     // P3-8: per-menu cleanup handles to prevent timer/eventListener leaks
     const menuCleanupRef = useRef<{
       timeoutId: number; outsideListener: ((ev: MouseEvent) => void) | null; keyListener: ((ev: KeyboardEvent) => void) | null;
     }>({ timeoutId: 0, outsideListener: null, keyListener: null });
+
+    // 卸载时从操作桥移除本 tab 的注册
+    useEffect(() => () => {
+      const map = (window as any).__seelelinkTerminals;
+      if (map && map.delete) map.delete(tabId);
+    }, [tabId]);
 
     // Initialize xterm — runs once per tabId (empty deps)
     useEffect(() => {
@@ -68,6 +77,16 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
       term.loadAddon(fit);
       term.open(containerRef.current);
 
+      // 注册"tab → 终端操作"桥,供应用菜单(Edit→Copy/Paste/SelectAll)与快捷键调用
+      const termActions = {
+        copy: () => { const s = term.getSelection(); if (s) { navigator.clipboard.writeText(s); term.clearSelection(); } },
+        paste: () => { navigator.clipboard.readText().then(t => { if (t) term.paste(t); }).catch(() => {}); },
+        selectAll: () => term.selectAll(),
+        focus: () => term.focus(),
+      };
+      (window as any).__seelelinkTerminals = (window as any).__seelelinkTerminals || new Map<string, typeof termActions>();
+      (window as any).__seelelinkTerminals.set(tabId, termActions);
+
       // Right-click context menu: copy / paste / select all
       containerRef.current.addEventListener('contextmenu', (e: MouseEvent) => {
         e.preventDefault();
@@ -79,14 +98,14 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
           'position:fixed',
           `left:${x}px`,
           `top:${y}px`,
-          'background:#2d2d2f',
-          'border:1px solid #4e4e4e',
+          `background:${colors.surface}`,
+          `border:1px solid ${colors.border}`,
           'border-radius:6px',
           'padding:4px 0',
           'z-index:99999',
           'font-family:system-ui,sans-serif',
           'font-size:13px',
-          'color:#e5e5e5',
+          `color:${colors.text}`,
           'min-width:140px',
           'box-shadow:0 4px 12px rgba(0,0,0,0.4)',
         ].join(';');
@@ -115,7 +134,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         items.forEach(item => {
           if (item.divider) {
             const sep = document.createElement('div');
-            sep.style.cssText = 'height:1px;background:#4e4e4e;margin:4px 8px';
+            sep.style.cssText = `height:1px;background:${colors.border};margin:4px 8px`;
             menu.appendChild(sep);
             return;
           }
@@ -128,7 +147,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
             item.enabled ? '' : 'opacity:0.4;cursor:default',
           ].join(';');
           if (item.enabled) {
-            btn.addEventListener('mouseenter', () => { btn.style.background = '#3d3d40'; });
+            btn.addEventListener('mouseenter', () => { btn.style.background = colors.bgHover; });
             btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
           }
           btn.addEventListener('click', () => {

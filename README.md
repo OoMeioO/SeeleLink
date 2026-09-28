@@ -74,17 +74,20 @@ OpenClaw 配置（`~/.openclaw/config.json`）：
 
 ## 数据存储
 
+配置收口到单一 `config.yaml`(应用更新不动它;设置、连接与用户数据都在这一份文件里):
+
 ```text
 ~/.seelelink/
-├── connections.json    连接配置
-├── commands.json       快捷命令
-├── ir-data.json        IR 红外数据
-├── config.json         应用设置
-├── electron.log        主日志
-├── debug.log           调试日志
-├── logs/<Type>/        会话日志
-└── plugins/<id>/       插件
+├── config.yaml        统一配置:settings(应用设置)+ connections(连接,密码加密)
+│                      + data.namespaces(commands / ir / adbTunnels / plugins)
+├── workspace/         统一工作区(logs / ftp / tmp / screenshots,可独立配置)
+├── electron.log       主日志
+├── debug.log          调试日志
+├── logs/<Type>/       会话日志
+└── plugins/<id>/      插件
 ```
+
+Settings 页可查看/打开该文件;旧 config.json / connections.json / ir-data.json 首次运行自动迁移。
 
 ---
 

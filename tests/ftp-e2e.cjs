@@ -91,6 +91,11 @@ function createFtpServer(onLog) {
             case 'TYPE':
               reply('200', 'Type set');
               break;
+            case 'FEAT': {
+              // basic-ftp 依据 MLST 特性启用 MLSD 目录列表(真实服务器同样如此)
+              sock.write('211-Features:\r\n MLST type;size;modify;unix.mode;\r\n  MLSD\r\n211 End\r\n');
+              break;
+            }
             case 'PASV': {
               const { port, close } = await openPassive();
               pendingClose = close;
@@ -200,6 +205,7 @@ async function main() {
   const { srv, port, ROOT } = await createFtpServer();
   console.log('FTP server on 127.0.0.1:' + port + '  root=' + ROOT);
   const client = new FtpClient((...a) => {});
+  client.ftpDebug = true;
 
   try {
     // connect + login

@@ -177,16 +177,22 @@ PluginProcess (src/plugins/PluginProcess.ts) ──► 隔离子进程，最小�
 ```
 ~/.seelelink/
   │
-  ├── config.json          应用设置 (Control API / MCP / 截图模式 / 日志)
-  ├── connections.json     连接配置 (AES-256-GCM 加密密码)
-  ├── commands.json        快捷命令按钮
-  ├── ir-data.json        IR 红外数据
+  ├── config.yaml        统一配置(settings + connections + data),应用更新不动它
+  │     └── connections     连接配置 (AES-256-GCM 加密密码)
+  │     └── data.commands   快捷命令
+  │     └── data.ir         IR 红外数据(设备/指令/序列)
+  │     └── data.adbTunnels ADB Bridge 已保存隧道
+  │     └── data.plugins    插件启用/配置
   │
   ├── plugins/<id>/       插件目录
   │     └── plugin-config/
   │
+  ├── workspace/          统一工作区(logs / ftp / tmp / screenshots)
+  │
   └── logs/<Type>/
         └── <connId>_<timestamp>.log   ANSI 脱色，会话缓冲写入
+
+(旧 config.json / connections.json / commands.json / ir-data.json 仅首次运行时一次性迁移)
 
 内存 (main.cjs)
   │
@@ -226,7 +232,7 @@ PluginProcess (src/plugins/PluginProcess.ts) ──► 隔离子进程，最小�
                                                 │
                                                 │ IPC
                                        ┌────────▼────────┐
-                                       │  connections.json │
+                                       │  config.yaml      │
                                        │  (共享连接存储)   │
                                        └─────────────────┘
 

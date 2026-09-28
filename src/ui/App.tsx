@@ -9,22 +9,26 @@ import '@xterm/xterm/css/xterm.css';
 import './index.css';
 import { useTheme } from './themes';
 import { TerminalPanel, type TerminalPanelTab } from './terminal';
+import { useWorkspaceStore, type SessionKind } from './store/workspaceStore';
 import { AndroidPage } from './components/AndroidPage';
-import type { ConnectionTab } from './components/AndroidPage';
-import { IRPage } from './components/IRPage';
+import { AndroidDeviceSidebar } from './components/AndroidDeviceSidebar';
+import { useAndroidStore } from './store/androidStore';
+import { IRPage, type IRView } from './components/IRPage';
+import { IRDeviceSidebar } from './components/IRDeviceSidebar';
+import { AdbBridgeSettings } from './components/AdbBridgeSettings';
 import { FtpPage } from './components/FtpPage';
-import { AdbBridgePage } from './components/AdbBridgePage';
 import { PresetPage } from './components/PresetPage';
 import { LogSessionsPage } from './components/LogSessionsPage';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
-import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus } from './types';
+import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice } from './types';
+import type { SshFileEntry, WorkspaceItems, WorkspacePathItem, WorkspaceConfig } from './electronAPI';
 
 // Lucide icons for consistent icon set
 import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
-  ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash,
+  ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash, HardDrive,
   Palette, Wrench, Power, Wifi,
 } from 'lucide-react';
 
@@ -43,6 +47,25 @@ const iconWrap = (icon: React.ReactNode, color?: string) => (
 // Tab config with Lucide icon components (not pre-rendered, to allow dynamic coloring)
 // Lucide icons are ForwardRefExoticComponent<LucideProps> — using a loose
 // component type avoids the propTypes.size string|number mismatch.
+const WORKSPACE_ITEM_LABELS: Record<keyof WorkspaceItems, { label: string; hint: string }> = {
+  logs: { label: '会话日志', hint: '会话日志目录' },
+  ftp: { label: 'FTP 下载', hint: 'FTP 文件默认下载目录' },
+  tmp: { label: 'tmp 暂存', hint: '跨端/推送中转目录' },
+  screenshots: { label: 'ADB 截图', hint: 'Android 截图保存目录' },
+};
+
+// 会话类型 → 导航页(全局标签栏点击时切页)
+const SESSION_KIND_TO_TAB: Record<SessionKind, TabType> = {
+  ssh: 'ssh', serial: 'serial', powershell: 'powershell', cmd: 'cmd',
+  websocket: 'websocket', ftp: 'ftp', android: 'android', ir: 'ir',
+};
+const SESSION_ICON: Record<SessionKind, React.ComponentType<{ size?: number | string; color?: string; style?: React.CSSProperties }>> = {
+  ssh: Monitor, serial: Cable, powershell: TerminalIcon, cmd: TerminalSquare,
+  websocket: Globe, ftp: Folder, android: Smartphone, ir: Tv,
+};
+// 显示"左侧配置区 + 会话标签栏"的页面(会话型);其余为全屏页(设置/日志/预设)
+const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir'];
+
 const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ size?: number | string; color?: string }> }[] = [
   { id: 'ssh', label: 'SSH', IconComponent: Monitor },
   { id: 'serial', label: 'Serial', IconComponent: Cable },
@@ -51,7 +74,6 @@ const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ s
   { id: 'websocket', label: 'WebSocket', IconComponent: Globe },
   { id: 'android', label: 'Android', IconComponent: Smartphone },
   { id: 'ftp', label: 'FTP', IconComponent: Database },
-  { id: 'adb-bridge', label: 'ADB Bridge', IconComponent: Network },
   { id: 'ir', label: 'IR', IconComponent: Tv },
   { id: 'presets', label: '预设', IconComponent: Wrench },
   { id: 'logs', label: '日志', IconComponent: FileText },
@@ -77,15 +99,14 @@ export default function App() {
     serialPort: '', baudRate: '115200', url: 'ws://localhost:8080'
   });
   const [availableComPorts, setAvailableComPorts] = useState<ComPortInfo[]>([]);
-  const [connTabs, setConnTabs] = useState<TerminalPanelTab[]>([]);
-  const [activeConnTabId, setActiveConnTabId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Android page state - lifted here so it survives tab switches
-  const [androidTabs, setAndroidTabs] = useState<ConnectionTab[]>([]);
-  const [androidActiveTab, setAndroidActiveTab] = useState<ConnectionTab | null>(null);
+  // Android 状态收口到 androidStore(左栏设备发现 + 右区会话);这里订阅以
+  // 镜像进全局标签栏(WorkspaceStore),连接/断开/激活都改 store 触发。
+  const androidTabs = useAndroidStore(s => s.tabs);
+  const androidActiveTabId = useAndroidStore(s => s.activeTabId);
 
   // IR page state - lifted here so it survives tab switches
   const [irData, setIrData] = useState<IRData>({
@@ -94,6 +115,12 @@ export default function App() {
     devices: [],
     sequences: [],
   });
+  // IR 工作台视图(遥控器/指令库/序列/类型配置)
+  const [irView, setIrView] = useState<IRView>('remote');
+
+  // ADB Bridge 已保存隧道(Settings 内嵌,data.adbTunnels 持久化)与选中项
+  const [tunnels, setTunnels] = useState<AdbBridgeTunnel[]>([]);
+  const [selectedTunnelId, setSelectedTunnelId] = useState<string | null>(null);
 
   // Auto-detect environment and initialize API
   useEffect(() => {
@@ -152,14 +179,11 @@ export default function App() {
     }).catch(console.error);
   }, []);
 
-  // Expose app state to window for Control API / MCP debug access
+  // Control API / MCP 调试桥由 workspaceStore 统一同步(__seelelink_*)
+  // 此处仅补一个导航页类型供调试读取
   useEffect(() => {
-    (window as any).__seelelink_tabs = connTabs;
-    (window as any).__seelelink_active_tab = activeConnTabId;
-    (window as any).__seelelink_active_tab_id = activeConnTabId;
-    (window as any).__seelelink_conn_tabs = connTabs;
     (window as any).__seelelink_active_tab_type = activeTab;
-  }, [connTabs, activeConnTabId, activeTab]);
+  }, [activeTab]);
 
   // Global keyboard shortcuts for menu actions
   useEffect(() => {
@@ -182,6 +206,32 @@ export default function App() {
     return stored ? parseInt(stored, 10) : 100;
   });
 
+  // 缩放等 UI 偏好持久化到 config.yaml(settings.ui),localStorage 作回退
+  useEffect(() => {
+    window.electronAPI?.uiGetConfig?.().then(cfg => {
+      if (cfg && typeof cfg.zoom === 'number') {
+        setZoom(cfg.zoom);
+        localStorage.setItem('seelelink-zoom', String(cfg.zoom));
+      }
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    localStorage.setItem('seelelink-zoom', String(zoom));
+    const t = setTimeout(() => {
+      window.electronAPI?.uiSetConfig?.({ zoom }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(t);
+  }, [zoom]);
+
+  // Control API `window:switchTab` → 切换主导航页(之前未订阅,功能失效)
+  useEffect(() => {
+    if (!window.electronAPI?.onWindowSwitchTab) return;
+    const off = window.electronAPI.onWindowSwitchTab((tab) => {
+      setActiveTab(tab as TabType);
+    });
+    return () => { try { (off as unknown as () => void)?.(); } catch { /* noop */ } };
+  }, []);
+
   // Menu state
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [editMenuOpen, setEditMenuOpen] = useState(false);
@@ -196,6 +246,71 @@ export default function App() {
   }, []);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+
+  // ── 菜单动作 / Toast / 快捷键 ────────────────────────────────────────
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toastMsg) return;
+    const t = setTimeout(() => setToastMsg(null), 3200);
+    return () => clearTimeout(t);
+  }, [toastMsg]);
+  const showToast = (msg: string) => setToastMsg(msg);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Edit 菜单作用于当前活动终端(xterm 注册到 window.__seelelinkTerminals)
+  const activeTerminalActions = () => {
+    try {
+      const map = (window as any).__seelelinkTerminals as Map<string, { copy: () => void; paste: () => void; selectAll: () => void }> | undefined;
+      return (map && activeConnTabId ? map.get(activeConnTabId) : null) || null;
+    } catch { return null; }
+  };
+
+  const exportConnections = () => {
+    try {
+      const blob = new Blob([JSON.stringify(savedConns, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = 'seelelink-connections.json';
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+      showToast('已导出 ' + savedConns.length + ' 条连接');
+    } catch { showToast('导出失败'); }
+    setFileMenuOpen(false);
+  };
+
+  const onImportFile = (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const arr = JSON.parse(String(reader.result));
+        if (!Array.isArray(arr)) throw new Error('not array');
+        let n = 0;
+        for (const c of arr) {
+          if (!c || typeof c.type !== 'string') continue;
+          if (window.electronAPI?.saveConnection) await window.electronAPI.saveConnection(c as any);
+          n++;
+        }
+        if (window.electronAPI?.loadConnections) {
+          setSavedConns((await window.electronAPI.loadConnections()) || []);
+        } else {
+          setSavedConns(prev => { const ids = new Set(prev.map(p => p.id)); return [...prev, ...arr.filter((c: any) => !ids.has(c.id))]; });
+        }
+        showToast('导入 ' + n + ' 条连接');
+      } catch { showToast('导入文件格式错误'); }
+    };
+    reader.readAsText(file);
+  };
+
+  const switchConnTab = (dir: number) => {
+    if (!connTabs.length) return;
+    const idx = connTabs.findIndex(t => t.id === activeConnTabId);
+    const next = (idx < 0 ? 0 : (idx + dir + connTabs.length) % connTabs.length);
+    wsActivate(connTabs[next].id);
+  };
 
   // Terminal refs - kept for backward compat, actual refs are in TerminalPanel
 
@@ -220,9 +335,18 @@ export default function App() {
     window.addEventListener('seelelink:connected', handleConnectionsChanged);
     // Electron renderer path: IPC listener from main process
     window.electronAPI?.onConnectionsChanged?.(handleConnectionsChanged);
+    // WebBridge 断线提示(token 被重置 / 服务重启时给出明确反馈)
+    const onWebBridgeDisconnected = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (detail && detail.wasConnected) {
+        showToast('WebBridge 已断开,3 秒后重连;若持续失败,请到 Settings → WebBridge 重新复制访问地址');
+      }
+    };
+    window.addEventListener('seelelink:disconnected', onWebBridgeDisconnected);
     return () => {
       window.removeEventListener('seelelink:connections-changed', handleConnectionsChanged);
       window.removeEventListener('seelelink:connected', handleConnectionsChanged);
+      window.removeEventListener('seelelink:disconnected', onWebBridgeDisconnected);
     };
   }, []);
 
@@ -239,41 +363,196 @@ export default function App() {
   }, []);
 
   // Open connection
-  const openConnection = useCallback(async (conn: SavedConn) => {
-    const tabId = `tab-${Date.now()}`;
-    // Generate unique connId per tab instance to allow multiple tabs for the same saved connection
+  // ── 统一会话注册表(workspaceStore):终端+FTP 原生,Android 镜像 ────────
+  const sessions = useWorkspaceStore(s => s.sessions);
+  const activeKey = useWorkspaceStore(s => s.activeKey);
+  const wsOpen = useWorkspaceStore(s => s.open);
+  const wsClose = useWorkspaceStore(s => s.close);
+  const wsActivate = useWorkspaceStore(s => s.activate);
+
+  const TERMINAL_KINDS: SessionKind[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket'];
+  const terminalSessions = sessions.filter(s => TERMINAL_KINDS.includes(s.kind));
+  const ftpSessions = sessions.filter(s => s.kind === 'ftp');
+  const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
+  const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
+
+  // 供 TerminalPanel 使用(合约不变)
+  const connTabs: TerminalPanelTab[] = terminalSessions.map(s => ({
+    id: s.key, connId: s.connId, conn: s.conn!, isConnected: false,
+  }));
+
+  // 打开会话(terminal 类型可多开;ftp 同连接去重聚焦)
+  const openConnection = useCallback((conn: SavedConn) => {
+    if (conn.type === 'ftp') {
+      const existing = ftpSessions.find(t => t.conn?.id === conn.id);
+      if (existing) { wsActivate(existing.key); return; }
+      const connId = 'ftpsess-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
+      wsOpen({ kind: 'ftp', connId, title: conn.name, conn });
+      return;
+    }
     const connId = `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    wsOpen({ kind: conn.type as SessionKind, connId, title: conn.name, conn });
+  }, [ftpSessions, wsOpen, wsActivate]);
 
-    const newTab: TerminalPanelTab = {
-      id: tabId,
-      connId,
-      conn,
-      isConnected: false,
-    };
-
-    setConnTabs(prev => [...prev, newTab]);
-    setActiveConnTabId(tabId);
-  }, []);
-
-  // Close tab
-  const closeTab = useCallback((tabId: string) => {
-    setConnTabs(prev => {
-      const tab = prev.find(t => t.id === tabId);
-      if (tab) {
-        switch (tab.conn.type) {
-          case 'ssh': window.electronAPI?.sshDisconnect(tab.connId); break;
-          case 'serial': window.electronAPI?.serialDisconnect(tab.connId); break;
-          case 'powershell': window.electronAPI?.psDisconnect(tab.connId); break;
-          case 'cmd': window.electronAPI?.cmdDisconnect(tab.connId); break;
-          case 'websocket': window.electronAPI?.wsDisconnect(tab.connId); break;
-        }
-      }
-      const remaining = prev.filter(t => t.id !== tabId);
-      // If closing active tab, switch to first remaining tab
-      setActiveConnTabId(cur => cur === tabId ? (remaining[0]?.id ?? null) : cur);
-      return remaining;
+  // FTP 页 "+":开一个空白 FTP 标签(用页内表单填写并保存)
+  const openBlankFtpTab = useCallback(() => {
+    const connId = 'ftpsess-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
+    wsOpen({
+      kind: 'ftp', connId, title: '新建 FTP',
+      conn: { id: 'blank-' + Date.now().toString(36), name: '新建 FTP', type: 'ftp', host: '', port: '21', username: '', password: '' },
     });
+  }, [wsOpen]);
+
+  // Close tab(统一关闭并断开后端)
+  const closeTab = useCallback((tabId: string) => {
+    wsClose(tabId);
+  }, [wsClose]);
+  const closeFtpTab = closeTab;
+
+  // Android 会话镜像到全局标签栏(androidStore 是权威来源)
+  const wsSyncAndroid = useWorkspaceStore(s => s.syncAndroid);
+  useEffect(() => {
+    wsSyncAndroid(androidTabs.map(t => ({ key: 'android-' + t.id, connId: t.id, deviceId: t.deviceId || t.id })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [androidTabs, wsSyncAndroid]);
+
+  // Android 激活会话 → 全局标签同步聚焦(新连接设备会自动聚焦)
+  useEffect(() => {
+    if (androidActiveTabId) wsActivate('android-' + androidActiveTabId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [androidActiveTabId, wsActivate]);
+
+  // 全局标签栏:点击会话 → 切到对应页并激活
+  const activateSession = useCallback((sess: { key: string; kind: SessionKind }) => {
+    if (sess.kind === 'android') {
+      setActiveTab('android');
+      wsActivate(sess.key);
+      useAndroidStore.getState().activateTab(sess.key.replace(/^android-/, ''));
+      return;
+    }
+    setActiveTab(SESSION_KIND_TO_TAB[sess.kind]);
+    wsActivate(sess.key);
+  }, [wsActivate]);
+
+  // 全局标签栏:关闭会话(android 走 store.disconnectTab,统一做后端断开;
+  // 其余走 store.close 断开后端并移除 sessions)
+  const closeGlobalSession = useCallback((sess: { key: string; kind: SessionKind }) => {
+    if (sess.kind === 'android') {
+      useAndroidStore.getState().disconnectTab(sess.key.replace(/^android-/, ''));
+      return; // store 移除 tab → 上面镜像 effect 自动清掉对应 session
+    }
+    wsClose(sess.key);
+  }, [wsClose]);
+
+  // IR 设备 → 打开遥控器会话标签(全局标签栏,kind='ir')
+  const openIrSession = useCallback((device: IRDevice) => {
+    setIrView('remote');
+    wsOpen({ key: 'ir-' + device.id, kind: 'ir', connId: device.id, title: device.name, conn: null });
+  }, [wsOpen]);
+
+  // ── ADB Bridge 隧道配置(左栏列表 + data.adbTunnels 持久化) ──
+  const refreshTunnels = useCallback(async () => {
+    const r = await window.electronAPI?.adbBridgeListTunnels?.();
+    if (r && r.ok) setTunnels(r.tunnels || []);
   }, []);
+
+  useEffect(() => { refreshTunnels(); }, [refreshTunnels]);
+
+  const addNewTunnel = useCallback(async () => {
+    const draft: AdbBridgeTunnel = { id: 'tunnel-' + Date.now(), name: '新隧道', host: '', user: '', sshPort: 22, bindPort: 5037, keyPath: '' };
+    const r = await window.electronAPI?.adbBridgeSaveTunnel?.(draft);
+    if (r && r.ok) { setTunnels(r.tunnels || []); setSelectedTunnelId(draft.id); }
+  }, []);
+
+  const deleteTunnel = useCallback(async (id: string) => {
+    const r = await window.electronAPI?.adbBridgeDeleteTunnel?.(id);
+    if (r && r.ok) { setTunnels(r.tunnels || []); setSelectedTunnelId(prev => (prev === id ? null : prev)); }
+  }, []);
+
+  const saveTunnel = useCallback(async (t: AdbBridgeTunnel) => {
+    const r = await window.electronAPI?.adbBridgeSaveTunnel?.(t);
+    if (r && r.ok) setTunnels(r.tunnels || []);
+  }, []);
+
+  const updateTunnel = useCallback((t: AdbBridgeTunnel) => {
+    setTunnels(prev => prev.map(x => (x.id === t.id ? t : x)));
+  }, []);
+
+  const selectedTunnel = tunnels.find(t => t.id === selectedTunnelId) || null;
+
+  // 全局快捷键:Ctrl+W 关标签 / Ctrl+F 聚焦搜索 / Ctrl+Tab(±Shift) 切标签
+  // (必须放在 closeTab 定义之后;焦点在 xterm 内时不拦截,留给终端程序)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest && target.closest('.xterm')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = (e.key || '').toLowerCase();
+        if (k === 'w') { e.preventDefault(); if (activeConnTabId) closeTab(activeConnTabId); }
+        else if (k === 'f') { e.preventDefault(); searchInputRef.current?.focus(); }
+        else if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); switchConnTab(-1); }
+        else if (e.key === 'Tab') { e.preventDefault(); switchConnTab(1); }
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [activeConnTabId, connTabs, closeTab]);
+
+  // ── SSH 路径跟随(文件面板)───────────────────────────────────────────
+  const [followEnabled, setFollowEnabled] = useState(false);
+  const [sshFollow, setSshFollow] = useState<{ path: string; entries: SshFileEntry[] | null; error?: string } | null>(null);
+  const activeSshTab = connTabs.find(t => t.id === activeConnTabId && t.conn.type === 'ssh') || null;
+
+  const refreshFollowDir = useCallback(async (connId: string) => {
+    const r = await window.electronAPI?.sshFollowDir?.(connId);
+    if (r && r.ok) setSshFollow({ path: r.path || '/', entries: r.entries || null, error: r.error });
+  }, []);
+
+  const toggleFollowPath = useCallback(async () => {
+    const next = !followEnabled;
+    setFollowEnabled(next);
+    const r = await window.electronAPI?.followPathSetConfig?.({ enabled: next });
+    if (r) setFollowEnabled(r.enabled);
+    if (next && activeSshTab) refreshFollowDir(activeSshTab.connId);
+  }, [followEnabled, activeSshTab, refreshFollowDir]);
+
+  useEffect(() => {
+    let cancelled = false;
+    window.electronAPI?.followPathGetConfig?.().then(c => { if (!cancelled && c) setFollowEnabled(c.enabled); }).catch(() => {});
+    window.electronAPI?.onSshDirChanged?.(payload => {
+      if (payload && payload.connId === activeConnTabId) {
+        setSshFollow({ path: payload.path, entries: payload.entries, error: payload.error });
+      }
+    });
+    // 切到 SSH 标签且跟随开启时,先拉一次当前目录
+    if (followEnabled && activeSshTab) refreshFollowDir(activeSshTab.connId);
+    return () => { cancelled = true; };
+  }, [activeConnTabId, followEnabled, activeSshTab, refreshFollowDir]);
+
+  // ── 统一工作区与路径(logs/ftp/tmp/screenshots,可跟随或独立)────────
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
+  const [workspaceCfg, setWorkspaceCfg] = useState<WorkspaceConfig | null>(null);
+  const [configPath, setConfigPath] = useState('');
+
+  const loadWorkspace = useCallback(async () => {
+    const r = await window.electronAPI?.workspaceGetConfig?.();
+    if (r) { setWorkspaceRoot(r.root); setWorkspaceCfg(r); }
+    const cp = await window.electronAPI?.configGetPath?.();
+    if (cp) setConfigPath(cp.path);
+  }, []);
+
+  useEffect(() => { loadWorkspace(); }, [loadWorkspace]);
+
+  const saveWorkspace = useCallback(async (root: string, items?: Partial<WorkspaceItems>) => {
+    const r = await window.electronAPI?.workspaceSetConfig?.({ root, items });
+    if (r) { setWorkspaceRoot(r.root); setWorkspaceCfg(r); showToast(root.trim() ? '工作区已保存' : '已恢复默认工作区'); }
+  }, [showToast]);
+
+  const setWorkspaceItem = useCallback((key: keyof WorkspaceItems, item: WorkspacePathItem) => {
+    if (!workspaceCfg) return;
+    const items = { ...workspaceCfg.items, [key]: { ...workspaceCfg.items[key], ...item } };
+    saveWorkspace(workspaceCfg.root, items);
+  }, [workspaceCfg, saveWorkspace]);
 
   // Delete connection
   const deleteConnection = useCallback(async (id: string) => {
@@ -495,8 +774,74 @@ export default function App() {
       {/* Background mode + auto-launch */}
       <BackgroundModeSettings />
 
-      {/* Session Logs */}
-      <SessionLogSettings />
+      {/* 工作区与路径(合并 Session Logs + 工作区:统一根目录,每项可独立配置) */}
+      <SettingsRow icon={<HardDrive size={16} style={{ verticalAlign: 'middle' }} />} label="工作区与路径" description="统一工作区,各子项(日志/FTP下载/tmp/截图)可跟随根目录或独立配置;所有文件按此落盘">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+          {/* 根目录 */}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="text"
+              value={workspaceRoot}
+              onChange={e => setWorkspaceRoot(e.target.value)}
+              placeholder="默认: ~/.seelelink/workspace(留空 = 默认)"
+              style={{ flex: 1, padding: '5px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text, minWidth: 0 }}
+            />
+            <button onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) saveWorkspace(dir); }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>选择目录</button>
+            <button onClick={() => saveWorkspace(workspaceRoot)} style={{ padding: '5px 10px', fontSize: 11, background: colors.primary, color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer' }}>应用</button>
+            <button onClick={() => saveWorkspace('')} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>默认</button>
+          </div>
+
+          {/* 各子项:跟随工作区 或 独立路径 */}
+          {(Object.keys(WORKSPACE_ITEM_LABELS) as (keyof WorkspaceItems)[]).map(key => {
+            const meta = WORKSPACE_ITEM_LABELS[key];
+            const item = workspaceCfg?.items?.[key];
+            const mode = item?.mode || 'workspace';
+            const resolved = workspaceCfg?.paths?.[key] || '';
+            return (
+              <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 11, color: colors.textSecondary, width: 84, flexShrink: 0 }}>{meta.label}</span>
+                <button onClick={() => setWorkspaceItem(key, { mode: mode === 'workspace' ? 'custom' : 'workspace', path: item?.path || '' })}
+                  style={{ padding: '3px 8px', fontSize: 10, border: `1px solid ${colors.border}`, borderRadius: 4, background: mode === 'custom' ? colors.primary + '2a' : colors.bgTertiary, color: colors.text, cursor: 'pointer', flexShrink: 0 }}>
+                  {mode === 'custom' ? '独立路径' : '跟随工作区'}
+                </button>
+                {mode === 'custom' ? (
+                  <>
+                    <input type="text" value={item?.path || ''} placeholder={meta.hint}
+                      onChange={e => setWorkspaceItem(key, { mode: 'custom', path: e.target.value })}
+                      style={{ flex: 1, minWidth: 140, padding: '4px 6px', fontSize: 11, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }} />
+                    <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setWorkspaceItem(key, { mode: 'custom', path: d }); }}
+                      style={{ padding: '3px 8px', fontSize: 10, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', flexShrink: 0 }}>浏览</button>
+                  </>
+                ) : (
+                  <span style={{ fontSize: 11, color: colors.textTertiary, wordBreak: 'break-all', minWidth: 0 }} title={resolved}>{resolved}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </SettingsRow>
+
+      {/* ADB Bridge:SSH 反向隧道(原独立导航页迁入 Settings) */}
+      <SettingsRow icon={<Network size={16} style={{ verticalAlign: 'middle' }} />} label="ADB Bridge" description="通过 SSH 反向隧道把本机 adb server 暴露给远程 Linux;隧道配置保存在 config.yaml(data.adbTunnels)">
+        <AdbBridgeSettings
+          tunnels={tunnels}
+          selectedTunnelId={selectedTunnelId}
+          onSelect={setSelectedTunnelId}
+          onAdd={addNewTunnel}
+          onDelete={deleteTunnel}
+          onTunnelChange={updateTunnel}
+          onTunnelSave={saveTunnel}
+        />
+      </SettingsRow>
+
+      {/* 用户配置文件(config.yaml:设置 + SSH/Serial/FTP 连接;应用更新不动它) */}
+      <SettingsRow icon={<FileText size={16} style={{ verticalAlign: 'middle' }} />} label="用户配置文件" description="所有设置与连接均保存在此独立文件,应用更新不会改动;可打开查看/备份">
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 300 }}>
+          <code style={{ flex: 1, minWidth: 200, fontSize: 11, color: colors.textSecondary, wordBreak: 'break-all', background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
+          <button onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>打开</button>
+          <button onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>复制</button>
+        </div>
+      </SettingsRow>
 
       {/* Window Capture */}
       <SettingsRow icon={<MonitorIcon size={16} style={{ verticalAlign: 'middle' }} />} label="Window Capture" description="How to capture the SeeleLink window screenshot">
@@ -526,6 +871,24 @@ export default function App() {
         </div>
       </SettingsRow>
 
+      {/* 路径跟随(SSH 文件面板) */}
+      <SettingsRow icon={<Folder size={16} style={{ verticalAlign: 'middle' }} />} label="SSH 路径跟随" description="终端里执行 cd 切换目录时,文件面板跟随显示该目录内容(需 SSH 连接已建立)">
+        <button
+          type="button"
+          onClick={toggleFollowPath}
+          style={{
+            padding: '4px 14px', fontSize: 11,
+            border: `1px solid ${followEnabled ? colors.primary || '#4a9eff' : colors.border}`,
+            borderRadius: 4,
+            backgroundColor: followEnabled ? (colors.primary || '#4a9eff') + '22' : colors.bg,
+            color: followEnabled ? (colors.primary || '#4a9eff') : colors.text,
+            cursor: 'pointer',
+          }}
+        >
+          {followEnabled ? '已开启(跟随)' : '已关闭'}
+        </button>
+      </SettingsRow>
+
       {/* About */}
       <SettingsRow icon={<Info size={16} style={{ verticalAlign: 'middle' }} />} label="About" description="SeeleLink v0.1.0">
         <></>
@@ -535,63 +898,30 @@ export default function App() {
 
   // Render Protocol page content
   const renderProtocolPage = (tabId: TabType) => {
-    switch (tabId) {
-      case 'android':
-        return (
-          <div style={{ padding: '24px 32px', maxWidth: 600 }}>
-            <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 20, color: colors.text, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Smartphone size={20} /> Android
-            </h2>
-            <div style={{ padding: '32px', display: 'flex', flexDirection: 'column', alignItems: 'center', color: colors.textSecondary }}>
-              <Smartphone size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-              <div style={{ fontSize: 14, marginBottom: 8 }}>Android ADB Connection</div>
-              <div style={{ fontSize: 12, color: colors.textTertiary }}>Connect via ADB (Android Debug Bridge)</div>
-            </div>
-          </div>
-        );
-      case 'ir':
-        return (
-          <div style={{ padding: '24px 32px', maxWidth: 600 }}>
-            <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 20, color: colors.text, display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Tv size={20} /> IR Control
-            </h2>
-            <div style={{ padding: '32px', display: 'flex', flexDirection: 'column', alignItems: 'center', color: colors.textSecondary }}>
-              <Tv size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-              <div style={{ fontSize: 14, marginBottom: 8 }}>IR Infrared Control</div>
-              <div style={{ fontSize: 12, color: colors.textTertiary }}>Control devices via infrared signals</div>
-            </div>
-          </div>
-        );
-      case 'websocket':
-        return (
-          <div style={{
-            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-            height: '100%', color: colors.textSecondary,
-          }}>
-            <Globe size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-            <div style={{ fontSize: 14, marginBottom: 4 }}>WebSocket Connection</div>
-            <div style={{ fontSize: 12, color: colors.textTertiary }}>Connect to WebSocket servers</div>
-          </div>
-        );
-      case 'ftp':
-        return (
-          <div style={{
-            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
-            height: '100%', color: colors.textSecondary,
-          }}>
-            <Database size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-            <div style={{ fontSize: 14, marginBottom: 4 }}>FTP Transfer</div>
-            <div style={{ fontSize: 12, color: colors.textTertiary }}>Browse and transfer files over FTP</div>
-          </div>
-        );
-      default:
-        return null;
-    }
+    // 仅 websocket 空态使用该占位页(其余页面都有真实组件)
+    if (tabId !== 'websocket') return null;
+    return (
+      <div style={{
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+        height: '100%', color: colors.textSecondary,
+      }}>
+        <Globe size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
+        <div style={{ fontSize: 14, marginBottom: 4 }}>WebSocket Connection</div>
+        <div style={{ fontSize: 12, color: colors.textTertiary }}>Connect to WebSocket servers</div>
+      </div>
+    );
   };
 
   // Render
   return (
-    <div style={styles.container}>
+    <div style={{ ...styles.container, zoom: `${zoom / 100}` }}>
+      {/* 导入文件输入(隐藏)+ 全局 toast */}
+      <input ref={fileInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImportFile} />
+      {toastMsg && (
+        <div style={{ position: 'fixed', bottom: 44, left: '50%', transform: 'translateX(-50%)', zIndex: 99998, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '8px 16px', fontSize: 13, color: colors.text, boxShadow: '0 4px 16px rgba(0,0,0,0.25)', fontFamily: 'system-ui,sans-serif' }}>
+          {toastMsg}
+        </div>
+      )}
       {/* Loading screen when API is not ready in browser mode */}
       {!apiReady && !window.electronAPI && !authError && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
@@ -628,8 +958,8 @@ export default function App() {
             {fileMenuOpen && (
               <div role="menu" style={{ position: 'absolute', top: '100%', left: 0, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4, minWidth: 200, zIndex: 1000, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
                 <MenuButton label="New Connection" shortcut="Ctrl+N" icon={<Plus size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setShowModal(true); setFileMenuOpen(false); }} />
-                <MenuButton label="Import Connections..." icon={<Folder size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => setFileMenuOpen(false)} />
-                <MenuButton label="Export Connections..." icon={<FileText size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => setFileMenuOpen(false)} />
+                <MenuButton label="Import Connections..." icon={<Folder size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setFileMenuOpen(false); fileInputRef.current?.click(); }} />
+                <MenuButton label="Export Connections..." icon={<FileText size={14} style={{ verticalAlign: 'middle' }} />} onClick={exportConnections} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
                 <MenuButton label="Exit" shortcut="Alt+F4" icon={<LogOut size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => window.electronAPI?.appQuit?.()} />
               </div>
@@ -640,10 +970,10 @@ export default function App() {
             <button role="menuitem" aria-haspopup="true" aria-expanded={editMenuOpen ? "true" : "false"} style={{ ...styles.menuItem, backgroundColor: editMenuOpen ? colors.bgHover : 'transparent' }} onClick={(e) => { e.stopPropagation(); setEditMenuOpen(!editMenuOpen); setFileMenuOpen(false); setViewMenuOpen(false); setHelpMenuOpen(false); }}>Edit</button>
             {editMenuOpen && (
               <div role="menu" style={{ position: 'absolute', top: '100%', left: 0, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4, minWidth: 180, zIndex: 1000, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
-                <MenuButton label="Copy" shortcut="Ctrl+C" />
-                <MenuButton label="Paste" shortcut="Ctrl+V" />
+                <MenuButton label="Copy" shortcut="Ctrl+C" onClick={() => { const a = activeTerminalActions(); if (a) a.copy(); else showToast('没有活动的终端标签'); setEditMenuOpen(false); }} />
+                <MenuButton label="Paste" shortcut="Ctrl+V" onClick={() => { const a = activeTerminalActions(); if (a) a.paste(); else showToast('没有活动的终端标签'); setEditMenuOpen(false); }} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
-                <MenuButton label="Select All" shortcut="Ctrl+A" />
+                <MenuButton label="Select All" shortcut="Ctrl+A" onClick={() => { const a = activeTerminalActions(); if (a) a.selectAll(); setEditMenuOpen(false); }} />
               </div>
             )}
           </div>
@@ -661,10 +991,10 @@ export default function App() {
             <button role="menuitem" aria-haspopup="true" aria-expanded={helpMenuOpen ? "true" : "false"} style={{ ...styles.menuItem, backgroundColor: helpMenuOpen ? colors.bgHover : 'transparent' }} onClick={(e) => { e.stopPropagation(); setHelpMenuOpen(!helpMenuOpen); setFileMenuOpen(false); setEditMenuOpen(false); setViewMenuOpen(false); }}>Help</button>
             {helpMenuOpen && (
               <div role="menu" style={{ position: 'absolute', top: '100%', left: 0, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4, minWidth: 180, zIndex: 1000, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
-                <MenuButton label="Documentation" />
-                <MenuButton label="Report Issue" />
+                <MenuButton label="Documentation" onClick={() => { setHelpMenuOpen(false); showToast('文档见项目 docs/ 目录,入口 README.md'); }} />
+                <MenuButton label="Report Issue" onClick={() => { setHelpMenuOpen(false); showToast('请在 Gitee 仓库提 Issue:gitee.com/OoMeioO/seelelink'); }} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
-                <MenuButton label="About SeeleLink" icon={<Info size={14} style={{ verticalAlign: 'middle' }} />} />
+                <MenuButton label="About SeeleLink" icon={<Info size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setHelpMenuOpen(false); showToast('SeeleLink v0.1.0 — 统一连接工具:SSH/Serial/PS/Bash/WS/ADB/IR'); }} />
               </div>
             )}
           </div>
@@ -739,9 +1069,21 @@ export default function App() {
 
       {/* Main Content */}
       <div style={styles.content}>
-        {/* Sidebar - only for connection tabs, hidden for android/ftp/adb-bridge/ir/presets/logs */}
-        {activeTab !== 'settings' && !['android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs'].includes(activeTab) && (
+        {/* 全局左栏:会话型/资源型页面显示(SSH/FTP 连接列表、Android 设备面板、IR 设备、ADB 隧道),全屏页(settings/logs/presets)隐藏 */}
+        {!['settings', 'logs', 'presets'].includes(activeTab) && (
           <div style={styles.sidebar}>
+            {activeTab === 'android' ? (
+              <AndroidDeviceSidebar />
+            ) : activeTab === 'ir' ? (
+              <IRDeviceSidebar
+                irData={irData}
+                onIrDataChange={(data) => { setIrData(data); window.electronAPI?.irSave(data); }}
+                activeView={irView}
+                onNavigate={setIrView}
+                onOpenDevice={openIrSession}
+              />
+            ) : (
+              <>
             <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
               <span style={styles.sidebarTitle}>{activeTab.toUpperCase()}</span>
               <button style={styles.buttonAdd} onClick={() => setShowModal(true)} title="New Connection"><Plus size={14} /></button>
@@ -750,20 +1092,20 @@ export default function App() {
             <div style={{ padding: '8px 12px', borderBottom: `1px solid ${colors.border}` }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '4px 8px' }}>
                 <Search size={14} style={{ color: colors.textTertiary }} />
-                <input type="text" placeholder="Search..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 12, color: colors.text }} />
+                <input ref={searchInputRef} type="text" placeholder="Search..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 12, color: colors.text }} />
               </div>
             </div>
             <div style={styles.sidebarContent}>
               {activeTabConns.length === 0 ? (
                 <div style={{ padding: '20px 16px', textAlign: 'center' as const }}>
                   <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 12 }}>{searchQuery ? 'No matches found' : 'No connections'}</div>
-                  <button style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> Add Connection</button>
+                  <button style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => activeTab === 'ftp' ? openBlankFtpTab() : setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> Add Connection</button>
                 </div>
               ) : (
                 <div role="list">
                   {activeTabConns.map(conn => {
-                      const isActive = connTabs.some(t => t.conn.id === conn.id && t.id === activeConnTabId);
-                      const isConnected = connTabs.some(t => t.conn.id === conn.id && t.isConnected);
+                      const isActive = sessions.some(s => s.conn?.id === conn.id && s.key === activeKey);
+                      const isConnected = isActive;
                       return (
                         <div role="listitem" key={conn.id} onClick={() => openConnection(conn)}
                           className="fade-up"
@@ -788,10 +1130,10 @@ export default function App() {
                             style={{
                               width: 20, height: 20, border: 'none', borderRadius: theme.radius.sm,
                               backgroundColor: 'transparent', color: colors.textTertiary, cursor: 'pointer',
-                              display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0,
+                              display: 'flex', alignItems: 'center', justifyContent: 'center', opacity: 0.45,
                             }}
                             onMouseEnter={e => e.currentTarget.style.opacity = '1'}
-                            onMouseLeave={e => e.currentTarget.style.opacity = '0'}
+                            onMouseLeave={e => e.currentTarget.style.opacity = '0.45'}
                           ><X size={12} style={{ verticalAlign: 'middle' }} /></button>
                         </div>
                       );
@@ -799,25 +1141,28 @@ export default function App() {
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         )}
 
         {/* Main Area */}
         <div style={styles.mainArea}>
-          {/* Connection tab bar — always rendered to keep tab state */}
-          {connTabs.length > 0 && (
-            <div style={{ ...styles.tabBar, padding: '0 16px', minHeight: 40, overflowX: 'auto' as const, overflowY: 'hidden' as const }}>
-              {connTabs.map(tab => {
-                const isActive = activeConnTabId === tab.id;
+          {/* 统一会话标签栏:所有已打开会话(SSH/Serial/PS/CMD/WS/FTP/Android)跨类型切换 */}
+          {SESSION_PAGES.includes(activeTab) && sessions.length > 0 && (
+            <div style={{ ...styles.tabBar, padding: '0 12px', minHeight: 40, overflowX: 'auto' as const, overflowY: 'hidden' as const }}>
+              {sessions.map(sess => {
+                const isActive = activeKey === sess.key;
+                const Icon = SESSION_ICON[sess.kind];
                 return (
                   <div
-                    key={tab.id}
-                    onClick={() => setActiveConnTabId(tab.id)}
+                    key={sess.key}
+                    onClick={() => activateSession(sess)}
                     onMouseEnter={e => { if (!isActive) e.currentTarget.style.backgroundColor = colors.bgHover; }}
                     onMouseLeave={e => { if (!isActive) e.currentTarget.style.backgroundColor = 'transparent'; }}
                     style={{
                       display: 'flex', alignItems: 'center', gap: 8,
-                      padding: '8px 16px', fontSize: 12,
+                      padding: '8px 14px', fontSize: 12,
                       color: isActive ? colors.text : colors.textSecondary,
                       borderBottom: isActive ? `2px solid ${colors.primary}` : '2px solid transparent',
                       cursor: 'pointer', whiteSpace: 'nowrap', height: 40,
@@ -825,9 +1170,10 @@ export default function App() {
                       transition: 'background-color 0.1s, color 0.1s',
                     }}
                   >
-                    <span>{tab.conn.name}</span>
+                    <Icon size={13} style={{ verticalAlign: 'middle', opacity: 0.8, flexShrink: 0 }} />
+                    <span>{sess.title}</span>
                     <span
-                      onClick={e => { e.stopPropagation(); closeTab(tab.id); }}
+                      onClick={e => { e.stopPropagation(); closeGlobalSession(sess); }}
                       style={{ width: 14, height: 14, borderRadius: 4, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, flexShrink: 0 }}
                     ><X size={12} style={{ verticalAlign: 'middle' }} /></span>
                   </div>
@@ -837,7 +1183,7 @@ export default function App() {
           )}
 
           {/* TerminalPanel is ALWAYS mounted — hidden via display:none when viewing other tabs */}
-          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs', 'settings'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
+          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
@@ -847,30 +1193,70 @@ export default function App() {
             />
           </div>
 
+          {/* SSH 路径跟随文件面板:终端 cd 时内容跟随(开关在 Settings) */}
+          {followEnabled && activeSshTab && (
+            <div style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+              <div style={{ padding: '8px 10px', borderBottom: `1px solid ${colors.border}`, fontSize: 12, fontWeight: 600, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Folder size={13} style={{ verticalAlign: 'middle' }} /> 文件(跟随)
+                <button title="刷新" onClick={() => refreshFollowDir(activeSshTab.connId)} style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RefreshCw size={13} /></button>
+                <button title="上层" onClick={() => window.electronAPI?.sshFollowCd?.(activeSshTab.connId, '..')} style={{ background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RotateCcw size={13} /></button>
+              </div>
+              <div style={{ padding: '4px 10px', fontSize: 11, color: colors.textTertiary, borderBottom: `1px solid ${colors.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }} title={sshFollow?.path || '/'}>{sshFollow?.path || '/'}</div>
+              <div style={{ flex: 1, overflow: 'auto', padding: 6 }}>
+                {sshFollow?.error ? (
+                  <div style={{ fontSize: 11, color: colors.error, padding: 8 }}>{sshFollow.error}</div>
+                ) : !sshFollow || !sshFollow.entries ? (
+                  <div style={{ fontSize: 11, color: colors.textTertiary, padding: 8 }}>在终端里 cd 切换目录会跟随显示;或点刷新立即加载当前目录</div>
+                ) : sshFollow.entries.length === 0 ? (
+                  <div style={{ fontSize: 11, color: colors.textTertiary, padding: 8 }}>目录为空</div>
+                ) : sshFollow.entries.map(it => (
+                  <div key={it.name} onClick={() => it.type === 'dir' && window.electronAPI?.sshFollowCd?.(activeSshTab.connId, it.name)}
+                    style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 4, cursor: it.type === 'dir' ? 'pointer' : 'default', borderBottom: `1px solid ${colors.border}`, background: 'transparent' }}
+                    onMouseEnter={e => { if (it.type === 'dir') e.currentTarget.style.backgroundColor = colors.bgHover; }}
+                    onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}>
+                    {it.type === 'dir'
+                      ? <Folder size={14} style={{ color: colors.primary, flexShrink: 0 }} />
+                      : <FileText size={14} style={{ color: colors.textSecondary, flexShrink: 0 }} />}
+                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }} title={it.name}>{it.name}</span>
+                    {it.type === 'file' && <span style={{ fontSize: 11, color: colors.textTertiary, flexShrink: 0 }}>{it.size >= 1048576 ? (it.size / 1048576).toFixed(1) + 'M' : Math.max(1, Math.round(it.size / 1024)) + 'K'}</span>}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Settings / Android / FTP / IR rendered in same space as terminal */}
           {activeTab === 'settings' && renderSettings()}
-          {activeTab === 'android' && (
-            <AndroidPage
-              androidTabs={androidTabs}
-              setAndroidTabs={setAndroidTabs}
-              androidActiveTab={androidActiveTab}
-              setAndroidActiveTab={setAndroidActiveTab}
-            />
+          {activeTab === 'android' && <AndroidPage />}
+          {activeTab === 'ftp' && (
+            ftpSessions.length === 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 10, color: colors.textTertiary }}>
+                <Folder size={40} style={{ opacity: 0.3 }} />
+                <div style={{ fontSize: 13 }}>左侧选择已保存的 FTP 连接打开,或点左侧"+"新建 FTP 会话</div>
+                <div style={{ fontSize: 11, opacity: 0.7 }}>可同时打开多个 FTP,标签栏切换(会话标签在顶部)</div>
+              </div>
+            ) : (
+              <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+                {ftpSessions.map(tab => (
+                  <div key={tab.key} style={{ position: 'absolute', inset: 0, display: tab.key === activeFtpTabId ? 'flex' : 'none' }}>
+                    <FtpPage key={tab.key} connId={tab.connId} prefill={tab.conn} autoConnect />
+                  </div>
+                ))}
+              </div>
+            )
           )}
-          {activeTab === 'ftp' && <FtpPage key="ftp-page" />}
-          {activeTab === 'adb-bridge' && <AdbBridgePage key="adb-bridge-page" />}
           {activeTab === 'ir' && (
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
               window.electronAPI?.irSave(data);
-            }} />
+            }} view={irView} />
           )}
           {activeTab === 'presets' && (
             <PresetPage onOpenLogs={() => setActiveTab('logs')} />
           )}
           {activeTab === 'logs' && <LogSessionsPage key="logs-page" />}
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
-          {!['settings', 'android', 'ftp', 'adb-bridge', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
+          {!['settings', 'android', 'ftp', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
         </div>
       </div>
 
@@ -924,78 +1310,6 @@ export default function App() {
   );
 }
 
-// ============================================================
-// Session Log Settings Component
-// ============================================================
-function SessionLogSettings() {
-  const { theme, styles } = useTheme();
-  const colors = theme.colors;
-  const [enabled, setEnabled] = React.useState(true);
-  const [logPath, setLogPath] = React.useState('');
-  const [loading, setLoading] = React.useState(true);
-
-  React.useEffect(() => {
-    window.electronAPI?.logGetConfig().then(cfg => {
-      if (cfg) {
-        setEnabled(cfg.enabled !== false);
-        setLogPath(cfg.path || '');
-      }
-      setLoading(false);
-    }).catch(() => setLoading(false));
-  }, []);
-
-  const save = React.useCallback((patch: { enabled?: boolean; path?: string }) => {
-    const next = { enabled, path: logPath, ...patch };
-    setEnabled(next.enabled);
-    if (next.path !== undefined) setLogPath(next.path);
-    window.electronAPI?.logSetConfig({ enabled: next.enabled, path: next.path || null });
-  }, [enabled, logPath]);
-
-  const handleBrowse = async () => {
-    const dir = await window.electronAPI?.dialogOpenDirectory();
-    if (dir) save({ path: dir });
-  };
-
-  return (
-    <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-        <div>
-          <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>Session Logs</div>
-          <div style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>Record session output to log files</div>
-        </div>
-        <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer' }}>
-          <input
-            type="checkbox"
-            checked={enabled}
-            onChange={e => save({ enabled: e.target.checked })}
-            style={{ marginRight: 8, width: 16, height: 16 }}
-          />
-          <span style={{ fontSize: 12 }}>Enabled</span>
-        </label>
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span style={{ fontSize: 11, color: colors.textSecondary }}>Log Path:</span>
-        <input
-          type="text"
-          value={logPath}
-          onChange={e => save({ path: e.target.value })}
-          placeholder="默认: ~/.seelelink/logs"
-          style={{ flex: 1, padding: '6px 10px', fontSize: 12, backgroundColor: colors.bg, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, outline: 'none' }}
-        />
-        <button onClick={handleBrowse} style={{ ...styles.button, height: 28 }}>Browse</button>
-        <button
-          onClick={() => window.electronAPI?.logOpenFolder(null)}
-          style={{ ...styles.button, height: 28 }}
-          title="打开日志目录"
-        >📂</button>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================
-// WebBridge Settings Component
-// ============================================================
 function WebBridgeSettings() {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
@@ -1532,6 +1846,15 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
               )}
             </div>
             <SimpleInput label="Baud Rate" icon={<Hash size={11} />} value={localForm.baudRate} onChange={v => setLocalForm({ ...localForm, baudRate: v })} placeholder="115200" />
+          </>
+        )}
+
+        {activeTab === 'ftp' && (
+          <>
+            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
+            <SimpleInput label="Port" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
+            <SimpleInput label="Username" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
+            <SimpleInput label="Password" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
           </>
         )}
 

@@ -176,7 +176,8 @@ export const LogSessionsPage: React.FC = () => {
       <div style={{ flex: 1, overflow: 'auto' }}>
         {!data || !data.sessions.length ? (
           <div style={{ opacity: 0.5, fontSize: 12, padding: '16px 4px' }}>
-            还没有日志会话。用“操作预设 → 抓取日志”或下方手动抓取开始。
+            还没有日志会话。连接 SSH / 串口 / Android 后会自动生成会话日志(见 Settings → Session Logs);
+            也可用「操作预设 → 抓取日志」手动采集。
           </div>
         ) : (
           [...byDev.entries()].map(([dev, ses]) => (

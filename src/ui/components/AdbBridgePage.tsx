@@ -1,63 +1,59 @@
 /**
- * AdbBridgePage - expose the local Windows adb server to a remote Linux host
- * via an SSH reverse tunnel.
+ * AdbBridgePage — ADB Bridge 隧道详情右内容区
  *
- * With the tunnel up, `adb devices` on the Linux box (and Android Studio,
- * which uses the SDK adb) sees the Windows-attached devices directly on
- * localhost:5037 - no adb config changes on either side, profile/device
- * info flows through the shared server.
+ * 只渲染「选中的隧道」:本机 adb server 状态卡 + 设备列表 + Linux 用法 +
+ * SSH 反向隧道表单(名称/主机/用户/端口/私钥)+ 建立/断开 + 保存配置。
+ * 隧道配置对象由 App 持有(左栏 AdbBridgeSidebar 列表),运行态每 5s 轮询。
  */
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
 import {
-  RefreshCw, Server, Link2, Unlink, Play, Square, Loader, Smartphone,
-  Check, AlertTriangle, Network, KeyRound, Users, Hash, Terminal as TerminalIcon,
-  Copy,
+  Network, Server, AlertTriangle, Check, RefreshCw, Loader, Play, Square,
+  Terminal as TerminalIcon, Copy, Link2, Users, Hash, KeyRound, Save,
 } from 'lucide-react';
-import type { AdbBridgeStatus, AdbBridgeTunnelStatus } from '../types';
+import type { AdbBridgeStatus, AdbBridgeTunnel, AdbBridgeTunnelStatus } from '../types';
 
-const white = (bg: string) => textColorForBg(bg);
+interface AdbBridgePageProps {
+  tunnel: AdbBridgeTunnel | null;
+  onTunnelChange: (t: AdbBridgeTunnel) => void;
+  onTunnelSave: (t: AdbBridgeTunnel) => Promise<void>;
+  onRunningChange?: (status: AdbBridgeTunnelStatus | null) => void;
+}
 
-export const AdbBridgePage: React.FC = () => {
+export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelChange, onTunnelSave, onRunningChange }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
+  const white = (bg: string) => textColorForBg(bg);
 
   const [status, setStatus] = useState<AdbBridgeStatus | null>(null);
-  const [tunnel, setTunnel] = useState<AdbBridgeTunnelStatus | null>(null);
+  const [tunnelStatus, setTunnelStatus] = useState<AdbBridgeTunnelStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [startingServer, setStartingServer] = useState(false);
-
-  // Tunnel config form
-  const [host, setHost] = useState('');
-  const [user, setUser] = useState('');
-  const [sshPort, setSshPort] = useState('22');
-  const [bindPort, setBindPort] = useState('5037');
-  const [keyPath, setKeyPath] = useState('');
   const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [infoMsg, setInfoMsg] = useState('');
   const [error, setError] = useState('');
 
   const loadStatus = useCallback(async () => {
-    setLoadingStatus(true);
     try {
-      const s = await window.electronAPI.adbBridgeStatus();
-      setStatus(s);
-    } catch (e: any) {
-      setError('获取状态失败: ' + e.message);
-    } finally {
-      setLoadingStatus(false);
+      const r = await window.electronAPI.adbBridgeStatus();
+      setStatus(r);
+    } catch {
+      setError('获取状态失败');
     }
   }, []);
 
   const loadTunnel = useCallback(async () => {
     try {
-      const t = await window.electronAPI.adbBridgeTunnelStatus();
-      setTunnel(t);
-    } catch (e: any) {
-      setError('获取隧道状态失败: ' + e.message);
+      const r = await window.electronAPI.adbBridgeTunnelStatus();
+      setTunnelStatus(r);
+      onRunningChange?.(r);
+    } catch {
+      setError('获取隧道状态失败');
     }
-  }, []);
+  }, [onRunningChange]);
 
+  // 轮询(挂载即查 + 每 5s)
   useEffect(() => {
     loadStatus();
     loadTunnel();
@@ -65,94 +61,118 @@ export const AdbBridgePage: React.FC = () => {
     return () => clearInterval(iv);
   }, [loadStatus, loadTunnel]);
 
-  const handleStartServer = useCallback(async () => {
+  const handleStartServer = async () => {
     setStartingServer(true);
-    setError('');
     try {
       const r = await window.electronAPI.adbBridgeStartServer();
-      if (!r.ok) setError(r.error || '启动 adb server 失败');
+      if (!r.ok) setError(r.error || '启动 server 失败');
       await loadStatus();
-    } catch (e: any) {
-      setError(e.message || '启动 adb server 失败');
     } finally {
       setStartingServer(false);
     }
-  }, [loadStatus]);
+  };
 
-  const handleStart = useCallback(async () => {
-    if (!host.trim() || !user.trim()) { setError('Linux 主机地址和用户名必填'); return; }
-    setStarting(true);
+  const handleStart = async () => {
+    if (!tunnel) return;
+    const host = (tunnel.host || '').trim();
+    const user = (tunnel.user || '').trim();
+    if (!host || !user) { setError('Linux 主机地址和用户名必填'); return; }
     setError('');
+    setStarting(true);
     try {
       const r = await window.electronAPI.adbBridgeStart({
-        host: host.trim(),
-        user: user.trim(),
-        sshPort,
-        bindPort,
-        keyPath: keyPath.trim(),
+        host, user,
+        sshPort: tunnel.sshPort,
+        bindPort: tunnel.bindPort,
+        keyPath: (tunnel.keyPath || '').trim() || undefined,
       });
-      if (!r.ok) {
-        setError(r.error || '隧道建立失败');
-      } else {
-        setError('');
-      }
-      await loadTunnel();
-    } catch (e: any) {
-      setError(e.message || '隧道建立失败');
+      if (!r.ok) { setError(r.error || '建立隧道失败'); return; }
+      setInfoMsg('隧道已建立');
+      // 建立成功即把当前表单配置落盘(配置即所见)
+      await onTunnelSave({ ...tunnel, host, user });
     } finally {
       setStarting(false);
+      await loadTunnel();
     }
-  }, [host, user, sshPort, bindPort, keyPath, loadTunnel]);
+  };
 
-  const handleStop = useCallback(async () => {
+  const handleStop = async () => {
     setStopping(true);
-    setError('');
     try {
       await window.electronAPI.adbBridgeStop();
-      await loadTunnel();
-    } catch (e: any) {
-      setError(e.message || '停止隧道失败');
+      setInfoMsg('隧道已断开');
     } finally {
       setStopping(false);
+      await loadTunnel();
     }
-  }, [loadTunnel]);
-
-  const copyHint = useCallback(() => {
-    const text = [
-      '# 在 Linux (106) 上验证 ADB 设备可见性:',
-      'adb devices -l',
-      '# Android Studio: 直接用 SDK 自带 adb,无需任何配置,设备自动出现在 Device Explorer',
-    ].join('\n');
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => setError('已复制到剪贴板')).catch(() => {});
-    }
-  }, []);
-
-  const inputStyle: React.CSSProperties = {
-    flex: 1, padding: '6px 8px', background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4,
-    color: colors.text, fontSize: 12, minWidth: 0,
   };
-  const fieldLabel: React.CSSProperties = { fontSize: 11, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 };
+
+  const copyHint = async () => {
+    try {
+      await navigator.clipboard.writeText('adb devices -l\n# Android Studio 直接选设备即可,SDK adb 连 localhost:5037 自动路由');
+      setInfoMsg('已复制到剪贴板');
+    } catch {
+      setError('复制失败');
+    }
+  };
+
+  const handleSave = async () => {
+    if (!tunnel) return;
+    setError('');
+    await onTunnelSave(tunnel);
+    setInfoMsg('配置已保存');
+  };
+
+  if (!tunnel) {
+    return (
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: colors.bg, color: colors.textTertiary }}>
+        <Network size={56} style={{ marginBottom: 16, opacity: 0.3 }} />
+        <div style={{ fontSize: 16, marginBottom: 8, color: colors.textSecondary }}>选择一个隧道</div>
+        <div style={{ fontSize: 12 }}>
+          从左侧选择已保存的隧道，或点「新建隧道」创建
+        </div>
+      </div>
+    );
+  }
+
+  const fieldLabel: React.CSSProperties = {
+    fontSize: 11, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4,
+  };
+  const inputStyle: React.CSSProperties = {
+    width: '100%', padding: '6px 8px', background: colors.bg, color: colors.text,
+    border: `1px solid ${colors.borderHover}`, borderRadius: 4, fontSize: 12, outline: 'none',
+    boxSizing: 'border-box',
+  };
   const btnStyle: React.CSSProperties = {
     padding: '6px 12px', background: colors.bgTertiary, color: colors.text,
     border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', fontSize: 12,
   };
 
   return (
-    <div style={{ display: 'flex', height: '100%', background: colors.bg, color: colors.text, flexDirection: 'column', overflow: 'auto' }}>
+    <div style={{ flex: 1, overflow: 'auto', background: colors.bg, color: colors.text }}>
       <div style={{ padding: '16px 20px' }}>
         {/* Header */}
         <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Network size={18} style={{ color: colors.primary }} /> ADB Bridge
+          <Network size={18} style={{ color: colors.primary }} /> {tunnel.name || '未命名隧道'}
+          {tunnelStatus?.running && (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: colors.success, color: white(colors.success), padding: '2px 10px', borderRadius: 10, fontSize: 11 }}>
+              <Check size={11} /> 运行中 (pid {tunnelStatus.pid})
+            </span>
+          )}
         </div>
         <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 16 }}>
           通过 SSH 反向隧道,把 Windows 上的 adb server 暴露给 Linux。Linux 上 <code style={{ background: colors.bgTertiary, padding: '1px 4px', borderRadius: 3 }}>adb devices</code> 和 Android Studio 直接看到本机设备。
         </div>
 
-        {/* Error */}
+        {/* Error / info */}
         {error && (
           <div style={{ padding: '8px 12px', background: colors.bgTertiary, border: `1px solid ${colors.error}`, borderRadius: 4, fontSize: 11, color: colors.error, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
             <AlertTriangle size={12} style={{ verticalAlign: 'middle' }} /> {error}
+          </div>
+        )}
+        {infoMsg && (
+          <div style={{ padding: '8px 12px', background: colors.bgTertiary, border: `1px solid ${colors.success}`, borderRadius: 4, fontSize: 11, color: colors.success, marginBottom: 12 }}>
+            <Check size={12} style={{ verticalAlign: 'middle', marginRight: 4 }} />{infoMsg}
           </div>
         )}
 
@@ -201,7 +221,7 @@ export const AdbBridgePage: React.FC = () => {
                 {status.devices && status.devices.length > 0 ? (
                   status.devices.map((d) => (
                     <div key={d.serial} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', background: colors.surface, borderRadius: 4, marginBottom: 4, fontSize: 12 }}>
-                      <Smartphone size={13} style={{ color: colors.primary, flexShrink: 0 }} />
+                      <Server size={13} style={{ color: colors.primary, flexShrink: 0 }} />
                       <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.serial}</span>
                       <span style={{ fontSize: 11, color: d.state === 'device' ? colors.success : colors.warning }}>{d.state}</span>
                       <code style={{ fontSize: 10, color: colors.textTertiary }}>{d.serial}</code>
@@ -249,36 +269,36 @@ export const AdbBridgePage: React.FC = () => {
         <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 14 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: colors.textSecondary, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
             <Link2 size={13} style={{ verticalAlign: 'middle' }} /> SSH 反向隧道
-            {tunnel?.running && (
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, background: colors.success, color: white(colors.success), padding: '2px 8px', borderRadius: 10, fontSize: 10 }}>
-                <Check size={11} /> 运行中 (pid {tunnel.pid})
-              </span>
-            )}
+            <button onClick={handleSave} style={{ ...btnStyle, marginLeft: 'auto', fontSize: 11 }}><Save size={11} style={{ verticalAlign: 'middle' }} /> 保存配置</button>
           </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 130 }}>
+              <span style={fieldLabel}><Network size={10} /> 名称</span>
+              <input type="text" value={tunnel.name} onChange={e => onTunnelChange({ ...tunnel, name: e.target.value })} placeholder="如: 106 开发机" style={inputStyle} disabled={tunnelStatus?.running} />
+            </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 140, flex: 1 }}>
               <span style={fieldLabel}><Network size={10} /> Linux 主机</span>
-              <input type="text" value={host} onChange={e => setHost(e.target.value)} placeholder="192.168.x.x 或 106" style={inputStyle} disabled={tunnel?.running} />
+              <input type="text" value={tunnel.host} onChange={e => onTunnelChange({ ...tunnel, host: e.target.value })} placeholder="192.168.x.x 或 106" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 120 }}>
               <span style={fieldLabel}><Users size={10} /> 用户名</span>
-              <input type="text" value={user} onChange={e => setUser(e.target.value)} placeholder="gaowei15" style={inputStyle} disabled={tunnel?.running} />
+              <input type="text" value={tunnel.user} onChange={e => onTunnelChange({ ...tunnel, user: e.target.value })} placeholder="gaowei15" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 72 }}>
               <span style={fieldLabel}><Hash size={10} /> SSH 端口</span>
-              <input type="text" value={sshPort} onChange={e => setSshPort(e.target.value.replace(/\D/g, ''))} placeholder="22" style={inputStyle} disabled={tunnel?.running} />
+              <input type="text" value={String(tunnel.sshPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, sshPort: e.target.value.replace(/\D/g, '') })} placeholder="22" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 80 }}>
               <span style={fieldLabel}><Link2 size={10} /> 绑定端口</span>
-              <input type="text" value={bindPort} onChange={e => setBindPort(e.target.value.replace(/\D/g, ''))} placeholder="5037" style={inputStyle} disabled={tunnel?.running} />
+              <input type="text" value={String(tunnel.bindPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, bindPort: e.target.value.replace(/\D/g, '') })} placeholder="5037" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 160, flex: 1.2 }}>
               <span style={fieldLabel}><KeyRound size={10} /> SSH 私钥 (可选)</span>
-              <input type="text" value={keyPath} onChange={e => setKeyPath(e.target.value)} placeholder="C:\Users\x\.ssh\id_rsa" style={inputStyle} disabled={tunnel?.running} />
+              <input type="text" value={tunnel.keyPath || ''} onChange={e => onTunnelChange({ ...tunnel, keyPath: e.target.value })} placeholder="C:\Users\x\.ssh\id_rsa" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
-            {!tunnel?.running ? (
-              <button onClick={handleStart} disabled={starting || !host.trim() || !user.trim()} style={{ padding: '6px 18px', background: colors.success, color: white(colors.success), border: 'none', borderRadius: 4, cursor: starting || !host.trim() || !user.trim() ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+            {!tunnelStatus?.running ? (
+              <button onClick={handleStart} disabled={starting || !tunnel.host.trim() || !tunnel.user.trim()} style={{ padding: '6px 18px', background: colors.success, color: white(colors.success), border: 'none', borderRadius: 4, cursor: starting || !tunnel.host.trim() || !tunnel.user.trim() ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 {starting ? <Loader size={12} style={{ animation: 'spin 1s linear infinite' }} /> : <Play size={12} />} 建立隧道
               </button>
             ) : (
@@ -288,12 +308,12 @@ export const AdbBridgePage: React.FC = () => {
             )}
           </div>
 
-          {tunnel?.running && (
+          {tunnelStatus?.running && (
             <div style={{ marginTop: 10, padding: '8px 10px', background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, fontSize: 11, color: colors.textSecondary, display: 'flex', gap: 14, flexWrap: 'wrap' }}>
-              <span>{tunnel.user}@{tunnel.host}</span>
-              <span>ssh -p{tunnel.sshPort}</span>
-              <span>Linux 绑定: 127.0.0.1:{tunnel.bindPort}</span>
-              {tunnel.linuxPortInUse && <span style={{ color: colors.success }}><Check size={11} style={{ verticalAlign: 'middle' }} /> 端口已在 Linux 监听 (adb 可连)</span>}
+              <span>{tunnelStatus.user}@{tunnelStatus.host}</span>
+              <span>ssh -p{tunnelStatus.sshPort}</span>
+              <span>Linux 绑定: 127.0.0.1:{tunnelStatus.bindPort}</span>
+              {tunnelStatus.linuxPortInUse && <span style={{ color: colors.success }}><Check size={11} style={{ verticalAlign: 'middle' }} /> 端口已在 Linux 监听 (adb 可连)</span>}
             </div>
           )}
         </div>

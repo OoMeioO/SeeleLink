@@ -4,9 +4,43 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus };
+
+/** SSH 路径跟随文件面板的目录项 */
+export interface SshFileEntry {
+  name: string;
+  type: 'dir' | 'file';
+  size: number;
+  mtime: number;
+}
+
+/** 统一工作区的派生子目录 */
+export interface WorkspacePaths {
+  root: string;
+  logs: string;
+  ftp: string;
+  tmp: string;
+  screenshots: string;
+}
+
+/** 工作区单个子项的路径模式:workspace = 跟随根目录;custom = 独立路径 */
+export interface WorkspacePathItem {
+  mode: 'workspace' | 'custom';
+  path: string;
+}
+export interface WorkspaceItems {
+  logs: WorkspacePathItem;
+  ftp: WorkspacePathItem;
+  tmp: WorkspacePathItem;
+  screenshots: WorkspacePathItem;
+}
+export interface WorkspaceConfig {
+  root: string;
+  items: WorkspaceItems;
+  paths: WorkspacePaths;
+}
 
 export interface ElectronAPI {
   // --- Connection management ---
@@ -38,6 +72,24 @@ export interface ElectronAPI {
   sshResize:      (connId: string, cols: number, rows: number) => Promise<string>;
   onSshData:     (connId: string, cb: (data: string) => void) => void;
 
+  // --- SSH 路径跟随(文件面板) ---
+  sshFollowDir:  (connId: string) => Promise<{ ok: boolean; path?: string; entries?: SshFileEntry[] | null; error?: string }>;
+  sshFollowCd:   (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
+  onSshDirChanged: (cb: (payload: { connId: string; path: string; entries: SshFileEntry[] | null; error?: string }) => void) => void;
+  followPathGetConfig: () => Promise<{ enabled: boolean }>;
+  followPathSetConfig: (cfg: { enabled: boolean }) => Promise<{ enabled: boolean }>;
+
+  // --- 统一工作区 ---
+  workspaceGetConfig: () => Promise<WorkspaceConfig>;
+  workspaceSetConfig: (cfg: { root: string; items?: Partial<WorkspaceItems> }) => Promise<WorkspaceConfig>;
+  workspaceSaveScreenshot: (base64: string) => Promise<{ ok: boolean; file?: string; error?: string }>;
+
+  // --- 配置文件 ---
+  configGetPath: () => Promise<{ path: string; exists: boolean }>;
+  configOpen: () => Promise<{ ok: boolean; error?: string | null }>;
+  uiGetConfig: () => Promise<{ zoom?: number | null }>;
+  uiSetConfig: (cfg: { zoom?: number | null }) => Promise<{ zoom?: number | null }>;
+
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
   serialConnect:   (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
@@ -62,8 +114,14 @@ export interface ElectronAPI {
   androidSwipe:          (connId: string, sx: number, sy: number, ex: number, ey: number, dur?: number) => Promise<void>;
   androidText:           (connId: string, text: string) => Promise<void>;
   androidKey:            (connId: string, keycode: number) => Promise<void>;
-  androidGetLocalIp:     () => Promise<{ name: string; ip: string; netmask: string; mac: string }[]>;
-  androidScanNetwork:    (options: { timeout?: number }) => Promise<{ ok: boolean; devices: AndroidDevice[]; scanned?: number; error?: string }>;
+  androidGetLocalIp:     () => Promise<{ ok: boolean; ips?: { name: string; ip: string; netmask: string; mac: string }[]; error?: string }>;
+  androidGetLocalIpForTarget: (targetIp: string) => Promise<{ ok: boolean; localIp?: string; interface?: string; error?: string }>;
+  androidScanNetwork:    (options?: { timeout?: number; targetIp?: string; port?: number }) => Promise<{
+    ok: boolean;
+    devices: { id: string; ip: string; port: number; type: 'network'; status: string; model?: string; manufacturer?: string; version?: string; error?: string }[];
+    scanned?: number;
+    error?: string;
+  }>;
   onAndroidData:        (connId: string, cb: (data: string) => void) => void;
 
   // --- Window ---
@@ -137,8 +195,18 @@ export interface ElectronAPI {
   logOpenFolder:              (logId: string | null) => Promise<void>;
 
   // --- ADB ---
-  execAdb:          (args: string[]) => Promise<string>;
-  execAdbScreenshot: (deviceId: string) => Promise<string>;
+  execAdb:          (args: string[]) => Promise<{ ok: boolean; stdout?: string; stderr?: string; code?: number; error?: string }>;
+  execAdbScreenshot: (deviceId: string) => Promise<{ ok: boolean; screenshot?: string; error?: string }>;
+
+  // --- ADB Bridge (本地 adb server 经 SSH 反向隧道暴露给远程 Linux) ---
+  adbBridgeStatus:         () => Promise<AdbBridgeStatus>;
+  adbBridgeStartServer:    () => Promise<{ ok: boolean; error?: string }>;
+  adbBridgeStart:          (cfg: AdbBridgeTunnelCfg) => Promise<{ ok: boolean; error?: string; pid?: number; bindPort?: number; host?: string; user?: string }>;
+  adbBridgeStop:           () => Promise<{ ok: boolean; stopped?: boolean }>;
+  adbBridgeTunnelStatus:   () => Promise<AdbBridgeTunnelStatus>;
+  adbBridgeListTunnels:    () => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
+  adbBridgeSaveTunnel:     (tunnel: AdbBridgeTunnel) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
+  adbBridgeDeleteTunnel:   (id: string) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
 
   // --- FTP ---
   ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;

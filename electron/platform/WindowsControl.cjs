@@ -417,6 +417,13 @@ const debugControl = {
     return false;
   },
   getLevel() { return currentLevel; },
+  export(format = 'json') {
+    if (format === 'json') return JSON.stringify({ level: currentLevel, logs: debugLogs }, null, 2);
+    if (format === 'text') {
+      return debugLogs.map(l => `[${new Date(l.timestamp).toISOString()}] [${String(l.level).toUpperCase()}] [${l.category}] ${l.message}`).join('\n');
+    }
+    return JSON.stringify({ level: currentLevel, logs: debugLogs });
+  },
 };
 
 function create(log) {

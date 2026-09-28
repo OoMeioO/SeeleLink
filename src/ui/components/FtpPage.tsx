@@ -18,6 +18,10 @@ import type { FtpFileEntry, FtpProgressEvent } from '../types';
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
   prefill?: { host?: string; port?: string; username?: string; password?: string } | null;
+  /** 由 App 传入的稳定会话 id(多标签);缺省时内部生成 */
+  connId?: string;
+  /** 打开时自动连接(类似 SSH 标签) */
+  autoConnect?: boolean;
 }
 
 interface TransferItem {
@@ -32,7 +36,7 @@ interface TransferItem {
 
 const whiteTxt = (bg: string) => textColorForBg(bg);
 
-export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
+export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, autoConnect }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
 
@@ -43,21 +47,54 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
   const [password, setPassword] = useState(prefill?.password || '');
   const [connecting, setConnecting] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [connId] = useState(() => 'ftp-' + Date.now().toString(36));
+  const [connId] = useState(() => connIdProp || 'ftp-' + Date.now().toString(36));
   const [error, setError] = useState('');
+  const [savedMsg, setSavedMsg] = useState('');
 
   // ── Browse state ────────────────────────────────────────────────────
   const [cwd, setCwd] = useState('/');
   const [items, setItems] = useState<FtpFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [history, setHistory] = useState<string[]>(['/']);
+  // 当前路径输入框:可手动粘贴完整路径回车/跳转;点文件夹时跟随变化
+  const [pathInput, setPathInput] = useState('/');
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const pathFocusedRef = useRef(false);
 
   // ── Transfer state ──────────────────────────────────────────────────
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [downloadDir, setDownloadDir] = useState('');
   const [showDownDir, setShowDownDir] = useState(false);
+  // 连接名(保存到左侧连接列表)
+  const [profileName, setProfileName] = useState('');
   const progressCbRef = useRef<(evt: FtpProgressEvent) => void | null>(null);
+
+  // 默认下载目录 = workspace/ftp(未单独填写时)
+  useEffect(() => {
+    window.electronAPI?.workspaceGetConfig?.().then(r => {
+      if (r && r.paths && r.paths.ftp && !downloadDir) setDownloadDir(r.paths.ftp);
+    }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 保存当前表单为连接(存入 connections.json,左侧边栏可见,同 SSH 一样可多开)
+  const saveAsConnection = async () => {
+    if (!host.trim()) { setError('请先填写主机再保存'); return; }
+    const name = profileName.trim() || host.trim();
+    const savedId = (prefill as any)?.id || ('ftp-' + Date.now().toString(36));
+    try {
+      await window.electronAPI?.saveConnection({
+        id: savedId, name, type: 'ftp',
+        host: host.trim(), port: String(port || '21'), username, password,
+      });
+      setSavedMsg('已保存到左侧连接列表,可点击打开多个 FTP');
+      setTimeout(() => setSavedMsg(''), 3500);
+      setError('');
+    } catch (e: any) {
+      setError('保存失败: ' + (e?.message || ''));
+    }
+  };
 
   // Prefill sync (when opened from a saved connection)
   useEffect(() => {
@@ -103,6 +140,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
     }
   }, [connId, host, port, username, password]);
 
+  // 从侧栏打开时自动连接(类似 SSH 标签)
+  useEffect(() => {
+    if (autoConnect && prefill?.host && !connected) {
+      handleConnect();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []); // 仅挂载时一次
+
   const handleDisconnect = useCallback(async () => {
     try { await window.electronAPI.ftpDisconnect(connId); } catch (e) { /* ignore */ }
     setConnected(false);
@@ -135,6 +180,18 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
     await refreshDir(dir);
   }, [refreshDir]);
 
+  // 当前所在路径与输入框同步(输入框未聚焦时跟随;点击文件夹后跟着变)
+  useEffect(() => {
+    if (!pathFocusedRef.current) setPathInput(cwd);
+  }, [cwd]);
+
+  // 跳转到输入/粘贴的完整路径
+  const jumpToPath = useCallback(() => {
+    const t = pathInput.trim();
+    if (!t || !connected) return;
+    navigateTo(t);
+  }, [pathInput, connected, navigateTo]);
+
   const goBack = useCallback(async () => {
     if (history.length <= 1) return;
     const next = history.slice(0, -1);
@@ -154,14 +211,6 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
     const target = (cwd === '/' ? '' : cwd) + '/' + name.trim();
     const res = await window.electronAPI.ftpMkdir(connId, target);
     if (!res.ok) setError(res.error || '创建目录失败');
-    await refreshDir(cwd);
-  }, [connId, cwd, refreshDir]);
-
-  const deleteEntry = useCallback(async (entry: FtpFileEntry) => {
-    const target = (cwd === '/' ? '' : cwd) + '/' + entry.name;
-    if (!window.confirm('删除 ' + entry.name + ' ?')) return;
-    const res = await window.electronAPI.ftpDelete(connId, target);
-    if (!res.ok) setError(res.error || '删除失败');
     await refreshDir(cwd);
   }, [connId, cwd, refreshDir]);
 
@@ -256,6 +305,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
           <span style={fieldLabel}><Lock size={10} /> 密码</span>
           <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••" style={inputStyle} disabled={connected} />
         </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 110 }}>
+          <span style={fieldLabel}><KeyRound size={10} /> 配置名(可选)</span>
+          <div style={{ display: 'flex', gap: 4 }}>
+            <input type="text" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="如:电视板" style={{ ...inputStyle, flex: 1 }} disabled={connected} />
+            <button onClick={saveAsConnection} title="保存到左侧连接列表(同 SSH 一样可多开)" style={{ ...btnStyle, padding: '4px 8px' }}><Plus size={12} /></button>
+          </div>
+          {savedMsg && <div style={{ fontSize: 10, color: colors.success }}>{savedMsg}</div>}
+        </div>
         {!connected ? (
           <button
             onClick={handleConnect}
@@ -298,7 +355,20 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
               <RefreshCw size={13} style={loading ? { animation: 'spin 1s linear infinite', verticalAlign: 'middle' } : { verticalAlign: 'middle' }} />
             </button>
             <button onClick={makeDir} disabled={!connected} style={btnStyle} title="新建目录"><Plus size={14} /></button>
-            <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: colors.textSecondary }}>{cwd}</span>
+            <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <input
+                ref={pathInputRef}
+                value={pathInput}
+                onChange={e => setPathInput(e.target.value)}
+                onFocus={() => { pathFocusedRef.current = true; }}
+                onBlur={() => { pathFocusedRef.current = false; setPathInput(cwd); }}
+                onKeyDown={e => { if (e.key === 'Enter') jumpToPath(); }}
+                placeholder="当前路径,可粘贴完整路径后回车跳转"
+                title="当前目录;输入或粘贴路径后回车直接跳转"
+                style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }}
+              />
+              <button onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
+            </span>
             <button
               onClick={() => fileInputRef.current?.click()}
               disabled={!connected}
@@ -346,12 +416,6 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
                       style={{ ...btnStyle, padding: '3px 8px', fontSize: 11 }}
                     ><Download size={12} /></button>
                   )}
-                  <button
-                    title="删除"
-                    onClick={(e) => { e.stopPropagation(); deleteEntry(item); }}
-                    disabled={!connected}
-                    style={{ ...btnStyle, padding: '3px 8px', fontSize: 11 }}
-                  ><Trash2 size={12} /></button>
                 </div>
               ))
             )}
@@ -362,6 +426,18 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill }) => {
         <div style={{ width: 320, display: 'flex', flexDirection: 'column', background: colors.bgSecondary, minWidth: 0 }}>
           <div style={{ padding: '10px 12px', borderBottom: `1px solid ${colors.border}`, fontSize: 12, fontWeight: 600, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
             <Upload size={13} style={{ verticalAlign: 'middle' }} /> 传输队列 ({transfers.length})
+          </div>
+          {/* 下载目录(可用"选择目录"拾取,或直接输入绝对路径;留空则下载时弹出输入) */}
+          <div style={{ padding: '8px 12px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 11, color: colors.textSecondary, flexShrink: 0 }}>下载到:</span>
+            <input
+              value={downloadDir}
+              onChange={e => setDownloadDir(e.target.value)}
+              placeholder="C:\seelelink-downloads"
+              style={{ ...inputStyle, fontSize: 11, padding: '4px 6px' }}
+            />
+            <button title="选择目录" onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) setDownloadDir(dir); }} style={{ ...btnStyle, padding: '3px 8px' }}><Folder size={12} /></button>
+            {downloadDir && <button title="清除" onClick={() => setDownloadDir('')} style={{ ...btnStyle, padding: '3px 8px' }}><X size={12} /></button>}
           </div>
           <div style={{ flex: 1, overflow: 'auto', padding: 10 }}>
             {transfers.length === 0 ? (

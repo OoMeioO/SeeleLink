@@ -1,0 +1,385 @@
+/**
+ * androidStore.ts — Android 设备的唯一数据源(zustand)
+ *
+ * 接管原 AndroidPage 的全部状态:设备发现(ADB 列表 / LAN 发现 / USB /
+ * 手动 IP / 自动扫描)与会话(已连接设备 tabs + 截图 + 刷新间隔)。
+ * 左栏(AndroidDeviceSidebar)与右内容区(AndroidPage)都从本 store 读写;
+ * App 通过订阅把 sessions 镜像进 workspaceStore(全局标签栏)。
+ */
+import { create } from 'zustand';
+import type { AndroidDevice } from '../types';
+
+export interface AndroidConnTab {
+  id: string;
+  deviceId: string;
+  device: AndroidDevice;
+  screenshot?: string;
+}
+
+export interface NetworkInterface {
+  name: string;
+  ip: string;
+  netmask: string;
+  mac: string;
+}
+
+function isNetworkDevice(deviceId: string): boolean {
+  return deviceId.includes(':') || deviceId.includes('._adb-tls-connect._tcp');
+}
+
+// 从 adb devices -l 单行解析设备信息
+function parseDeviceInfo(line: string): Partial<AndroidDevice> {
+  const info: Partial<AndroidDevice> = { status: 'connected' };
+
+  const modelMatch = line.match(/model:(\S+)/);
+  if (modelMatch) info.model = modelMatch[1].replace(/_/g, ' ');
+
+  const productMatch = line.match(/product:(\S+)/);
+  if (productMatch) info.product = productMatch[1];
+
+  const deviceMatch = line.match(/device:(\S+)/);
+  if (deviceMatch) {
+    if (deviceMatch[1] === 'unauthorized') {
+      info.status = 'unauthorized';
+    } else if (deviceMatch[1] === 'offline') {
+      info.status = 'disconnected';
+    }
+  }
+
+  const usbMatch = line.match(/usb:([^\s]+)/);
+  if (usbMatch) info.serial = usbMatch[1];
+
+  return info;
+}
+
+async function execAdbRaw(args: string[]): Promise<string> {
+  if (!window.electronAPI?.execAdb) return Promise.reject(new Error('execAdb not available'));
+  try {
+    const result = await window.electronAPI.execAdb(args);
+    if (result.ok) return result.stdout || '';
+    throw new Error(result.error || result.stderr || `exit code ${result.code}`);
+  } catch (e: any) {
+    throw new Error(e.message || 'adb command failed');
+  }
+}
+
+interface AndroidState {
+  // ── 发现区 ──
+  usbDevices: AndroidDevice[];
+  networkDevices: AndroidDevice[];
+  lanDiscoveredDevices: AndroidDevice[];
+  lanScanning: boolean;
+  lanScanProgress: string;
+  localIps: NetworkInterface[];
+  scanning: boolean;
+  connecting: boolean;
+  connectingId: string | null;
+  error: string;
+  autoScan: boolean;
+  manualIp: string;
+
+  // ── 会话区(已连接的设备标签) ──
+  tabs: AndroidConnTab[];
+  activeTabId: string | null;
+  loading: boolean;
+  refreshInterval: number; // 0 = 不自动刷新
+
+  // ── actions ──
+  setManualIp: (v: string) => void;
+  setRefreshInterval: (v: number) => void;
+  toggleAutoScan: (on: boolean) => void;
+  scanDevices: () => Promise<void>;
+  handleLanDiscovery: () => Promise<void>;
+  manualConnect: () => Promise<void>;
+  connect: (device: AndroidDevice) => Promise<void>;
+  refreshPageInfo: (tab: AndroidConnTab | null, quiet?: boolean) => Promise<void>;
+  activateTab: (tabId: string | null) => void;
+  disconnectTab: (tabId: string) => void;
+  execAdb: (args: string[]) => Promise<string>;
+}
+
+export const useAndroidStore = create<AndroidState>((set, get) => {
+  const execAdb = async (args: string[]): Promise<string> => execAdbRaw(args);
+
+  async function getDeviceProperties(deviceId: string): Promise<Partial<AndroidDevice>> {
+    try {
+      const modelOut = await execAdb(['-s', deviceId, 'shell', 'getprop', 'ro.product.model']);
+      const manufacturerOut = await execAdb(['-s', deviceId, 'shell', 'getprop', 'ro.product.manufacturer']);
+      const versionOut = await execAdb(['-s', deviceId, 'shell', 'getprop', 'ro.build.version.release']);
+      return {
+        model: modelOut.trim() || undefined,
+        manufacturer: manufacturerOut.trim() || undefined,
+        version: versionOut.trim() || undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  async function fetchLocalIps() {
+    if (!window.electronAPI?.androidGetLocalIp) return;
+    try {
+      const result = await window.electronAPI.androidGetLocalIp();
+      if (result.ok && result.ips) set({ localIps: result.ips });
+    } catch { /* ignore */ }
+  }
+
+  // 截图刷新(quiet=true 用于后台自动刷新,避免 spinner 抖动)
+  async function refreshPageInfo(tab: AndroidConnTab | null, quiet = false) {
+    if (!tab) return;
+    if (!quiet) set({ loading: true });
+    try {
+      const result = await window.electronAPI.execAdbScreenshot(tab.deviceId);
+      const screenshot = result.ok ? result.screenshot || '' : '';
+      set(s => ({ tabs: s.tabs.map(t => (t.id === tab.id ? { ...t, screenshot } : t)) }));
+    } catch (e: any) {
+      console.error('Page info error:', e);
+    } finally {
+      if (!quiet) set({ loading: false });
+    }
+  }
+
+  // 扫描 USB + WiFi 已配对设备
+  async function scanDevices() {
+    set({ scanning: true, error: '' });
+    try {
+      const output = await execAdb(['devices', '-l']);
+      const usbList: AndroidDevice[] = [];
+      const networkList: AndroidDevice[] = [];
+
+      const lines = output.split('\n').filter((l: string) => l.trim() && !l.includes('List of devices'));
+
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 2) continue;
+
+        const deviceId = parts[0];
+        const status = parts[1];
+        if (status !== 'device' && status !== 'unauthorized' && status !== 'offline') continue;
+
+        // 已在 LAN 发现列表的不重复出现
+        const alreadyDiscovered = get().lanDiscoveredDevices.some(d => d.id === deviceId);
+        const isNetwork = isNetworkDevice(deviceId);
+        const baseInfo = parseDeviceInfo(line);
+
+        const device: AndroidDevice = {
+          id: deviceId,
+          type: isNetwork ? 'network' : 'usb',
+          status: baseInfo.status || 'connected',
+          model: baseInfo.model,
+          manufacturer: baseInfo.manufacturer,
+          product: baseInfo.product,
+          serial: baseInfo.serial,
+        };
+
+        const ipPortMatch = deviceId.match(/^(\d+\.\d+\.\d+\.\d+):(\d+)$/);
+        if (isNetwork && ipPortMatch) {
+          device.ip = ipPortMatch[1];
+          device.port = parseInt(ipPortMatch[2], 10);
+        } else if (isNetwork && deviceId.includes('._adb-tls-connect._tcp')) {
+          device.ip = deviceId;
+        }
+
+        if (alreadyDiscovered) continue;
+
+        if (isNetwork) networkList.push(device);
+        else usbList.push(device);
+      }
+
+      set({ usbDevices: usbList, networkDevices: networkList });
+    } catch (e: any) {
+      console.error('Scan error:', e);
+      set({ error: '扫描失败: ' + e.message });
+    } finally {
+      set({ scanning: false });
+    }
+  }
+
+  // LAN 发现:扫描本地网段开放 5555 端口的 Android 设备
+  // 注意:开始新一轮扫描时不清空上次结果(否则扫描期间用户看不到原有的可连设备);
+  // 扫描成功后整体替换(失联设备自然消失),仅扫描失败/无本机IP时保留旧列表。
+  async function handleLanDiscovery() {
+    if (get().lanScanning) return;
+
+    set({ lanScanning: true, lanScanProgress: '正在获取本机IP...', error: '' });
+
+    try {
+      const localIpResult = await window.electronAPI?.androidGetLocalIp();
+      if (!localIpResult?.ok || !localIpResult.ips?.length) {
+        set({ lanScanProgress: '', error: '未找到本机IP，请确保已连接网络', lanScanning: false });
+        return;
+      }
+      set({ localIps: localIpResult.ips });
+      set({
+        lanScanProgress: localIpResult.ips.length > 1
+          ? `发现 ${localIpResult.ips.length} 个网卡，逐一扫描...`
+          : `正在扫描 ${localIpResult.ips[0].ip} 所在网段...`,
+      });
+
+      const result = await window.electronAPI?.androidScanNetwork({ timeout: 2000 });
+
+      if (!result?.ok) {
+        set({ lanScanProgress: '', error: result?.error || '扫描失败', lanScanning: false });
+        return;
+      }
+
+      if (!result.devices || result.devices.length === 0) {
+        // 扫描成功但没有新发现 → 旧发现设备已失联,清空
+        set({
+          lanScanProgress: `扫描完成，未发现Android设备 (扫描了 ${result.scanned || 0} 个IP)`,
+          lanDiscoveredDevices: [],
+          lanScanning: false,
+        });
+        return;
+      }
+
+      const pairedIps = new Set(
+        get().networkDevices
+          .filter(d => d.ip)
+          .map(d => `${d.ip}:${d.port || 5555}`)
+      );
+
+      const filtered = result.devices.filter(d => !pairedIps.has(d.id));
+
+      const discovered = filtered
+        .filter(d => d.status === 'discovered')
+        .map(d => ({
+          id: d.id,
+          type: 'network' as const,
+          ip: d.ip,
+          port: d.port,
+          status: 'discovered' as const,
+          model: d.model,
+          manufacturer: d.manufacturer,
+          version: d.version,
+        }));
+
+      const unauthorized = filtered
+        .filter(d => d.status === 'unauthorized')
+        .map(d => ({
+          id: d.id,
+          type: 'network' as const,
+          ip: d.ip,
+          port: d.port,
+          status: 'unauthorized' as const,
+          model: d.model || d.ip,
+          error: d.error,
+        }));
+
+      const all = [...discovered, ...unauthorized];
+      const dCount = discovered.length;
+      const uCount = unauthorized.length;
+      let msg = `扫描完成`;
+      if (dCount > 0) msg += `，发现 ${dCount} 台Android设备`;
+      if (uCount > 0) msg += `${dCount > 0 ? '，' : ''}另有 ${uCount} 台待授权`;
+      msg += ` (扫描了 ${result.scanned || 0} 个IP)`;
+
+      set({ lanDiscoveredDevices: all, lanScanProgress: msg, lanScanning: false });
+    } catch (e: any) {
+      set({ lanScanProgress: '', error: '扫描异常: ' + e.message, lanScanning: false });
+    }
+  }
+
+  // 连接网络设备(设备项按钮 / 手动 IP 都走这里)
+  async function connect(device: AndroidDevice) {
+    const ip = device.ip;
+    const port = device.port || 5555;
+    if (!ip) { set({ error: '设备没有 IP 地址' }); return; }
+
+    set({ connecting: true, connectingId: `${ip}:${port}`, error: '' });
+
+    try {
+      await execAdb(['connect', `${ip}:${port}`]);
+      await new Promise(r => setTimeout(r, 1000));
+      const output = await execAdb(['devices', '-l']);
+
+      const deviceId = `${ip}:${port}`;
+      if (!output.includes(deviceId)) {
+        throw new Error('连接失败，请确认设备已开启无线ADB');
+      }
+
+      const props = await getDeviceProperties(deviceId);
+      const deviceFull: AndroidDevice = { id: deviceId, type: 'network', ip, port, status: 'connected', ...props };
+
+      // 从发现列表移除已连接的设备
+      set(s => ({ lanDiscoveredDevices: s.lanDiscoveredDevices.filter(d => d.id !== deviceId) }));
+
+      const newTab: AndroidConnTab = { id: `android_${Date.now()}`, deviceId: deviceFull.id, device: deviceFull };
+      set(s => ({ tabs: [...s.tabs, newTab], activeTabId: newTab.id }));
+
+      await refreshPageInfo(newTab);
+      await scanDevices();
+    } catch (e: any) {
+      set({ error: '连接失败: ' + e.message });
+    } finally {
+      set({ connecting: false, connectingId: null });
+    }
+  }
+
+  async function manualConnect() {
+    const input = get().manualIp.trim();
+    if (!input) return;
+
+    let ip = input;
+    let port = 5555;
+    if (input.includes(':')) {
+      const [parsedIp, parsedPort] = input.split(':');
+      ip = parsedIp;
+      port = parseInt(parsedPort, 10) || 5555;
+    }
+
+    await connect({ id: `${ip}:${port}`, type: 'network', ip, port, status: 'connected' });
+    set({ manualIp: '' });
+  }
+
+  function disconnectTab(tabId: string) {
+    const s = get();
+    const tab = s.tabs.find(t => t.id === tabId);
+    // 后端会话注册断开(WebBridge 同步),本地 execAdb 连接不在后端跟踪
+    try {
+      if (tab && window.electronAPI?.androidDisconnect) window.electronAPI.androidDisconnect(tab.id);
+    } catch { /* ignore */ }
+    const tabs = s.tabs.filter(t => t.id !== tabId);
+    const activeTabId = s.activeTabId === tabId ? (tabs.length ? tabs[tabs.length - 1].id : null) : s.activeTabId;
+    set({ tabs, activeTabId });
+  }
+
+  return {
+    // 发现区初始
+    usbDevices: [],
+    networkDevices: [],
+    lanDiscoveredDevices: [],
+    lanScanning: false,
+    lanScanProgress: '',
+    localIps: [],
+    scanning: false,
+    connecting: false,
+    connectingId: null,
+    error: '',
+    autoScan: localStorage.getItem('seelelink-adb-autoscan') === '1',
+    manualIp: '',
+
+    // 会话区初始
+    tabs: [],
+    activeTabId: null,
+    loading: false,
+    refreshInterval: 3000,
+
+    setManualIp: (v) => set({ manualIp: v }),
+    setRefreshInterval: (v) => set({ refreshInterval: v }),
+
+    toggleAutoScan: (on) => {
+      localStorage.setItem('seelelink-adb-autoscan', on ? '1' : '0');
+      set({ autoScan: on });
+    },
+
+    scanDevices,
+    handleLanDiscovery,
+    manualConnect,
+    connect,
+    refreshPageInfo,
+    activateTab: (tabId) => set({ activeTabId: tabId }),
+    disconnectTab,
+    execAdb,
+  };
+});

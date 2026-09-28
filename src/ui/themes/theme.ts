@@ -421,7 +421,7 @@ export function createStyles(theme: Theme['colors']) {
     },
     content: { flex: 1, display: 'flex', overflow: 'hidden' },
     sidebar: {
-      width: 200, backgroundColor: t.bgSecondary, borderRight: `1px solid ${t.border}`,
+      width: 250, backgroundColor: t.bgSecondary, borderRight: `1px solid ${t.border}`,
       display: 'flex', flexDirection: 'column' as const, overflow: 'hidden',
     },
     sidebarHeader: {

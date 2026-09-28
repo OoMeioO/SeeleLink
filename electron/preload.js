@@ -42,6 +42,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners(channel);
     ipcRenderer.on(channel, (_, data) => callback(data));
   },
+
+  // SSH 路径跟随(文件面板)
+  sshFollowDir: (connId) => ipcRenderer.invoke('ssh:followDir', connId),
+  sshFollowCd: (connId, dir) => ipcRenderer.invoke('ssh:followCd', connId, dir),
+  onSshDirChanged: (callback) => {
+    ipcRenderer.removeAllListeners('ssh:dir:changed');
+    ipcRenderer.on('ssh:dir:changed', (_, payload) => callback(payload));
+  },
+  followPathGetConfig: () => ipcRenderer.invoke('followPath:getConfig'),
+  followPathSetConfig: (cfg) => ipcRenderer.invoke('followPath:setConfig', cfg),
+
+  // 统一工作区(logs/ftp/tmp/screenshots)
+  workspaceGetConfig: () => ipcRenderer.invoke('workspace:getConfig'),
+  workspaceSetConfig: (cfg) => ipcRenderer.invoke('workspace:setConfig', cfg),
+  workspaceSaveScreenshot: (base64) => ipcRenderer.invoke('workspace:saveScreenshot', base64),
+
+  // 配置文件(config.yaml)路径查看/打开
+  configGetPath: () => ipcRenderer.invoke('config:getPath'),
+  configOpen: () => ipcRenderer.invoke('config:open'),
+  uiGetConfig: () => ipcRenderer.invoke('ui:getConfig'),
+  uiSetConfig: (cfg) => ipcRenderer.invoke('ui:setConfig', cfg),
   
   // Serial
   serialConnect: (config) => ipcRenderer.invoke('serial:connect', config),
@@ -158,6 +179,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   adbBridgeStart: (cfg) => ipcRenderer.invoke('adb-bridge:start', cfg),
   adbBridgeStop: () => ipcRenderer.invoke('adb-bridge:stop'),
   adbBridgeTunnelStatus: () => ipcRenderer.invoke('adb-bridge:tunnel-status'),
+  // 已保存隧道配置(data.adbTunnels)持久化
+  adbBridgeListTunnels: () => ipcRenderer.invoke('adb-bridge:list-tunnels'),
+  adbBridgeSaveTunnel: (tunnel) => ipcRenderer.invoke('adb-bridge:save-tunnel', tunnel),
+  adbBridgeDeleteTunnel: (id) => ipcRenderer.invoke('adb-bridge:delete-tunnel', id),
 
   // ── Operation Presets ──────────────────────────────────────────────────
   // JSON-driven device operation "手法" registry (builtin + plugin presets).

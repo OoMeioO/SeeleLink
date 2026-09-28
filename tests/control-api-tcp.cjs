@@ -55,11 +55,24 @@ function sendCommand(cmd, args = []) {
     client.on('data', (chunk) => {
       data += chunk.toString();
       clearTimeout(timer);
-      try {
-        const resp = JSON.parse(data.trim());
-        resolve(resp);
-      } catch (e) {
-        reject(new Error('Invalid JSON response: ' + data));
+      // 按换行收完整帧再解析(大响应如截图 base64 会跨多个 data 分片)
+      const nl = data.indexOf('\n');
+      if (nl >= 0) {
+        const line = data.slice(0, nl).trim();
+        data = data.slice(nl + 1);
+        if (!line) return;
+        try {
+          const resp = JSON.parse(line);
+          resolve(resp);
+        } catch (e) {
+          reject(new Error('Invalid JSON response: ' + line.slice(0, 200)));
+        }
+      }
+    });
+    client.on('close', () => {
+      clearTimeout(timer);
+      if (data && data.trim()) {
+        try { resolve(JSON.parse(data.trim())); } catch (e) { /* ignore */ }
       }
     });
     client.on('error', (e) => {

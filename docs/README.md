@@ -11,9 +11,7 @@ docs/
 ├── index.md              # 中文文档目录
 ├── index-en.md           # English Documentation Directory
 ├── architecture.md        # 架构总览（中文）
-├── architecture-en.md     # Architecture Overview (English)
 ├── modules.md           # 模块详解（中文）
-├── modules-en.md        # Modules Details (English)
 ├── api-reference.md      # API 参考（中文）
 ├── api-reference-en.md   # API Reference (English)
 ├── control-api.md        # Control API 详解（中文）
@@ -21,15 +19,17 @@ docs/
 ├── mcp.md               # MCP Server 详解（中文）
 ├── mcp-en.md            # MCP Server Reference (English)
 ├── openclaw.md          # OpenClaw 集成指南
-├── openclaw-en.md       # OpenClaw Integration Guide (English)
 ├── TERMINAL.md          # 终端系统设计（中文）
-├── TERMINAL-en.md       # Terminal System Design (English)
 ├── IPC.md               # IPC 通道注册表（中文）
-├── IPC-en.md            # IPC Channel Registry (English)
 ├── DEVELOPMENT.md       # 开发指南（中文）
-├── DEVELOPMENT-en.md    # Development Guide (English)
+├── webbridge.md         # WebBridge 与 Web UI（新增）
+├── background-autostart.md # 后台模式/托盘/开机自启（新增）
+├── features-extended.md # ADB Bridge/预设/日志会话/FTP（新增）
+├── generated-api-inventory.md # 自动生成的命令/工具清单
 └── TODO.md             # 待办清单
 ```
+
+> 说明:部分英文文档(architecture-en 等)尚未编写,英文内容请以 `README_EN.md` 与各文件中的内联英文注释为准;索引中的 -en 条目已移除,待补写后再恢复。
 
 ## 快速链接
 
@@ -39,9 +39,12 @@ docs/
 | [architecture.md](architecture.md) | 架构总览 |
 | [modules.md](modules.md) | 模块详解 |
 | [api-reference.md](api-reference.md) | 完整 API 覆盖状态表 |
-| [control-api.md](control-api.md) | Control API 详解（72 个命令） |
-| [mcp.md](mcp.md) | MCP Server 详解（89 个工具） |
+| [control-api.md](control-api.md) | Control API 详解(最新完整命令见 [generated-api-inventory.md](generated-api-inventory.md)) |
+| [mcp.md](mcp.md) | MCP Server 详解(最新完整工具见 [generated-api-inventory.md](generated-api-inventory.md)) |
 | [openclaw.md](openclaw.md) | OpenClaw 集成 |
+| [webbridge.md](webbridge.md) | WebBridge 与 Web UI |
+| [background-autostart.md](background-autostart.md) | 后台模式、托盘与开机自启 |
+| [features-extended.md](features-extended.md) | ADB Bridge/操作预设/日志会话/FTP |
 | [TERMINAL.md](TERMINAL.md) | 终端系统设计 |
 | [IPC.md](IPC.md) | IPC 通道注册表 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 开发指南 |
@@ -51,7 +54,9 @@ docs/
 | 服务 | 端口 | 协议 |
 |------|------|------|
 | Control API | 9380 | TCP JSON |
-| MCP Server | 9381 | HTTP+SSE |
+| MCP Server | 9381 | HTTP+SSE(默认关闭,可在 Settings 启用) |
+| WebBridge | 9382 | WebSocket(token 鉴权) |
+| Web UI | 9383 | HTTP(浏览器访问,`?token=` 携带 token) |
 
 ## 启动命令
 

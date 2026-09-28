@@ -1,7 +1,15 @@
 # Control API Reference
 
-> **Last updated:** 2026-04-11
+> **Last updated:** 2026-04-11 (内容与代码有出入,以"与代码对齐说明"为准)
 > **Port:** `9380` (TCP JSON, newline-delimited)
+
+## 与代码对齐说明(2026-09-24)
+
+- **权威命令清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 Control API 命令(当前 110 个,含本文未写的 `ps:connect/send`、`ssh:connect/send`、`serial:connect/send`、`ws:connect/send`、全部 13 条 android、`terminal:output`、`app:show`、`quit` 等)。
+- **args 双形态**:位置数组 `[x,y]` 与对象 `{x,y}` 均可,各命令内部按需读取。
+- **响应语义**:命令失败会让外层返回 `{"ok":false,"error":...}`(不再出现"外层 ok:true、内层 ok:false"的双 ok);`ping` 返回字符串 `"pong"`。
+- **截图语义修正**:`control:screen:capture/captureRegion/captureWindow` 基于 **应用窗口** `webContents.capturePage()`,返回 `screen:"app"`(不是系统全屏)。
+- `window:eval` 仅开发模式可用。
 
 ## Overview
 

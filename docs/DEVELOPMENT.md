@@ -269,3 +269,23 @@ taskkill /PID <pid> /F
 # 使用 --debug-gpu 禁用硬件加速
 npm run electron:dev -- --debug-gpu
 ```
+
+## 前端约定(2026-09 工作台统一改造后)
+
+**工作台结构(所有会话型页面统一):**
+- 顶部分两层:TitleBar+MenuBar(标题栏+菜单栏)、NavRow(主导航:SSH/Serial/PS/Bash/WS/Android/FTP/IR/预设/日志/Settings)。
+- 全局左栏 = 资源面板:SSH/Serial/PS/Bash/WS/FTP → 连接配置列表;Android → 设备发现(androidStore);
+  IR → 已配置设备 + 发现;Settings/日志/预设 → 全屏无左栏。
+- 全局会话标签栏(Editor Tabs)跨类型显示已打开会话(SSH/FTP/Android 设备/IR 遥控器),keep-alive 只翻显隐。
+- ADB Bridge 不再占独立导航页,已在 Settings 内嵌(config.yaml `data.adbTunnels`)。
+
+**zustand 必须遵守(踩过坑,白屏级):**
+- `useStore(s => s.xxx)` 的选择器**必须返回稳定引用**。禁止写 `s => s.list.filter(...)` / `.map(...)`——
+  `useSyncExternalStore` 会把每次新建的引用当成"已变更",导致 `Maximum update depth exceeded`(React error #185),
+  React 卸载整棵组件树 → 白屏。先取稳定数组再在组件体内过滤,或使用 `useShallow`。
+
+**侧栏样式规格(与 SSH 保持一致的 token):**
+- 标题栏 `{ ...styles.sidebarHeader, padding: '0 16px' }`;正文区块 12px;列表行 `margin: 2px 8px + padding: 8px 10px + borderRadius md`。
+- 列表行内长文本(monospace 设备 ID 等)必须给 `min-width: 0` + ellipsis,否则撑破侧栏被裁。
+
+**Control API `window:switchTab`** 依赖渲染进程订阅 `onWindowSwitchTab`(App.tsx 已接),AI/脚本可驱动切页。

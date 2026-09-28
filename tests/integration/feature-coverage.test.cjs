@@ -27,14 +27,20 @@ async function test(name, fn) {
     console.log('[PASS]');
     passed++;
   } catch (e) {
-    if (e.message.includes('NOT_IMPLEMENTED') || e.message.includes('not implemented')) {
-      console.log('[SKIP] (not implemented)');
+    if (/not implemented|^skip:/i.test(e.message || '')) {
+      console.log(`[SKIP] ${e.message}`);
       skipped++;
     } else {
       console.log(`[FAIL] ${e.message}`);
       failed++;
     }
   }
+}
+
+const { execSync } = require('child_process');
+function hasAdb() {
+  try { execSync('where adb', { stdio: 'ignore', shell: true }); return true; }
+  catch { return false; }
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -378,6 +384,7 @@ async function runControlApiTests() {
 
   // ── Android ───────────────────────────────────────────────────
   await test('android:devices', async () => {
+    if (!hasAdb()) throw new Error('skip: adb not installed');
     const r = await sendControlCommand('android:devices');
     // adb may not be installed - result is either { devices: [...] } or { error: ... }
     assertTrue(r.ok, 'ok');
@@ -392,16 +399,19 @@ async function runControlApiTests() {
   });
 
   await test('android:scanNetwork', async () => {
+    if (!hasAdb()) throw new Error('skip: adb not installed');
     const r = await sendControlCommand('android:scanNetwork', [{ timeout: 1000 }]);
     assertTrue(r.ok, 'ok');
   });
 
   await test('android:getLocalIpForTarget', async () => {
+    if (!hasAdb()) throw new Error('skip: adb not installed');
     const r = await sendControlCommand('android:getLocalIpForTarget', ['10.0.0.1']);
     assertTrue(r.ok, 'ok');
   });
 
   await test('exec:adb', async () => {
+    if (!hasAdb()) throw new Error('skip: adb not installed');
     const r = await sendControlCommand('exec:adb', [['devices']]);
     assertTrue(r.ok, 'ok');
   });
@@ -525,15 +535,19 @@ async function runMcpTests() {
     assertEqual(r.status, 200, 'status');
   });
 
-  await test('MCP: window_getDebugState', async () => {
+  await test('MCP: window_getDebugState (未实现 → 应报 Unknown tool)', async () => {
     const r = await callMcpTool('window_get_debug_state');
     assertEqual(r.status, 200, 'status');
+    const text = JSON.stringify(r.body.result || r.body);
+    assertTrue(text.includes('Unknown tool'), '未知工具必须返回 Unknown tool,而非静默通过');
   });
 
   // ── Control Mouse ─────────────────────────────────────────────
-  await test('MCP: control_mouse_doubleClick', async () => {
+  await test('MCP: control_mouse_doubleClick (未实现 → 应报 Unknown tool)', async () => {
     const r = await callMcpTool('control_mouse_doubleclick', { x: 100, y: 100 });
     assertEqual(r.status, 200, 'status');
+    const text = JSON.stringify(r.body.result || r.body);
+    assertTrue(text.includes('Unknown tool'), '未知工具必须返回 Unknown tool,而非静默通过');
   });
 
   // ── Control Keyboard ──────────────────────────────────────────
@@ -563,9 +577,11 @@ async function runMcpTests() {
     assertEqual(r.status, 200, 'status');
   });
 
-  await test('MCP: control_screen_captureAndSave', async () => {
+  await test('MCP: control_screen_captureAndSave (未实现 → 应报 Unknown tool)', async () => {
     const r = await callMcpTool('control_screen_capture_and_save', { path: 'test.png', format: 'png' });
     assertEqual(r.status, 200, 'status');
+    const text = JSON.stringify(r.body.result || r.body);
+    assertTrue(text.includes('Unknown tool'), '未知工具必须返回 Unknown tool,而非静默通过');
   });
 
   await test('MCP: control_screen_bringToForeground', async () => {
@@ -670,49 +686,27 @@ async function runMcpTests() {
     throw new Error('not implemented');
   });
 
-  // ── Theme/UI ──────────────────────────────────────────────────
-  await test('MCP: app_getTheme', async () => {
-    const r = await callMcpTool('app_get_theme');
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_setTheme', async () => {
-    const r = await callMcpTool('app_set_theme', { theme: 'dark' });
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_getZoom', async () => {
-    const r = await callMcpTool('app_get_zoom');
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_setZoom', async () => {
-    const r = await callMcpTool('app_set_zoom', { zoom: 100 });
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_getColorScheme', async () => {
-    const r = await callMcpTool('app_get_color_scheme');
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_setColorScheme', async () => {
-    const r = await callMcpTool('app_set_color_scheme', { scheme: 'default' });
-    assertEqual(r.status, 200, 'status');
-  });
-
-  // ── Connection Management ──────────────────────────────────────
-  await test('MCP: app_saveConnection', async () => {
-    const r = await callMcpTool('app_save_connection', {
-      connection: { id: 'test-1', name: 'Test', type: 'ssh', host: '127.0.0.1', port: '22' }
-    });
-    assertEqual(r.status, 200, 'status');
-  });
-
-  await test('MCP: app_deleteConnection', async () => {
-    const r = await callMcpTool('app_delete_connection', { id: 'test-1' });
-    assertEqual(r.status, 200, 'status');
-  });
+  // ── Theme/UI / Connection Mgmt 的未实现工具:负向验证(必须是 Unknown tool)──
+  {
+    const NOT_IMPLEMENTED_TOOLS = [
+      ['app_get_theme', {}],
+      ['app_set_theme', { theme: 'dark' }],
+      ['app_get_zoom', {}],
+      ['app_set_zoom', { zoom: 100 }],
+      ['app_get_color_scheme', {}],
+      ['app_set_color_scheme', { scheme: 'default' }],
+      ['app_save_connection', { connection: { id: 'test-1', name: 'Test', type: 'ssh', host: '127.0.0.1', port: '22' } }],
+      ['app_delete_connection', { id: 'test-1' }],
+    ];
+    for (const [toolName, toolArgs] of NOT_IMPLEMENTED_TOOLS) {
+      await test('MCP: ' + toolName + ' (未实现 → 应报 Unknown tool)', async () => {
+        const r = await callMcpTool(toolName, toolArgs);
+        assertEqual(r.status, 200, 'status');
+        const text = JSON.stringify(r.body.result || r.body);
+        assertTrue(text.includes('Unknown tool'), '未知工具必须返回 Unknown tool,而非静默通过');
+      });
+    }
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────

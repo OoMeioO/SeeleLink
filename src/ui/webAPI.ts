@@ -260,6 +260,9 @@ class WebAPIClient {
           this.connected = false;
           this.clientId = null;
 
+          // 通知 UI:WebBridge 断开(token 被重置/服务重启都会触发)
+          window.dispatchEvent(new CustomEvent('seelelink:disconnected', { detail: { wasConnected } }));
+
           // Clean up pending requests
           for (const [id, handler] of this.pendingRequests) {
             handler({ error: 'Disconnected' });

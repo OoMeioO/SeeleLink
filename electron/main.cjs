@@ -1,5 +1,5 @@
 ﻿const _electron = require('electron');
-const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage } = _electron;
+const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage, shell } = _electron;
 
 // Check for debug flags before app is ready (must be before app.whenReady())
 if (process.argv.includes('--debug-gpu')) {
@@ -27,104 +27,190 @@ const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
-// Password encryption key derived from user-specific data
-let encryptionKey = null;
-const ENCRYPTION_ALGORITHM = 'aes-256-gcm';
-
-function getEncryptionKey() {
-  if (encryptionKey) return encryptionKey;
-  // Derive key from machine-specific data
-  const machineId = os.homedir() + os.hostname() + os.platform();
-  encryptionKey = crypto.createHash('sha256').update(machineId).digest();
-  return encryptionKey;
-}
-
-function encryptPassword(plainText) {
-  if (!plainText) return plainText;
-  try {
-    const key = getEncryptionKey();
-    const iv = crypto.randomBytes(16);
-    const cipher = crypto.createCipheriv(ENCRYPTION_ALGORITHM, key, iv);
-    let encrypted = cipher.update(plainText, 'utf8', 'hex');
-    encrypted += cipher.final('hex');
-    const authTag = cipher.getAuthTag();
-    // Format: iv:authTag:encrypted
-    return iv.toString('hex') + ':' + authTag.toString('hex') + ':' + encrypted;
-  } catch (e) {
-    log('Encryption error:', e.message);
-    return plainText;
-  }
-}
-
-function decryptPassword(encryptedText) {
-  if (!encryptedText || !encryptedText.includes(':')) return encryptedText;
-  try {
-    const key = getEncryptionKey();
-    const parts = encryptedText.split(':');
-    if (parts.length !== 3) return encryptedText;
-    const iv = Buffer.from(parts[0], 'hex');
-    const authTag = Buffer.from(parts[1], 'hex');
-    const encrypted = parts[2];
-    const decipher = crypto.createDecipheriv(ENCRYPTION_ALGORITHM, key, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(encrypted, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  } catch (e) {
-    log('Decryption error:', e.message);
-    return encryptedText;
-  }
-}
+const iconv = require('iconv-lite');
+const {
+  getEncryptionKey, encryptPassword, decryptPassword,
+  utf8Decoders, decodeTermData, encodeSerialOutbound,
+  recordOutput, readOutputTail, clearOutputBuffer,
+  sanitizeDeviceId, sanitizeCoordinate, isValidSerialPort,
+} = require('./utils.cjs');
 
 // ============================================================
-// Config Management
+// Config Management — 统一用户配置文件 ~/.seelelink/config.yaml
+// (设置 + 连接都在一个独立文件里,应用更新不影响;首次运行自动从
+//  旧 config.json / connections.json 迁移)
 // ============================================================
-const configFilePath = path.join(os.homedir(), '.seelelink', 'config.json');
+const yaml = require('js-yaml');
+const configYamlPath = path.join(os.homedir(), '.seelelink', 'config.yaml');
+const legacyConfigPath = path.join(os.homedir(), '.seelelink', 'config.json');
+const legacyConnsPath = path.join(os.homedir(), '.seelelink', 'connections.json');
+
+const WORKSPACE_ITEMS = ['logs', 'ftp', 'tmp', 'screenshots'];
+const defaultWorkspaceItem = { mode: 'workspace', path: '' }; // mode: workspace|custom
 const defaultConfig = {
   controlApi: { enabled: true, host: '127.0.0.1', port: 9380 },
-  mcpApi: { enabled: false, host: '127.0.0.1', port: 9381 },
+  mcpApi: { enabled: false, host: '127.0.0.1', port: 9381, token: null },
   webBridge: { enabled: true, host: '0.0.0.0', port: 9382 },
   log: { enabled: true, path: null },
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
   // Background-mode / tray / auto-start behavior
   startup: { autoLaunch: false, launchHidden: true },
+  followPath: { enabled: false }, // SSH 路径跟随:终端 cd 时文件面板跟随显示
+  workspace: { root: '', items: { logs: { ...defaultWorkspaceItem }, ftp: { ...defaultWorkspaceItem }, tmp: { ...defaultWorkspaceItem }, screenshots: { ...defaultWorkspaceItem } } },
+  ui: { zoom: null }, // UI 偏好(缩放等),存入 yaml 随用户配置走
 };
 
-// Background-mode globals (singleton tray + lifecycle state)
-let tray = null;              // system tray icon (null = tray not created)
-let quitting = false;         // true after real app.quit(), disables close→hide
-let adbStatusTimer = null;    // setInterval for ADB device polling
-let lastAdbStatus = [];       // last snapshot of ADB devices (for change detect)
+/** 读取整个用户配置(yaml);不存在则从旧 json 迁移 */
+function readUserConfig() {
+  try {
+    if (fs.existsSync(configYamlPath)) {
+      const doc = yaml.load(fs.readFileSync(configYamlPath, 'utf8')) || {};
+      const settings = doc.settings && typeof doc.settings === 'object' ? doc.settings : {};
+      const connections = Array.isArray(doc.connections) ? doc.connections : [];
+      const data = doc.data && typeof doc.data === 'object' ? doc.data : {};
+      return { settings, connections, data, migrated: false };
+    }
+  } catch (e) { log('Config yaml load error:', e.message); }
+
+  // 迁移:从 config.json + connections.json 构建 yaml
+  try {
+    let settings = {};
+    if (fs.existsSync(legacyConfigPath)) {
+      try { settings = JSON.parse(fs.readFileSync(legacyConfigPath, 'utf8')) || {}; } catch (e) { log('legacy config.json parse error:', e.message); }
+    }
+    let connections = [];
+    if (fs.existsSync(legacyConnsPath)) {
+      try {
+        const arr = JSON.parse(fs.readFileSync(legacyConnsPath, 'utf8'));
+        if (Array.isArray(arr)) connections = arr;
+      } catch (e) { log('legacy connections.json parse error:', e.message); }
+    }
+    writeUserConfig({ settings, connections });
+    log('Migrated user config to config.yaml');
+    return { settings, connections, data: {}, migrated: true };
+  } catch (e) {
+    log('Config migration error:', e.message);
+    return { settings: {}, connections: [], data: {}, migrated: false };
+  }
+}
+
+/** 把 { settings, connections, data } 写回 config.yaml(应用更新不动它) */
+function writeUserConfig({ settings, connections, data }) {
+  try {
+    const dir = path.dirname(configYamlPath);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(configYamlPath, yaml.dump({ settings: settings || {}, connections: connections || [], data: data || {} }, { noRefs: true, lineWidth: -1 }));
+  } catch (e) { log('Save config.yaml error:', e.message); }
+}
+
+let userConfigCache = null; // { settings, connections, data } 最近一次读取
+
+/** 读整份用户配置(带缓存);data 为 commands/ir/plugins 等额外用户数据的命名空间 */
+function yamlDoc() {
+  userConfigCache = readUserConfig();
+  return userConfigCache;
+}
+
+/** 读/写 yaml.data.<section>(如 commands/ir/plugins),并做旧文件一次性迁移 */
+function getUserData(section, legacyFile, parse = JSON.parse) {
+  const doc = yamlDoc();
+  if (doc.data && doc.data[section] !== undefined) return doc.data[section];
+  // 迁移:旧文件存在则读入并合并到 yaml 缓存(下次任意保存时落盘)
+  try {
+    if (legacyFile && fs.existsSync(legacyFile)) {
+      const val = parse(fs.readFileSync(legacyFile, 'utf8'));
+      doc.data = doc.data || {};
+      doc.data[section] = val;
+      return val;
+    }
+  } catch (e) { log('migrate data.' + section + ' error:', e.message); }
+  return undefined;
+}
+
+function setUserData(section, value) {
+  const doc = yamlDoc();
+  doc.data = doc.data || {};
+  doc.data[section] = value;
+  writeUserConfig({ settings: doc.settings || {}, connections: doc.connections || [], data: doc.data });
+  userConfigCache = doc;
+}
 
 function loadConfig() {
-  try {
-    if (fs.existsSync(configFilePath)) {
-      const savedConfig = JSON.parse(fs.readFileSync(configFilePath, 'utf-8'));
-      // Merge with default config to ensure all fields exist
-      return {
-        controlApi: { ...defaultConfig.controlApi, ...savedConfig.controlApi },
-        mcpApi: { ...defaultConfig.mcpApi, ...savedConfig.mcpApi },
-        webBridge: { ...defaultConfig.webBridge, ...savedConfig.webBridge },
-        log: { ...defaultConfig.log, ...savedConfig.log },
-        windowCapture: { ...defaultConfig.windowCapture, ...savedConfig.windowCapture },
-        startup: { ...defaultConfig.startup, ...savedConfig.startup },
-      };
-    }
-  } catch (e) {
-    log('Config load error, using defaults:', e.message);
+  const { settings } = (userConfigCache = readUserConfig());
+  const s = settings || {};
+  return {
+    controlApi: { ...defaultConfig.controlApi, ...s.controlApi },
+    mcpApi: { ...defaultConfig.mcpApi, ...s.mcpApi },
+    webBridge: { ...defaultConfig.webBridge, ...s.webBridge },
+    log: { ...defaultConfig.log, ...s.log },
+    windowCapture: { ...defaultConfig.windowCapture, ...s.windowCapture },
+    startup: { ...defaultConfig.startup, ...s.startup },
+    followPath: { ...defaultConfig.followPath, ...s.followPath },
+    workspace: { ...defaultConfig.workspace, ...(s.workspace || {}), items: mergeWorkspaceItems(s.workspace && s.workspace.items) },
+    ui: { ...defaultConfig.ui, ...(s.ui || {}) },
+  };
+}
+
+function mergeWorkspaceItems(items) {
+  const out = {};
+  for (const k of WORKSPACE_ITEMS) {
+    const it = (items && items[k]) || {};
+    out[k] = { ...defaultWorkspaceItem, ...it };
   }
-  return JSON.parse(JSON.stringify(defaultConfig));
+  return out;
 }
 
 function saveConfig(cfg) {
-  try {
-    const dir = path.dirname(configFilePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(configFilePath, JSON.stringify(cfg, null, 2));
-  } catch (e) { log('Save config error:', e.message); }
+  const conns = (userConfigCache && Array.isArray(userConfigCache.connections)) ? userConfigCache.connections : [];
+  writeUserConfig({ settings: cfg, connections: conns });
+  userConfigCache = { settings: cfg, connections: conns };
+}
+
+// 连接存取也走 config.yaml(单一文件;密码仍加密存储)
+function loadConnections() {
+  const { connections } = (userConfigCache = readUserConfig());
+  const arr = Array.isArray(connections) ? connections : [];
+  // 解密连接密码(保持旧行为)
+  return arr.map(conn => ({ ...conn, ...(conn.password ? { password: decryptPassword(conn.password) } : {}) }));
+}
+
+function saveConnections(conns) {
+  const settings = (userConfigCache && userConfigCache.settings) || appConfig || {};
+  // 加密连接密码后写入
+  const enc = (Array.isArray(conns) ? conns : []).map(conn => ({
+    ...conn,
+    ...(conn.password ? { password: encryptPassword(conn.password) } : {}),
+  }));
+  writeUserConfig({ settings, connections: enc });
+  userConfigCache = { settings, connections: enc };
 }
 
 let appConfig = loadConfig();
+
+// ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
+// (自研路径 D:\workspace\tools\platform-tools > ANDROID_HOME > LOCALAPPDATA SDK)
+function ensureAdbOnPath() {
+  const candidates = [
+    path.join('D:', 'workspace', 'tools', 'platform-tools'),
+    process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME, 'platform-tools') : null,
+    process.env.ANDROID_SDK_ROOT ? path.join(process.env.ANDROID_SDK_ROOT, 'platform-tools') : null,
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools') : null,
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      if (dir && fs.existsSync(path.join(dir, 'adb.exe'))) {
+        if (!process.env.PATH || !process.env.PATH.split(path.delimiter).includes(dir)) {
+          process.env.PATH = dir + path.delimiter + (process.env.PATH || '');
+        }
+        log('ADB resolved:', path.join(dir, 'adb.exe'));
+        return;
+      }
+    } catch (e) { /* keep searching */ }
+  }
+  log('ADB: 未找到 platform-tools(将以 PATH 中的 adb 为准)');
+  return false;
+}
+// ensureAdbOnPath() 调用点已移至 Log 小节之后(它内部 log(),必须先有 logFile)
 
 // ============================================================
 // Log (logFile defined early to avoid TDZ)
@@ -142,6 +228,9 @@ function log(...args) {
     fs.appendFileSync(debugLogFile, msg + '\n');
   } catch (e) { console.error('log error:', e); }
 }
+
+// 在 log 可用后首次解析 adb(结果写进 PATH,覆盖后续所有 adb 调用)
+ensureAdbOnPath();
 
 // FTP backend — zero-dependency FTP client + ftp:* IPC handlers.
 // Registered before app.whenReady() so handlers are armed at window load.
@@ -444,9 +533,13 @@ initControlIPC();
 const sessionLogs = new Map();
 
 function getLogDir() {
+  // 优先级:workspace.items.logs 独立路径 > 旧 log.path > workspace/logs
+  const items = (appConfig.workspace && appConfig.workspace.items) || {};
+  const custom = items.logs && items.logs.mode === 'custom' && items.logs.path && items.logs.path.trim();
+  if (custom) return custom.trim();
   const logPath = appConfig.log?.path;
   if (logPath) return logPath;
-  return path.join(os.homedir(), '.seelelink', 'logs');
+  return getWorkspacePaths().logs;
 }
 
 function sanitizeFileName(name) {
@@ -455,18 +548,10 @@ function sanitizeFileName(name) {
 
 // Validate device ID to prevent shell injection
 // Android device IDs contain only alphanumeric, hyphen, period, colon (for USB serial)
-function sanitizeDeviceId(id) {
-  if (!id || typeof id !== 'string') return '';
-  // Allow only safe characters for device ID
-  return id.replace(/[^a-zA-Z0-9._:-]/g, '');
-}
+// (实现移至 electron/utils.cjs)
 
 // Validate and sanitize a number coordinate for Android commands
-function sanitizeCoordinate(val, defaultVal = 0) {
-  const num = parseInt(val, 10);
-  if (isNaN(num) || num < 0 || num > 10000) return defaultVal;
-  return num;
-}
+// (实现移至 electron/utils.cjs)
 
 // Escape single argument for shell command
 function shellEscape(arg) {
@@ -784,6 +869,9 @@ ipcMain.handle('dialog:openDirectory', async (event) => {
 });
 
 let mainWindow;
+let tray; // 托盘图标(后台模式);此前漏声明导致 createTray 每次启动抛 ReferenceError
+let lastAdbStatus = []; // ADB 设备状态快照(托盘 tooltip 与轮询比较用)
+let quitting = false; // 真正退出标记(File→Exit / 托盘退出);此前漏声明导致关闭/退出路径抛 ReferenceError
 let psProcess;
 
 // Max connections per type to prevent resource exhaustion
@@ -829,15 +917,43 @@ const PLUGINS_DIR = path.join(os.homedir(), '.seelelink', 'plugins');
 const loadedPlugins = new Map();
 // Plugin child processes: pluginId -> child process
 const pluginProcesses = new Map();
-// Enabled plugins persistence
+// Enabled plugins persistence(统一走 config.yaml 的 data.plugins;旧 plugin-config/ 仅读迁移)
 let enabledPlugins = new Set();
 
-function loadEnabledPlugins() {
+function loadPluginsData() {
+  const doc = yamlDoc();
+  if (doc.data && doc.data.plugins) return doc.data.plugins;
+  // 一次性迁移:enabled.json + plugin-config/<id>.json → yaml
+  const plugins = { enabled: [], configs: {} };
   try {
     const enabledFile = path.join(PLUGIN_CONFIG_DIR, 'enabled.json');
     if (fs.existsSync(enabledFile)) {
-      enabledPlugins = new Set(JSON.parse(fs.readFileSync(enabledFile, 'utf-8')));
+      const arr = JSON.parse(fs.readFileSync(enabledFile, 'utf-8'));
+      if (Array.isArray(arr)) plugins.enabled = arr;
     }
+    if (fs.existsSync(PLUGIN_CONFIG_DIR)) {
+      for (const f of fs.readdirSync(PLUGIN_CONFIG_DIR)) {
+        if (f === 'enabled.json' || !f.endsWith('.json')) continue;
+        try { plugins.configs[f.slice(0, -5)] = JSON.parse(fs.readFileSync(path.join(PLUGIN_CONFIG_DIR, f), 'utf-8')); } catch (e) { /* skip */ }
+      }
+    }
+  } catch (e) { log('migrate plugins data error:', e.message); }
+  doc.data = doc.data || {};
+  doc.data.plugins = plugins;
+  return plugins;
+}
+
+function persistPluginsData(plugins) {
+  const doc = yamlDoc();
+  doc.data = doc.data || {};
+  doc.data.plugins = plugins || { enabled: [], configs: {} };
+  writeUserConfig({ settings: doc.settings || {}, connections: doc.connections || [], data: doc.data });
+  userConfigCache = doc;
+}
+
+function loadEnabledPlugins() {
+  try {
+    enabledPlugins = new Set(loadPluginsData().enabled || []);
   } catch (e) {
     log('Failed to load enabled plugins:', e.message);
   }
@@ -845,11 +961,9 @@ function loadEnabledPlugins() {
 
 async function persistEnabledPlugins() {
   try {
-    if (!fs.existsSync(PLUGIN_CONFIG_DIR)) {
-      fs.mkdirSync(PLUGIN_CONFIG_DIR, { recursive: true });
-    }
-    const enabledFile = path.join(PLUGIN_CONFIG_DIR, 'enabled.json');
-    fs.writeFileSync(enabledFile, JSON.stringify(Array.from(enabledPlugins)));
+    const p = loadPluginsData();
+    p.enabled = Array.from(enabledPlugins);
+    persistPluginsData(p);
   } catch (e) {
     log('Failed to persist enabled plugins:', e.message);
   }
@@ -1149,6 +1263,186 @@ function flushSessionLogBuffer(logId) {
 }
 
 // ============================================================
+// SSH 路径跟随(cd 检测 → SFTP 列目录 → 广播给 UI 文件面板)
+// ============================================================
+function resolveRemotePath(cwd0, target, username) {
+  let t = String(target || '').trim();
+  if (!t) return cwd0;
+  if (t === '~') t = '/home/' + username;
+  else if (t.startsWith('~/')) t = '/home/' + username + t.slice(1);
+  const abs = t.startsWith('/') ? t : (cwd0 && cwd0 !== '/' ? cwd0 + '/' + t : '/' + t);
+  const parts = [];
+  for (const seg of abs.split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') parts.pop();
+    else parts.push(seg);
+  }
+  return '/' + parts.join('/');
+}
+
+function getSftp(conn) {
+  if (!conn || !conn.client) return Promise.reject(new Error('not connected'));
+  if (conn.sftpP) return conn.sftpP;
+  conn.sftpP = new Promise((resolve, reject) => {
+    conn.client.sftp((err, sftp) => {
+      if (err) { delete conn.sftpP; reject(err); return; }
+      resolve(sftp);
+    });
+  });
+  return conn.sftpP;
+}
+
+async function broadcastSshDir(connId, path) {
+  const conn = sshConnections.get(connId);
+  if (!conn || !conn.client) return;
+  try {
+    const sftp = await getSftp(conn);
+    const list = await new Promise((resolve, reject) => {
+      sftp.readdir(path, (err, items) => err ? reject(err) : resolve(items || []));
+    });
+    const entries = list.map(it => ({
+      name: it.filename,
+      type: it.attrs && it.attrs.isDirectory ? 'dir' : 'file',
+      size: it.attrs ? it.attrs.size || 0 : 0,
+      mtime: it.attrs && it.attrs.mtime ? it.attrs.mtime * 1000 : 0,
+    })).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1)));
+    if (mainWindow) mainWindow.webContents.send('ssh:dir:changed', { connId, path, entries });
+  } catch (e) {
+    if (mainWindow) mainWindow.webContents.send('ssh:dir:changed', { connId, path, entries: null, error: e.message });
+  }
+}
+
+// 在终端回显中检测 `cd <path>`(跟随开关开启时),解析新目录并刷新文件面板
+function maybeFollowSshCwd(connId, text, stream) {
+  if (!(appConfig.followPath && appConfig.followPath.enabled)) return;
+  const conn = sshConnections.get(connId);
+  if (!conn || !stream) return;
+  const clean = String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+  const lines = clean.split(/\r?\n/);
+  let target = null;
+  for (const line of lines) {
+    const m = line.match(/^\s*cd\s+(\S+)\s*$/);
+    if (m) target = m[1];
+  }
+  if (!target) return;
+  const cwd0 = conn.followCwd || '/';
+  const next = resolveRemotePath(cwd0, target, conn.username || '');
+  conn.followCwd = next;
+  broadcastSshDir(connId, next);
+}
+
+ipcMain.handle('ssh:followDir', async (e, connId) => {
+  const conn = sshConnections.get(connId);
+  if (!conn) return { ok: false, error: 'not connected' };
+  const path = conn.followCwd || '/';
+  conn.followCwd = path;
+  const list = await new Promise((resolve) => {
+    getSftp(conn).then(sftp => {
+      sftp.readdir(path, (err, items) => err ? resolve(null) : resolve(items || []));
+    }).catch(() => resolve(null));
+  });
+  const entries = list ? list.map(it => ({
+    name: it.filename,
+    type: it.attrs && it.attrs.isDirectory ? 'dir' : 'file',
+    size: it.attrs ? it.attrs.size || 0 : 0,
+    mtime: it.attrs && it.attrs.mtime ? it.attrs.mtime * 1000 : 0,
+  })).sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : (a.type === 'dir' ? -1 : 1))) : null;
+  return { ok: true, path, entries };
+});
+
+ipcMain.handle('ssh:followCd', async (e, connId, dir) => {
+  const conn = sshConnections.get(connId);
+  if (!conn || !conn.stream) return { ok: false, error: 'not connected' };
+  try {
+    const cmd = dir.includes(' ') ? `cd '${String(dir).replace(/'/g, "'\\''")}'` : `cd ${dir}`;
+    conn.stream.write(cmd + '\r');
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+ipcMain.handle('followPath:getConfig', () => ({ enabled: !!(appConfig.followPath && appConfig.followPath.enabled) }));
+ipcMain.handle('followPath:setConfig', (e, next) => {
+  appConfig.followPath = { enabled: !!(next && next.enabled) };
+  saveConfig(appConfig);
+  return appConfig.followPath;
+});
+
+// ============================================================
+// Workspace:统一工作区(logs / ftp / tmp / screenshots 子目录)
+// ============================================================
+function getWorkspacePaths() {
+  const cfgRoot = (appConfig.workspace && appConfig.workspace.root) || '';
+  const root = (cfgRoot && cfgRoot.trim()) ? cfgRoot.trim() : path.join(os.homedir(), '.seelelink', 'workspace');
+  const items = (appConfig.workspace && appConfig.workspace.items) || {};
+  const resolved = {};
+  for (const k of WORKSPACE_ITEMS) {
+    const it = items[k] || defaultWorkspaceItem;
+    // 每项支持两种模式:custom = 独立路径;workspace = 跟随根目录
+    resolved[k] = (it && it.mode === 'custom' && it.path && it.path.trim())
+      ? it.path.trim()
+      : path.join(root, k);
+  }
+  return { root, logs: resolved.logs, ftp: resolved.ftp, tmp: resolved.tmp, screenshots: resolved.screenshots };
+}
+
+function ensureWorkspaceDirs() {
+  try {
+    const p = getWorkspacePaths();
+    for (const d of [p.root, p.logs, p.ftp, p.tmp, p.screenshots]) fs.mkdirSync(d, { recursive: true });
+    log('Workspace root:', p.root);
+  } catch (e) { log('workspace dirs error:', e.message); }
+}
+
+ipcMain.handle('workspace:getConfig', () => ({
+  root: (appConfig.workspace && appConfig.workspace.root) || '',
+  items: (appConfig.workspace && appConfig.workspace.items) || {},
+  paths: getWorkspacePaths(),
+}));
+ipcMain.handle('workspace:setConfig', (e, next) => {
+  const root = (next && typeof next.root === 'string' && next.root.trim()) ? next.root.trim() : '';
+  const items = mergeWorkspaceItems(next && next.items);
+  appConfig.workspace = { root, items };
+  saveConfig(appConfig);
+  ensureWorkspaceDirs();
+  // 日志路径解析出来后同步给会话日志组件
+  try { logSessionOps.getSetConfig({ logsRoot: getWorkspacePaths().logs }); } catch (err) { log('workspace log sync error:', err.message); }
+  return { root, items: appConfig.workspace.items, paths: getWorkspacePaths() };
+});
+// 保存 base64 图片(png)到 workspace/screenshots
+ipcMain.handle('workspace:saveScreenshot', async (e, base64) => {
+  try {
+    if (!base64 || typeof base64 !== 'string') return { ok: false, error: 'empty screenshot' };
+    const clean = base64.replace(/^data:image\/png;base64,/, '').replace(/^data:image\/\w+;base64,/, '');
+    const p = getWorkspacePaths();
+    ensureWorkspaceDirs();
+    const name = 'seelelink-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
+    const file = path.join(p.screenshots, name);
+    fs.writeFileSync(file, Buffer.from(clean, 'base64'));
+    return { ok: true, file };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+// 配置文件路径/打开(设置页显示并可打开查看)
+ipcMain.handle('config:getPath', () => ({ path: configYamlPath, exists: fs.existsSync(configYamlPath) }));
+ipcMain.handle('ui:getConfig', () => appConfig.ui || {});
+ipcMain.handle('ui:setConfig', (e, next) => {
+  appConfig.ui = { ...(appConfig.ui || {}), ...(next || {}) };
+  saveConfig(appConfig);
+  return appConfig.ui;
+});
+ipcMain.handle('config:open', async () => {
+  try {
+    if (!fs.existsSync(configYamlPath)) {
+      // 用 readUserConfig() 的原始(migrate 后)文档重建 yaml,连接密码保持加密,不明文落盘
+      const doc = readUserConfig();
+      writeUserConfig({ settings: doc.settings || appConfig || {}, connections: doc.connections || [] });
+    }
+    const err = await shell.openPath(configYamlPath);
+    return { ok: !err, error: err || null };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+// ============================================================
 
 function connectSSH(connId, host, port, username, password, existingLogId) {
   const resolvedPort = parseInt(port, 10) || 22;
@@ -1173,14 +1467,17 @@ function connectSSH(connId, host, port, username, password, existingLogId) {
         client.shell((err, stream) => {
           if (err) { reject(err); return; }
           stream.on('data', (data) => {
-            const str = data.toString();
+            const str = decodeTermData(connId, data);
             if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, str);
             if (logId) writeSessionLog(logId, 'receive', str);
+            recordOutput(connId, str);
+            maybeFollowSshCwd(connId, str, stream);
           });
           stream.stderr.on('data', (data) => {
-            const str = data.toString();
+            const str = decodeTermData(connId, data);
             if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, str);
             if (logId) writeSessionLog(logId, 'receive', str);
+            recordOutput(connId, str);
           });
           stream.on('close', () => {
             // Attempt auto-reconnect
@@ -1202,11 +1499,13 @@ function connectSSH(connId, host, port, username, password, existingLogId) {
               }, 2000);
             } else {
               sshConnections.delete(connId);
+              utf8Decoders.delete(connId);
+              clearOutputBuffer(connId);
               if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, '[Connection closed]\r\n');
               if (logId) closeSessionLog(logId);
             }
           });
-          sshConnections.set(connId, { client, stream, logId, connInfo });
+          sshConnections.set(connId, { client, stream, logId, connInfo, username });
           if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, '[Connected to ' + host + ']\r\n');
           resolve('connected');
         });
@@ -1244,6 +1543,8 @@ function disconnectSSH(connId) {
     try { conn.client.end(); } catch (e) {}
     if (conn.logId) closeSessionLog(conn.logId);
     sshConnections.delete(connId);
+    utf8Decoders.delete(connId);
+    clearOutputBuffer(connId);
   }
   return 'disconnected';
 }
@@ -1271,6 +1572,7 @@ function connectPowerShell(connId) {
   pty.onData((data) => {
     if (mainWindow) mainWindow.webContents.send('ps:data:' + connId, data);
     if (logId) writeSessionLog(logId, 'receive', data);
+    recordOutput(connId, data);
     // Forward to WebBridge client if this connection is owned by one
     const wbClientId = webBridgeOwnedConnections.get(connId);
     if (wbClientId) sendToWebBridgeByConnId(connId, 'data', data);
@@ -1278,6 +1580,7 @@ function connectPowerShell(connId) {
 
   pty.onExit(() => {
     psConnections.delete(connId);
+    clearOutputBuffer(connId);
     webBridgeOwnedConnections.delete(connId);
     if (mainWindow) mainWindow.webContents.send('ps:data:' + connId, '\r\n[PowerShell exited]\r\n');
     if (logId) closeSessionLog(logId);
@@ -1357,6 +1660,7 @@ function connectCMD(connId) {
   pty.onData((data) => {
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, data);
     if (logId) writeSessionLog(logId, 'receive', data);
+    recordOutput(connId, data);
     // Forward to WebBridge client if this connection is owned by one
     const wbClientId = webBridgeOwnedConnections.get(connId);
     if (wbClientId) sendToWebBridgeByConnId(connId, 'data', data);
@@ -1364,6 +1668,7 @@ function connectCMD(connId) {
 
   pty.onExit(() => {
     cmdConnections.delete(connId);
+    clearOutputBuffer(connId);
     webBridgeOwnedConnections.delete(connId);
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Bash exited]\r\n');
     if (logId) closeSessionLog(logId);
@@ -1385,14 +1690,7 @@ function disconnectCMD(connId) {
 }
 
 // Validate serial port path - only allow safe paths
-function isValidSerialPort(port) {
-  if (!port || typeof port !== 'string') return false;
-  // Windows: COM1, COM2, etc.
-  if (/^COM\d+$/i.test(port)) return true;
-  // Linux/macOS: /dev/ttyXXX, /dev/cuXXX
-  if (/^\/dev\/(tty|cu|usbserial|acm)\S+$/i.test(port)) return true;
-  return false;
-}
+// (实现移至 electron/utils.cjs)
 
 function connectSerial(connId, port, baudRate = 115200) {
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
@@ -1408,21 +1706,70 @@ function connectSerial(connId, port, baudRate = 115200) {
   return new Promise((resolve, reject) => {
     try {
       const { SerialPort } = require('serialport');
-      const sp = new SerialPort({
-        path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
-      });
       const isNewPort = existingCount === 0;
-      serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
-      if (isNewPort) serialPortRefCount.set(port, 1);
-      else serialPortRefCount.set(port, existingCount + 1);
+      let sp;
+      if (isNewPort) {
+        sp = new SerialPort({
+          path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
+        });
+        serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
+        serialPortRefCount.set(port, 1);
 
-      sp.on('open', () => {
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
-        resolve('connected');
-      });
+        sp.on('open', () => {
+          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
+          resolve('connected');
+        });
+        // Fail the caller fast when the port cannot be opened instead of hanging.
+        sp.once('error', (e) => reject(new Error(e.message)));
+        // Physical port lifecycle: notify ALL connIds sharing this port and clear.
+        sp.on('close', (hadError) => {
+          log('Serial close event for', port, 'hadError:', hadError);
+          for (const [cid, info] of serialConnections) {
+            if (info.portPath === port) {
+              if (mainWindow) {
+                if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
+                else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
+              }
+              if (info.logId) closeSessionLog(info.logId);
+              serialConnections.delete(cid);
+              utf8Decoders.delete(cid);
+              clearOutputBuffer(cid);
+            }
+          }
+          serialPortRefCount.delete(port);
+        });
+      } else {
+        // Port already open by another tab: reuse the shared handle instead of
+        // opening it again (Windows denies a second no-share handle with
+        // ERROR_ACCESS_DENIED -> "Opening <port>: Access denied").
+        const existing = [...serialConnections.values()].find(e => e.portPath === port && e.port);
+        if (!existing || !existing.port) {
+          if (logId) closeSessionLog(logId);
+          serialPortRefCount.delete(port);
+          reject(new Error('serial refcount mismatch for ' + port));
+          return;
+        }
+        sp = existing.port;
+        serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true });
+        serialPortRefCount.set(port, existingCount + 1);
+        if (sp.isOpen) {
+          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
+          resolve('connected');
+        } else {
+          sp.once('open', () => {
+            if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
+            resolve('connected');
+          });
+          sp.once('error', (e) => reject(new Error(e.message)));
+        }
+      }
+
+      // Per-tab data + error forwarding (attached for both fresh and shared handles)
       sp.on('data', (data) => {
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, data.toString());
-        if (logId) writeSessionLog(logId, 'receive', data.toString());
+        const text = decodeTermData(connId, data);
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
+        if (logId) writeSessionLog(logId, 'receive', text);
+        recordOutput(connId, text);
       });
       sp.on('error', (e) => {
         log('Serial error on', port, ':', e.message);
@@ -1431,21 +1778,6 @@ function connectSerial(connId, port, baudRate = 115200) {
         } else {
           if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Error] ' + e.message + '\r\n');
         }
-      });
-      sp.on('close', (hadError) => {
-        // Physical port closed — notify ALL connIds sharing this port and clear
-        log('Serial close event for', port, 'hadError:', hadError);
-        for (const [cid, info] of serialConnections) {
-          if (info.portPath === port) {
-            if (mainWindow) {
-              if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
-              else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
-            }
-            if (info.logId) closeSessionLog(info.logId);
-            serialConnections.delete(cid);
-          }
-        }
-        serialPortRefCount.delete(port);
       });
     } catch (e) {
       if (logId) closeSessionLog(logId);
@@ -1460,6 +1792,8 @@ function disconnectSerialByConnId(connId) {
   const portPath = info.portPath;
   if (info.logId) closeSessionLog(info.logId);
   serialConnections.delete(connId);
+  utf8Decoders.delete(connId);
+  clearOutputBuffer(connId);
 
   // P1-17: decrement refCount, only close port when last connId disconnects
   const remaining = (serialPortRefCount.get(portPath) || 1) - 1;
@@ -1528,6 +1862,7 @@ function connectWebSocket(connId, url, existingLogId) {
         const msg = data.toString();
         if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '< ' + msg + '\n');
         if (logId) writeSessionLog(logId, 'receive', '< ' + msg);
+        recordOutput(connId, '< ' + msg + '\n');
       });
       ws.on('error', (e) => {
         if (timeoutId) { clearTimeout(timeoutId); timeoutId = null; }
@@ -1546,6 +1881,7 @@ function connectWebSocket(connId, url, existingLogId) {
           }, 2000);
         } else {
           wsConnections.delete(connId);
+          clearOutputBuffer(connId);
           if (logId) closeSessionLog(logId);
           if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '[Connection closed]\n');
         }
@@ -1562,6 +1898,7 @@ function disconnectWebSocket(connId) {
     try { conn.ws.close(); } catch (e) {}
     if (conn.logId) closeSessionLog(conn.logId);
     wsConnections.delete(connId);
+    clearOutputBuffer(connId);
   }
   return 'disconnected';
 }
@@ -1705,6 +2042,7 @@ function setAutoLaunch(enabled) {
 /** Snapshot ADB devices (reuse parsing from control commands). */
 let cachedAdbPath = null;
 let adbPathCheckedAt = 0;
+let adbStatusTimer = null; // ADB 状态轮询定时器(startAdbPolling/stopAdbPolling 用)
 /** findAdbPath() result cached for 30s — it runs a sync `where adb` + a
  *  log line; calling it every 3s from the poller would block the event
  *  loop and flood the log. */
@@ -1889,7 +2227,13 @@ function startControlServer(cfg) {
         try {
           const req = JSON.parse(line);
           const result = await handleControlCommand(req);
-          try { socket.write(JSON.stringify({ ok: true, result }) + '\n'); } catch (e) {}
+          // 归一化"双 ok":内层命令返回 {ok:false,error} 时,外层必须也是 ok:false,
+          // 否则 AI 只看外层会误判成功。
+          if (result && typeof result === 'object' && result.ok === false) {
+            try { socket.write(JSON.stringify({ ok: false, error: result.error || 'command failed' }) + '\n'); } catch (e) {}
+          } else {
+            try { socket.write(JSON.stringify({ ok: true, result }) + '\n'); } catch (e) {}
+          }
         } catch (e) {
           try { socket.write(JSON.stringify({ ok: false, error: e.message }) + '\n'); } catch (e2) {}
         }
@@ -2163,6 +2507,9 @@ function stopWebUIServer() {
   }
 }
 
+// WebBridge 危险命令黑名单:持有 token 的 LAN 客户端不得通过这些控制面操作(模块级,避免 switch 内 TDZ)
+const WEB_BRIDGE_DENIED_CONTROL = new Set(['quit', 'window:eval', 'plugin:uninstall']);
+
 // Handle WebBridge invoke commands - route to appropriate connection handlers
 async function handleWebBridgeInvoke(clientId, action, data, ws) {
   const { connId, cmd, ...rest } = data || {};
@@ -2294,7 +2641,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'serial:execute':
         const serialConn = serialConnections.get(connId);
         if (serialConn && serialConn.port && serialConn.port.isOpen) {
-          serialConn.port.write(data);
+          serialConn.port.write(encodeSerialOutbound(connId, data));
           return 'executed';
         }
         return 'not connected';
@@ -2526,6 +2873,10 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // Control commands - delegate to handleControlCommand
       default:
+        if (WEB_BRIDGE_DENIED_CONTROL.has(action)) {
+          log('WebBridge: denied control command via invoke:', action);
+          return { error: 'command denied over WebBridge: ' + action };
+        }
         return handleControlCommand({ cmd: action, args: [data] });
     }
   } catch (e) {
@@ -2537,6 +2888,12 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 async function handleWebBridgeMessage(clientId, msg, ws) {
   const { type, action, sessionId, data } = msg;
   const client = webBridgeClients.get(clientId);
+
+  // Rate limit (复用 Control API 的限流器;局域网客户端同样受限)
+  if (!checkRateLimit(ws, client ? client.ip : null)) {
+    try { ws.send(JSON.stringify({ type: 'error', error: 'rate limit exceeded' })); } catch (e) {}
+    return;
+  }
 
   // Auth gate: require valid token on first message
   if (!client.authenticated) {
@@ -2957,6 +3314,67 @@ function buildMcpTools() {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Connection ID' },
+        },
+        required: ['id'],
+      },
+    },
+    // ── 读输出(read-back):执行命令后取回终端最近输出 ─────────────────────
+    {
+      name: 'ps_read_output',
+      description: 'Read the most recent output of a PowerShell connection (AI 执行命令后取回结果;不含已消失的历史,环形缓冲上限 64KB)',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Connection ID' },
+          maxChars: { type: 'integer', minimum: 1, maximum: 65536, description: 'Only return the last maxChars characters' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'cmd_read_output',
+      description: 'Read the most recent output of a CMD/Bash connection',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Connection ID' },
+          maxChars: { type: 'integer', minimum: 1, maximum: 65536, description: 'Only return the last maxChars characters' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'ssh_read_output',
+      description: 'Read the most recent output of an SSH connection',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Connection ID' },
+          maxChars: { type: 'integer', minimum: 1, maximum: 65536, description: 'Only return the last maxChars characters' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'serial_read_output',
+      description: 'Read the most recent data received from a serial connection',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Connection ID' },
+          maxChars: { type: 'integer', minimum: 1, maximum: 65536, description: 'Only return the last maxChars characters' },
+        },
+        required: ['id'],
+      },
+    },
+    {
+      name: 'ws_read_output',
+      description: 'Read the most recent messages received on a WebSocket connection',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Connection ID' },
+          maxChars: { type: 'integer', minimum: 1, maximum: 65536, description: 'Only return the last maxChars characters' },
         },
         required: ['id'],
       },
@@ -3642,9 +4060,9 @@ async function startMcpServer(cfg) {
               client.on('ready', () => {
                 client.shell((err, stream) => {
                   if (err) { resolve({ content: [{ type: 'text', text: 'Shell error: ' + err.message }], isError: true }); return; }
-                  stream.on('data', (data) => { if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, data.toString()); });
-                  stream.stderr.on('data', (data) => { if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, data.toString()); });
-                  stream.on('close', () => { sshConnections.delete(args.id); if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, '[Connection closed]\n'); });
+                  stream.on('data', (data) => { if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, decodeTermData(args.id, data)); });
+                  stream.stderr.on('data', (data) => { if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, decodeTermData(args.id, data)); });
+                  stream.on('close', () => { sshConnections.delete(args.id); utf8Decoders.delete(args.id); clearOutputBuffer(args.id); if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, '[Connection closed]\n'); });
                   sshConnections.set(args.id, { client, stream });
                 });
                 if (mainWindow) mainWindow.webContents.send('ssh:data:' + args.id, '[Connected to ' + args.host + ']\n');
@@ -3698,7 +4116,7 @@ async function startMcpServer(cfg) {
             const conn = serialConnections.get(args.id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const data = args.newline ? args.data + '\r\n' : args.data;
-            conn.port.write(data);
+            conn.port.write(encodeSerialOutbound(args.id, data));
             return { content: [{ type: 'text', text: 'sent' }] };
           }
 
@@ -3793,7 +4211,9 @@ async function startMcpServer(cfg) {
               return new Promise((resolve) => {
                 ws.on('open', () => {
                   ws.on('message', (data) => {
-                    if (mainWindow) mainWindow.webContents.send('ws:data:' + id, data.toString());
+                    const msg = data.toString();
+                    if (mainWindow) mainWindow.webContents.send('ws:data:' + id, msg);
+                    recordOutput(id, msg);
                   });
                   ws.on('close', () => {
                     wsConnections.delete(id);
@@ -3838,6 +4258,21 @@ async function startMcpServer(cfg) {
             const conn = wsConnections.get(id);
             if (conn) { conn.ws.close(); wsConnections.delete(id); }
             return { content: [{ type: 'text', text: 'disconnected' }] };
+          }
+
+          // ── 读输出(read-back)───────────────────────────────────────────────
+          case 'ps_read_output':
+          case 'cmd_read_output':
+          case 'ssh_read_output':
+          case 'serial_read_output':
+          case 'ws_read_output': {
+            const { id, maxChars } = args || {};
+            if (!id) return { content: [{ type: 'text', text: 'connection id required' }], isError: true };
+            const maps = { ps_read_output: psConnections, cmd_read_output: cmdConnections, ssh_read_output: sshConnections, serial_read_output: serialConnections, ws_read_output: wsConnections };
+            if (!maps[cmd]) return { content: [{ type: 'text', text: 'unknown type' }], isError: true };
+            if (!maps[cmd].has(id)) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
+            const out = readOutputTail(id, maxChars && maxChars > 0 ? maxChars : undefined);
+            return { content: [{ type: 'text', text: out.length ? out : '(no output yet)' }] };
           }
 
           // ── Android ─────────────────────────────────────────────────────────
@@ -4147,14 +4582,8 @@ async function startMcpServer(cfg) {
 
           case 'app_get_connections': {
             try {
-              const { execSync } = require('child_process');
-              const fs2 = require('fs');
-              const p = path.join(os.homedir(), '.seelelink', 'connections.json');
-              if (fs2.existsSync(p)) {
-                const data = JSON.parse(fs2.readFileSync(p, 'utf8'));
-                return { content: [{ type: 'text', text: JSON.stringify(data) }] };
-              }
-              return { content: [{ type: 'text', text: '[]' }] };
+              const conns = loadConnections(); // 统一读取 config.yaml(连接,明文)
+              return { content: [{ type: 'text', text: JSON.stringify(conns) }] };
             } catch (e) {
               return { content: [{ type: 'text', text: JSON.stringify([]) }] };
             }
@@ -4394,7 +4823,14 @@ async function startMcpServer(cfg) {
             }
           }
           case 'android_scan_network': {
-            const result = await handleControlCommand({ cmd: 'android:scanNetwork', args: [args.options || {}] });
+            // schema 使用平铺参数(timeout/targetIp/port),兼容历史的 options 嵌套
+            const o = args.options && typeof args.options === 'object' ? args.options : {};
+            const merged = {
+              timeout: args.timeout !== undefined ? args.timeout : o.timeout,
+              targetIp: args.targetIp !== undefined ? args.targetIp : o.targetIp,
+              port: args.port !== undefined ? args.port : o.port,
+            };
+            const result = await handleControlCommand({ cmd: 'android:scanNetwork', args: [merged] });
             return { content: [{ type: 'text', text: JSON.stringify(result) }] };
           }
 
@@ -4501,6 +4937,22 @@ async function startMcpServer(cfg) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'ok', service: 'SeeleLink MCP' }));
         return;
+      }
+
+      // Optional Bearer token auth: 设置 mcpApi.token 后,非健康检查请求必须携带
+      // Authorization: Bearer <token>
+      const cfgToken = cfg.token;
+      if (cfgToken) {
+        const auth = req.headers['authorization'] || '';
+        const sp = auth.indexOf(' ');
+        const scheme = sp > 0 ? auth.slice(0, sp) : '';
+        const token = sp > 0 ? auth.slice(sp + 1) : '';
+        if (scheme !== 'Bearer' || token !== cfgToken) {
+          log('MCP: unauthorized request (missing/invalid Bearer token)');
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: missing or invalid Bearer token' } }));
+          return;
+        }
       }
 
       // Parse body for POST requests
@@ -4805,9 +5257,24 @@ async function handleControlCommand(req) {
     case 'serial:send': {
       const [connId, data] = args;
       for (const [, info] of serialConnections) {
-        if (info.connId === connId) { info.port.write(data); return { ok: true, connId, sent: data }; }
+        if (info.connId === connId) { info.port.write(encodeSerialOutbound(connId, data)); return { ok: true, connId, sent: data }; }
       }
       return { ok: false, error: 'not connected' };
+    }
+
+    // 读取某连接最近输出(环形缓冲尾部),供 AI 执行命令后取回结果
+    case 'terminal:output': {
+      const connId = Array.isArray(args) ? args[0] : args.connId;
+      const maxChars = Array.isArray(args) ? (typeof args[1] === 'number' ? args[1] : undefined) : args.maxChars;
+      if (!connId || typeof connId !== 'string') return { ok: false, error: 'connId required' };
+      let type = null;
+      if (sshConnections.has(connId)) type = 'ssh';
+      else if (psConnections.has(connId)) type = 'powershell';
+      else if (cmdConnections.has(connId)) type = 'cmd';
+      else if (serialConnections.has(connId)) type = 'serial';
+      else if (wsConnections.has(connId)) type = 'ws';
+      if (!type) return { ok: false, error: 'not connected' };
+      return { ok: true, connId, type, output: readOutputTail(connId, maxChars) };
     }
 
     case 'serial:disconnect': {
@@ -4875,7 +5342,7 @@ async function handleControlCommand(req) {
         // Use spawn + chunk collect: execSync's default 1MB maxBuffer overflows
         // on large TV screens ("ENOBUFS"). Same approach as exec:adb:screenshot.
         const { spawn } = require('child_process');
-        const adbPath = findAdbPath();
+        const adbPath = cachedFindAdbPath();
         return await new Promise((resolve) => {
           const proc = spawn(adbPath, ['-s', conn.deviceId, 'exec-out', 'screencap', '-p']);
           const chunks = [];
@@ -4928,7 +5395,7 @@ async function handleControlCommand(req) {
         let screenshot = '';
         try {
           const { spawn } = require('child_process');
-          const adbPath = findAdbPath();
+          const adbPath = cachedFindAdbPath();
           await new Promise((resolve) => {
             const proc = spawn(adbPath, ['-s', conn.deviceId, 'exec-out', 'screencap', '-p']);
             const chunks = [];
@@ -5284,14 +5751,14 @@ async function handleControlCommand(req) {
       log('[exec:adb] args:', JSON.stringify(args));
       const adbArgs = Array.isArray(args[0]) ? args[0] : (args[0] && args[0].args) ? args[0].args : args;
       log('[exec:adb] adbArgs:', JSON.stringify(adbArgs));
-      const adbPath = findAdbPath();
+      const adbPath = cachedFindAdbPath();
       log('[exec:adb] adbPath:', adbPath);
       return new Promise((resolve) => {
         try {
           const { spawn } = require('child_process');
           let stdout = '';
           let stderr = '';
-          const adbPath = findAdbPath();
+          const adbPath = cachedFindAdbPath();
           const proc = spawn(adbPath, adbArgs);
           proc.stdout.on('data', (d) => { stdout += d.toString(); });
           proc.stderr.on('data', (d) => { stderr += d.toString(); });
@@ -5310,7 +5777,7 @@ async function handleControlCommand(req) {
         try {
           const { spawn } = require('child_process');
           const { Buffer } = require('buffer');
-          const adbPath = findAdbPath();
+          const adbPath = cachedFindAdbPath();
           const adbArgs = ['-s', deviceId, 'exec-out', 'screencap', '-p'];
           const proc = spawn(adbPath, adbArgs);
 
@@ -5415,6 +5882,18 @@ async function handleControlCommand(req) {
         `);
         return focus;
       } catch (e) { return { error: e.message }; }
+    }
+
+    case 'app:show': {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow();
+      } else {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+      log('app:show - window brought to front');
+      return { shown: true };
     }
 
     case 'app:openAndConnect': {
@@ -5660,7 +6139,7 @@ async function handleControlCommand(req) {
       const arg = args[0] && typeof args[0] === 'object' ? args[0] : {};
       const info = serialConnections.get(arg.connId);
       if (!info || !info.port || !info.port.isOpen) return 'not connected';
-      try { info.port.write(arg.data); return 'sent'; }
+      try { info.port.write(encodeSerialOutbound(arg.connId, arg.data)); return 'sent'; }
       catch (e) { return 'error: ' + e.message; }
     }
     case 'ssh:execute': {
@@ -5761,6 +6240,11 @@ app.whenReady().then(() => {
   createTray();
   startAdbPolling();
   applyAutoLaunch();
+  // 统一工作区:确保子目录存在;日志组件同步到解析后的日志目录
+  ensureWorkspaceDirs();
+  if (!(appConfig.log && appConfig.log.path)) {
+    try { logSessionOps.getSetConfig({ logsRoot: getLogDir() }); } catch (err) { log('workspace log sync error:', err.message); }
+  }
 
   // Initialize plugin system
   initializePlugins();
@@ -5802,38 +6286,6 @@ app.on('will-quit', async () => {
   stopWebUIServer();
   if (tray) { try { tray.destroy(); } catch (e) {} tray = null; }
 });
-
-// ============================================================
-// Connection Store Helpers
-// ============================================================
-const connFilePath = path.join(os.homedir(), '.seelelink', 'connections.json');
-
-function loadConnections() {
-  try {
-    if (fs.existsSync(connFilePath)) {
-      const conns = JSON.parse(fs.readFileSync(connFilePath, 'utf-8'));
-      // Decrypt passwords for each connection
-      for (const conn of conns) {
-        if (conn.password) conn.password = decryptPassword(conn.password);
-      }
-      return conns;
-    }
-  } catch (e) { log('Load conns error:', e); }
-  return [];
-}
-
-function saveConnections(conns) {
-  try {
-    const dir = path.dirname(connFilePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    // Encrypt passwords before saving
-    const connsToSave = conns.map(conn => ({
-      ...conn,
-      password: conn.password ? encryptPassword(conn.password) : conn.password
-    }));
-    fs.writeFileSync(connFilePath, JSON.stringify(connsToSave, null, 2));
-  } catch (e) { log('Save conns error:', e); }
-}
 
 // ============================================================
 // IPC Handlers
@@ -5947,7 +6399,7 @@ ipcMain.handle('serial:execute', async (event, { connId, data }) => {
   const conn = serialConnections.get(connId);
   if (!conn) return 'not connected';
   try {
-    conn.port.write(data);
+    conn.port.write(encodeSerialOutbound(connId, data));
     if (conn.logId) writeSessionLog(conn.logId, 'send', data);
     log('Serial execute: written ok');
   }
@@ -6054,23 +6506,17 @@ ipcMain.handle('deleteConnection', async (event, id) => {
 // Commands Store
 ipcMain.handle('saveCommands', async (event, connId, commands) => {
   try {
-    const cmdsFilePath = path.join(os.homedir(), '.seelelink', 'commands.json');
-    let allCmds = {};
-    if (fs.existsSync(cmdsFilePath)) allCmds = JSON.parse(fs.readFileSync(cmdsFilePath, 'utf-8'));
+    const allCmds = getUserData('commands', path.join(os.homedir(), '.seelelink', 'commands.json')) || {};
     allCmds[connId] = commands;
-    fs.writeFileSync(cmdsFilePath, JSON.stringify(allCmds, null, 2));
+    setUserData('commands', allCmds);
     return 'saved';
   } catch (e) { log('Save commands error:', e); return 'error'; }
 });
 
 ipcMain.handle('loadCommands', async (event, connId) => {
   try {
-    const cmdsFilePath = path.join(os.homedir(), '.seelelink', 'commands.json');
-    if (fs.existsSync(cmdsFilePath)) {
-      const allCmds = JSON.parse(fs.readFileSync(cmdsFilePath, 'utf-8'));
-      return allCmds[connId] || [];
-    }
-    return [];
+    const allCmds = getUserData('commands', path.join(os.homedir(), '.seelelink', 'commands.json')) || {};
+    return allCmds[connId] || [];
   } catch (e) { log('Load commands error:', e); return []; }
 });
 
@@ -6116,24 +6562,20 @@ const defaultIRData = {
 
 function loadIRData() {
   try {
-    if (fs.existsSync(irDataFilePath)) {
-      const data = JSON.parse(fs.readFileSync(irDataFilePath, 'utf-8'));
-      return {
-        deviceTypes: data.deviceTypes || defaultIRData.deviceTypes,
-        commands: data.commands || defaultIRData.commands,
-        devices: data.devices || [],
-        sequences: data.sequences || [],
-      };
-    }
+    const data = getUserData('ir', irDataFilePath);
+    return {
+      deviceTypes: (data && data.deviceTypes) || defaultIRData.deviceTypes,
+      commands: (data && data.commands) || defaultIRData.commands,
+      devices: (data && data.devices) || [],
+      sequences: (data && data.sequences) || [],
+    };
   } catch (e) { log('Load IR data error:', e); }
   return { ...defaultIRData };
 }
 
 function saveIRData(data) {
   try {
-    const dir = path.dirname(irDataFilePath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(irDataFilePath, JSON.stringify(data, null, 2));
+    setUserData('ir', data);
   } catch (e) { log('Save IR data error:', e); }
 }
 
@@ -6144,6 +6586,40 @@ ipcMain.handle('ir:load', async () => {
 ipcMain.handle('ir:save', async (event, data) => {
   saveIRData(data);
   return 'saved';
+});
+
+// ============================================================
+// ADB Bridge 已保存隧道配置(data.adbTunnels,桌面端持久化)
+// 运行态(启动/停止/状态)在 adb-bridge.cjs,这里只管配置对象。
+// ============================================================
+const adbTunnelsLegacyFile = path.join(os.homedir(), '.seelelink', 'adb-tunnels.json');
+
+ipcMain.handle('adb-bridge:list-tunnels', async () => {
+  try {
+    const tunnels = getUserData('adbTunnels', adbTunnelsLegacyFile) || [];
+    return { ok: true, tunnels: Array.isArray(tunnels) ? tunnels : [] };
+  } catch (e) { log('Load adb tunnels error:', e); return { ok: false, tunnels: [], error: e.message }; }
+});
+
+ipcMain.handle('adb-bridge:save-tunnel', async (event, tunnel) => {
+  try {
+    const doc = yamlDoc();
+    const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
+    const idx = tunnels.findIndex(t => t.id === tunnel.id);
+    const next = idx >= 0 ? tunnels.map(t => (t.id === tunnel.id ? tunnel : t)) : [...tunnels, tunnel];
+    setUserData('adbTunnels', next);
+    return { ok: true, tunnels: next };
+  } catch (e) { log('Save adb tunnel error:', e); return { ok: false, error: e.message }; }
+});
+
+ipcMain.handle('adb-bridge:delete-tunnel', async (event, id) => {
+  try {
+    const doc = yamlDoc();
+    const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
+    const next = tunnels.filter(t => t.id !== id);
+    setUserData('adbTunnels', next);
+    return { ok: true, tunnels: next };
+  } catch (e) { log('Delete adb tunnel error:', e); return { ok: false, error: e.message }; }
 });
 
 // ============================================================
@@ -6639,12 +7115,12 @@ function readAutoLaunchState() {
   try {
     const { execSync } = require('child_process');
     const out = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"', { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    const exeMarker = process.execPath.toLowerCase().replace(/\\/g, '\\\\');
+    const exeMarker = path.basename(process.execPath).toLowerCase();
     // Matches a Run value whose data points at this executable (path match).
     return out.split('\n').some(line => {
       if (!line.trim() || !line.includes('REG_SZ')) return false;
       const data = line.split('REG_SZ')[1] || '';
-      return data.toLowerCase().includes('electron.exe');
+      return data.toLowerCase().includes(exeMarker);
     });
   } catch (e) { return false; }
 }
@@ -6858,7 +7334,7 @@ async function scanAndroidNetwork(options = {}) {
   const { timeout = 3000, targetIp = null, port = 5555 } = options;
   const { exec } = require('child_process');
   const net = require('net');
-  const adbPath = findAdbPath();
+  const adbPath = cachedFindAdbPath();
   const results = [];
   const localIps = [];
 

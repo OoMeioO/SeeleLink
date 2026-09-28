@@ -21,6 +21,8 @@ const net = require('net');
 
 const TESTS = [
   { name: 'UI Build Smoke Tests', file: 'ui-smoke.cjs', needsElectron: false },
+  { name: 'FTP e2e (offline)', file: 'ftp-e2e.cjs', needsElectron: false },
+  { name: 'Log Session quota/roll (offline)', file: 'log-session-quota-roll.cjs', needsElectron: false },
   { name: 'Control API (TCP)', file: 'control-api-tcp.cjs', needsElectron: true },
   { name: 'MCP API (HTTP)', file: 'mcp-api-http.cjs', needsElectron: true },
 ];
@@ -87,6 +89,11 @@ async function main() {
   for (const test of TESTS) {
     if (test.needsElectron && !controlOk) {
       console.log(`\n⏭️  Skipping ${test.name} (Electron not running)\n`);
+      results.push({ name: test.name, status: 'skipped' });
+      continue;
+    }
+    if (test.name === 'MCP API (HTTP)' && !mcpOk) {
+      console.log(`\n⏭️  Skipping ${test.name} (MCP server not enabled)\n`);
       results.push({ name: test.name, status: 'skipped' });
       continue;
     }

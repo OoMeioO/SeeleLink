@@ -1,8 +1,17 @@
 # MCP Server Reference
 
-> **Last updated:** 2026-04-11
+> **Last updated:** 2026-04-11 (内容与代码有出入,以"与代码对齐说明"为准)
 > **Port:** `9381` (HTTP + SSE)
 > **Protocol:** JSON-RPC 2.0 over HTTP POST
+
+## 与代码对齐说明(2026-09-24)
+
+- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 96 个)。
+- **改名/更正**:串口执行工具实际为 `serial_send`(文档写作 serial_execute);任意 adb 工具为 `exec_adb`(文档写作 android_execute_adb);截图工具为 `android_screenshot` 等。
+- **未实现工具**:`window_get_debug_state`、`control_mouse_doubleclick`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme/app_save_connection/app_delete_connection` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
+- **新增读输出工具**:`ps_read_output` / `cmd_read_output` / `ssh_read_output` / `serial_read_output` / `ws_read_output`(执行命令后用它们取回终端输出),以及 `window_bounds` / `window_switch_tab` / `android_*` 9 条 / `app_open_and_connect` / `app_debug_iframes`。
+- **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;未设置则无鉴权(仅限本机)。
+- **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings 或 `~/.seelelink/config.json` 手动开启。
 
 ## Overview
 

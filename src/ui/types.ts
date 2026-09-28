@@ -1,6 +1,7 @@
 /**
  * Global Type Definitions
  */
+import type { SshFileEntry, WorkspacePaths, WorkspaceItems } from './electronAPI';
 
 export interface ComPortInfo {
   path: string;
@@ -73,6 +74,17 @@ export interface AdbBridgeTunnelCfg {
   sshPort?: string | number;
   keyPath?: string;
   bindPort?: string | number;
+}
+
+/** 已保存的 ADB 反向隧道配置(data.adbTunnels,桌面端左栏列表用) */
+export interface AdbBridgeTunnel {
+  id: string;
+  name: string;
+  host: string;
+  user: string;
+  sshPort?: string | number;
+  bindPort?: string | number;
+  keyPath?: string;
 }
 
 export interface AdbBridgeTunnelStatus {
@@ -364,6 +376,8 @@ export interface WindowAPI {
   windowMaximize: () => void;
   windowClose: () => void;
   windowHide: () => void;
+  /** Control API `window:switchTab` → 渲染进程切主导航页 */
+  onWindowSwitchTab?: (cb: (tab: string) => void) => void;
 
   // Background / startup mode (tray, auto-launch)
   startupGetConfig: () => Promise<StartupConfig>;
@@ -383,6 +397,8 @@ export interface WindowAPI {
   mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number }) => Promise<void>;
 
   // Android
+  androidConnect: (connId: string, deviceId: string) => Promise<void>;
+  androidDisconnect: (connId: string) => Promise<void>;
   androidGetLocalIp: () => Promise<{ ok: boolean; ips?: { name: string; ip: string; netmask: string; mac: string }[]; error?: string }>;
   androidGetLocalIpForTarget: (targetIp: string) => Promise<{ ok: boolean; localIp?: string; interface?: string; error?: string }>;
   androidScanNetwork: (options?: { timeout?: number; targetIp?: string; port?: number }) => Promise<{
@@ -412,6 +428,9 @@ export interface WindowAPI {
   adbBridgeStart: (cfg: AdbBridgeTunnelCfg) => Promise<{ ok: boolean; error?: string; pid?: number; bindPort?: number; host?: string; user?: string }>;
   adbBridgeStop: () => Promise<{ ok: boolean; stopped?: boolean }>;
   adbBridgeTunnelStatus: () => Promise<AdbBridgeTunnelStatus>;
+  adbBridgeListTunnels: () => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
+  adbBridgeSaveTunnel: (tunnel: AdbBridgeTunnel) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
+  adbBridgeDeleteTunnel: (id: string) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
 
   // FTP
   ftpConnect: (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
@@ -424,6 +443,20 @@ export interface WindowAPI {
   ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
   ftpDownload: (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
+
+  // SSH 路径跟随 / 统一工作区
+  sshFollowDir: (connId: string) => Promise<{ ok: boolean; path?: string; entries?: SshFileEntry[] | null; error?: string }>;
+  sshFollowCd: (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
+  onSshDirChanged: (cb: (payload: { connId: string; path: string; entries: SshFileEntry[] | null; error?: string }) => void) => void;
+  followPathGetConfig: () => Promise<{ enabled: boolean }>;
+  followPathSetConfig: (cfg: { enabled: boolean }) => Promise<{ enabled: boolean }>;
+  workspaceGetConfig: () => Promise<{ root: string; items: WorkspaceItems; paths: WorkspacePaths }>;
+  workspaceSetConfig: (cfg: { root: string; items?: Partial<WorkspaceItems> }) => Promise<{ root: string; items: WorkspaceItems; paths: WorkspacePaths }>;
+  workspaceSaveScreenshot: (base64: string) => Promise<{ ok: boolean; file?: string; error?: string }>;
+  configGetPath: () => Promise<{ path: string; exists: boolean }>;
+  configOpen: () => Promise<{ ok: boolean; error?: string | null }>;
+  uiGetConfig: () => Promise<{ zoom?: number | null }>;
+  uiSetConfig: (cfg: { zoom?: number | null }) => Promise<{ zoom?: number | null }>;
 
   // IR Storage
   irLoad: () => Promise<unknown>;

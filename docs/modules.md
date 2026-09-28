@@ -9,7 +9,7 @@
 | 模块 | 行号 | 职责 |
 |------|------|------|
 | 密码加密 | ~29-75 | AES-256-GCM 加密连接密码（密钥派生：机器信息） |
-| 配置管理 | ~78-114 | `config.json` 读写（Control API、MCP、截图模式、日志） |
+| 配置管理 | ~78-114 | `config.yaml` 读写（Control API、MCP、截图模式、日志、工作区、UI） |
 | node-pty 懒加载 | ~133-151 | `ensureNodePty()` 首次使用时加载，避免启动开销 |
 | ControlService | ~153-165 | 平台控制服务初始化（Mouse/Keyboard/Screen） |
 | IPC handler | ~168-401 | 全部 40+ 个 ipcMain.handle 注册 |
@@ -213,15 +213,21 @@ currentTime: string         // 状态栏时间（30s 刷新）
 ```
 Container (flex column, height: 100vh)
 ├── TitleBar (36px) — Logo + 菜单栏 + 窗口控制按钮
-├── TabBar (35px) — 协议切换
+├── NavRow (38px) — 协议/页面主导航(Ssh/Serial/PS/Bash/WS/Android/FTP/ADB Bridge/IR/预设/日志/Settings)
 ├── Content (flex: 1)
-│   ├── Sidebar (220px, conditional) — 连接列表 + 搜索
+│   ├── Sidebar (260px, 仅会话型/资源型页面) — 按类型渲染资源列表:
+│   │   ssh/serial/ps/cmd/ws/ftp → 连接配置列表 + 搜索
+│   │   android → AndroidDeviceSidebar(设备发现/USB/LAN/手动IP/自动扫描)
+│   │   ir → IRDeviceSidebar(视图导航 + 已配置设备 + 设备发现)
+│   │   adb-bridge → AdbBridgeSidebar(已保存隧道列表)
 │   └── MainArea (flex: 1)
-│       ├── TabBar (40px) — 连接 Tab
-│       ├── TerminalPanel (始终挂载)
-│       └── AndroidPage / IRPage / Settings (条件显示)
+│       ├── 全局会话标签栏(Editor Tabs,跨类型:SSH/FTP/Android 设备/IR 遥控器)
+│       ├── TerminalPanel (始终挂载,display:none 保活)
+│       └── AndroidPage / FtpPage / IRPage / AdbBridgePage / Settings (条件显示)
 └── StatusBar (22px)
 ```
+
+> 全屏页(Settings / 日志 / 预设)无左栏无标签;会话页切换只翻显隐不重建(keep-alive)。
 
 ### 主题颜色 token
 
@@ -241,18 +247,22 @@ border: '#3C3C3C', borderLight: '#2D2D2D'
 
 ---
 
-## 7. Android 页面 (`components/AndroidPage.tsx`)
+## 7. Android 页面 (`store/androidStore.ts` + `components/AndroidDeviceSidebar.tsx` / `AndroidPage.tsx`)
 
-**职责：** ADB 设备发现、连接、截图、控制
+**职责：** ADB 设备发现、连接、截图、控制。
+
+状态收口到 `androidStore`(zustand,唯一数据源),左栏 `AndroidDeviceSidebar` 负责
+设备发现/列表/连接,右区 `AndroidPage` 只渲染活动会话(工具栏/截图/方向键/QuickKeys),
+会话标签在全局标签栏(workspaceStore 镜像,kind='android')——不再有页面内自绘双栏。
 
 | 功能 | 说明 |
 |------|------|
 | USB 设备扫描 | `adb devices` |
-| LAN 设备发现 | 扫描 5555 端口 |
-| 设备截图 | 自动刷新 |
-| 触摸控制 | 点击、滑动、文本输入、按键 |
-| Activity/包名 | 页面信息获取 |
+| LAN 设备发现 | 扫描 5555 端口,自动扫描无设备 5s / 有设备 60s |
+| 设备截图 | 自动刷新(0/1s/3s/5s/10s) |
+| 触摸控制 | 点击、滑动、按键 |
 | D-pad 控制 | 上/下/左/右/确认 |
+| 保存截图 | 写入统一工作区 screenshots 目录 |
 
 ### 设备状态
 
@@ -262,9 +272,14 @@ type AndroidDeviceStatus = 'connected' | 'disconnected' | 'connecting' | 'discov
 
 ---
 
-## 8. IR 页面 (`components/IRPage.tsx`)
+## 8. IR 页面 (`components/IRDeviceSidebar.tsx` + `IRPage.tsx`)
 
-**职责：** 红外设备管理、指令库、序列下发
+**职责：** 红外设备管理、指令库、序列下发。
+
+左栏 `IRDeviceSidebar` = 视图导航(遥控器/指令库/序列/类型配置)+ 已配置设备列表
+(点击即打开该设备的遥控器会话标签)+ 设备发现(ADB/串口/局域网)。右区 `IRPage`
+'remote' 视图渲染当前激活 IR 会话的命令按钮网格,管理视图保留原 CRUD。设备可同时
+接入多个,各占一个全局标签(kind='ir')。
 
 ```typescript
 IRData = {
@@ -274,6 +289,17 @@ IRData = {
   sequences: IRSequence[]        // 序列（多指令+延时组合）
 }
 ```
+
+---
+
+## 8b. ADB Bridge(`components/AdbBridgeSettings.tsx` 嵌入 Settings)
+
+**职责：** 把本机 adb server 经 SSH 反向隧道暴露给远程 Linux。
+
+原独立导航页迁入 Settings(占用单独页面不划算),以区块形式内嵌:左侧
+`AdbBridgeSidebar` = 已保存隧道列表(`data.adbTunnels`,config.yaml 持久化,
+运行中绿点);右侧 `AdbBridgePage` = 选中隧道详情(本机 adb server 状态 + 设备
+列表 + Linux 用法 + SSH 隧道表单 + 建立/断开 + 保存配置)。配置对象与运行态分离。
 
 ---
 
@@ -313,14 +339,15 @@ uc status
 
 ## 11. 配置文件路径
 
+> 2026-09 起配置收口到单一 `config.yaml`(设置 + 连接 + 用户数据都在一个文件,应用更新不动它)。
+> 旧的 `config.json` / `connections.json` / `commands.json` / `ir-data.json` 仅首次运行时一次性迁移,之后不再读写。
+
 | 键 | 路径 |
 |----|------|
 | 配置目录 | `~/.seelelink/` |
-| config.json | `~/.seelelink/config.json` |
-| connections.json | `~/.seelelink/connections.json` |
-| commands.json | `~/.seelelink/commands.json` |
-| ir-data.json | `~/.seelelink/ir-data.json` |
+| **统一配置** | `~/.seelelink/config.yaml` — `settings`(应用设置)+ `connections`(连接,密码 AES-256-GCM 加密)+ `data`(`commands` / `ir` / `plugins` / `adbTunnels` 命名空间) |
 | electron.log | `~/.seelelink/electron.log` |
 | debug.log | `~/.seelelink/debug.log` |
 | 会话日志 | `~/.seelelink/logs/<Type>/` |
+| 统一工作区 | `~/.seelelink/workspace/`(logs / ftp / tmp / screenshots 子目录,可独立配置) |
 | 插件目录 | `~/.seelelink/plugins/<id>/` |

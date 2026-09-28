@@ -1,24 +1,26 @@
 /**
- * IRPage - 红外控制页面
+ * IRPage - 红外控制右内容区
  *
- * 四 Tab 架构：
- * - 设备管理：设备发现 + 连接 + 控制面板
- * - 指令库：全局命令配置（按设备类型）
- * - 序列：命令序列管理
- * - 类型配置：设备类型管理
+ * 全局左栏(IRDeviceSidebar)承载:已保存设备列表 + 设备发现 + 视图导航
+ * (遥控器/指令库/序列/类型配置);本组件只渲染右侧内容:
+ * - remote 视图:当前激活的 IR 设备会话遥控器(命令按钮网格 + 发送状态)
+ * - commands / sequences / types:三个数据管理视图(CRUD)
+ * 打开的 IR 设备会话标签在全局标签栏(workspaceStore,kind='ir')。
  */
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { useTheme, textColorForBg } from '../themes';
-import { RefreshCw, Search, Globe, Cable, Smartphone, List, Play, Settings, Loader } from 'lucide-react';
-import type { IRDevice, IRCommandDef, IRDeviceType, IRSequence, IRData, ComPortInfo } from '../types';
+import { Play, Smartphone } from 'lucide-react';
+import type { IRDevice, IRCommandDef, IRDeviceType, IRSequence, IRData } from '../types';
 import type { Theme } from '../themes/types';
+import { useWorkspaceStore } from '../store/workspaceStore';
+
+export type IRView = 'remote' | 'commands' | 'sequences' | 'types';
 
 interface IRPageProps {
   irData: IRData;
   onIrDataChange: (data: IRData) => void;
+  view: IRView;
 }
-
-type IRTab = 'devices' | 'commands' | 'sequences' | 'types';
 
 // Helper: get effective commands for a device (type commands + device custom commands)
 function getDeviceCommands(device: IRDevice, data: IRData): IRCommandDef[] {
@@ -27,30 +29,17 @@ function getDeviceCommands(device: IRDevice, data: IRData): IRCommandDef[] {
   return [...typeCmds, ...customCmds];
 }
 
-export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataChange }) => {
+export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataChange, view }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
 
-  // ── State ──────────────────────────────────────────────────────────────
-  const [activeTab, setActiveTab] = useState<IRTab>('devices');
   const [data, setData] = useState<IRData>(initialData);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
 
-  // Discovery state
-  const [scanning, setScanning] = useState(false);
-  const [adbDevices, setAdbDevices] = useState<string[]>([]);
-  const [serialPorts, setSerialPorts] = useState<string[]>([]);
-  const [lanScanProgress, setLanScanProgress] = useState('');
-  const [lanDiscovered, setLanDiscovered] = useState<string[]>([]);
-  const [lanScanning, setLanScanning] = useState(false);
-
-  // Modal state
-  const [showAddDevice, setShowAddDevice] = useState(false);
+  // Modal state(设备添加的 Modal 在左栏 IRDeviceSidebar)
   const [showAddCommand, setShowAddCommand] = useState(false);
   const [showAddType, setShowAddType] = useState(false);
   const [showAddSequence, setShowAddSequence] = useState(false);
   const [editingCommand, setEditingCommand] = useState<IRCommandDef | null>(null);
-  const [editingDevice, setEditingDevice] = useState<IRDevice | null>(null);
   const [editingType, setEditingType] = useState<IRDeviceType | null>(null);
 
   const [sending, setSending] = useState(false);
@@ -66,79 +55,6 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
     setData(newData);
     onIrDataChange(newData);
   }, [onIrDataChange]);
-
-  // ── Discovery ─────────────────────────────────────────────────────────
-  const scanAdbDevices = useCallback(async () => {
-    setScanning(true);
-    setStatus('扫描 ADB 设备...');
-    try {
-      const result = await window.electronAPI?.execAdb(['devices']);
-      if (result?.ok) {
-        const lines = result.stdout.split('\n').filter((l: string) => l.trim() && !l.includes('List of devices'));
-        const deviceIds = lines
-          .map((l: string) => l.trim().split(/\s+/)[0])
-          .filter((id: string) => id && !id.includes('*'));
-        setAdbDevices(deviceIds);
-        setStatus(`发现 ${deviceIds.length} 个 ADB 设备`);
-      } else {
-        setStatus('ADB 扫描失败');
-      }
-    } catch {
-      setStatus('ADB 不可用');
-    } finally {
-      setScanning(false);
-    }
-  }, []);
-
-  const scanSerialPorts = useCallback(async () => {
-    try {
-      const ports = await window.electronAPI?.serialList();
-      setSerialPorts(ports?.map((p: ComPortInfo) => p.path) || []);
-    } catch {
-      setSerialPorts([]);
-    }
-  }, []);
-
-  const scanLanDevices = useCallback(async () => {
-    setLanScanning(true);
-    setLanScanProgress('正在扫描局域网...');
-    setLanDiscovered([]);
-    try {
-      const result = await window.electronAPI?.androidScanNetwork({ timeout: 2000 });
-      if (result?.ok) {
-        const discovered = result.devices.map((d) => d.id);
-        setLanDiscovered(discovered);
-        setLanScanProgress(`发现 ${discovered.length} 个设备 (扫描了 ${result.scanned || 0} 个IP)`);
-      } else {
-        setLanScanProgress(result?.error || '扫描失败');
-      }
-    } catch {
-      setLanScanProgress('扫描异常');
-    } finally {
-      setLanScanning(false);
-    }
-  }, []);
-
-  // ── Device CRUD ───────────────────────────────────────────────────────
-  const selectedDevice = data.devices.find(d => d.id === selectedDeviceId) || null;
-
-  const addDevice = useCallback((device: IRDevice) => {
-    const newDevice: IRDevice = { ...device, id: `ir-${Date.now()}` };
-    updateData({ ...data, devices: [...data.devices, newDevice] });
-    setSelectedDeviceId(newDevice.id);
-    setShowAddDevice(false);
-    setStatus(`已添加设备: ${device.name}`);
-  }, [data, updateData]);
-
-  const updateDevice = useCallback((device: IRDevice) => {
-    updateData({ ...data, devices: data.devices.map(d => d.id === device.id ? device : d) });
-  }, [data, updateData]);
-
-  const deleteDevice = useCallback((id: string) => {
-    updateData({ ...data, devices: data.devices.filter(d => d.id !== id) });
-    if (selectedDeviceId === id) setSelectedDeviceId(null);
-    setStatus('设备已删除');
-  }, [data, updateData, selectedDeviceId]);
 
   // ── Command CRUD ──────────────────────────────────────────────────────
   const addCommand = useCallback((cmd: IRCommandDef) => {
@@ -185,10 +101,6 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
     const newSeq: IRSequence = { ...seq, id: `seq-${Date.now()}` };
     updateData({ ...data, sequences: [...data.sequences, newSeq] });
     setShowAddSequence(false);
-  }, [data, updateData]);
-
-  const updateSequence = useCallback((seq: IRSequence) => {
-    updateData({ ...data, sequences: data.sequences.map(s => s.id === seq.id ? seq : s) });
   }, [data, updateData]);
 
   const deleteSequence = useCallback((id: string) => {
@@ -264,17 +176,20 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
   }, [sending, data.commands]);
 
   // ── Get device commands ───────────────────────────────────────────────
-  const getDeviceCommands = useCallback((device: IRDevice): IRCommandDef[] => {
-    const typeCmds = data.commands.filter(c => !c.deviceTypeId || c.deviceTypeId === device.deviceTypeId);
-    const customCmds = device.customCommands || [];
-    return [...typeCmds, ...customCmds];
-  }, [data.commands]);
+  const getDeviceCommandsFor = useCallback((device: IRDevice): IRCommandDef[] => {
+    return getDeviceCommands(device, data);
+  }, [data]);
+
+  // ── 当前激活的 IR 会话(全局标签栏里点击某个设备标签即切换到这里)──
+  const sessions = useWorkspaceStore(s => s.sessions);
+  const activeKey = useWorkspaceStore(s => s.activeKey);
+  const irSessions = sessions.filter(s => s.kind === 'ir');
+  const activeIrSession = irSessions.find(s => s.key === activeKey) || irSessions[irSessions.length - 1] || null;
+  const activeDevice = activeIrSession ? data.devices.find(d => d.id === activeIrSession.connId) || null : null;
 
   // ── Layout helpers ────────────────────────────────────────────────────
-  // btnTextColor: auto-contrasting text color based on background luminance
   const btnTextColor = (bg: string) => textColorForBg(bg);
 
-  // coloredBtn: helper for buttons with colored backgrounds
   const coloredBtn = (bg: string, extra?: React.CSSProperties) => ({
     padding: '6px 12px', background: bg, color: btnTextColor(bg),
     border: '1px solid transparent', borderRadius: 4, cursor: 'pointer', fontSize: 12, ...extra,
@@ -298,17 +213,9 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
     marginBottom: 8,
   };
 
-  // ── Render: Tab Bar ───────────────────────────────────────────────────
-  const tabItems: { id: IRTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'devices', label: '设备管理', icon: <Smartphone size={14} style={{ verticalAlign: 'middle' }} /> },
-    { id: 'commands', label: '指令库', icon: <List size={14} style={{ verticalAlign: 'middle' }} /> },
-    { id: 'sequences', label: '序列', icon: <Play size={14} style={{ verticalAlign: 'middle' }} /> },
-    { id: 'types', label: '类型配置', icon: <Settings size={14} style={{ verticalAlign: 'middle' }} /> },
-  ];
-
-  // ── Render: Device Commands Panel ────────────────────────────────────
+  // ── Render: Device Commands Panel(遥控器) ──────────────────────────
   const renderCommandsPanel = (device: IRDevice) => {
-    const cmds = getDeviceCommands(device);
+    const cmds = getDeviceCommandsFor(device);
     const type = data.deviceTypes.find(t => t.id === device.deviceTypeId);
 
     return (
@@ -343,7 +250,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
             </button>
           ))}
           {cmds.length === 0 && (
-            <div style={{ color: colors.textTertiary, fontSize: 12 }}>
+            <div style={{ color: colors.textTertiary, fontSize: 12, textAlign: 'center', width: '100%', padding: 24 }}>
               该设备类型暂无命令，请到「指令库」添加
             </div>
           )}
@@ -352,364 +259,190 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
     );
   };
 
-  // ── Render: Tab Content ────────────────────────────────────────────────
-  const renderContent = () => {
-    switch (activeTab) {
-      case 'devices':
-        return (
-          <div style={{ display: 'flex', height: '100%' }}>
-            {/* Left: Discovery */}
-            <div style={{ width: 300, borderRight: `1px solid ${colors.border}`, display: 'flex', flexDirection: 'column', background: colors.bgSecondary }}>
-              <div style={{ padding: '10px 16px', borderBottom: `1px solid ${colors.border}` }}>
-                <div style={{ fontWeight: 600, fontSize: 13, marginBottom: 8, color: colors.text }}>设备发现</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <button onClick={scanAdbDevices} disabled={scanning} style={{ ...btnStyle, background: colors.primary, color: btnTextColor(colors.primary) }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{scanning ? '...' : <><RefreshCw size={13} style={{ verticalAlign: 'middle' }} /> 扫描 ADB 设备</>}</span>
-                  </button>
-                  <button onClick={scanSerialPorts} style={{ ...btnStyle }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Cable size={13} style={{ verticalAlign: 'middle' }} /> 扫描串口</span>
-                  </button>
-                  <button onClick={scanLanDevices} disabled={lanScanning} style={{ ...btnStyle, background: lanScanning ? colors.textTertiary : colors.success, color: btnTextColor(lanScanning ? colors.textTertiary : colors.success) }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}><Globe size={13} style={{ verticalAlign: 'middle' }} /> {lanScanning ? '扫描中...' : '局域网发现'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* ADB Devices */}
-              {adbDevices.length > 0 && (
-                <div style={{ padding: '8px 16px', borderBottom: `1px solid ${colors.border}` }}>
-                  <div style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 6, fontWeight: 500 }}>🔗 ADB 设备</div>
-                  {adbDevices.map(id => {
-                    const existing = data.devices.find(d => d.adbDeviceId === id);
-                    return (
-                      <div key={id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
-                        <span style={{ fontSize: 12, color: colors.text, fontFamily: 'monospace' }}>{id}</span>
-                        {existing ? (
-                          <span style={{ fontSize: 10, color: colors.success }}>已添加</span>
-                        ) : (
-                          <button
-                            onClick={() => { scanAdbDevices(); setShowAddDevice(true); }}
-                            style={coloredBtn(colors.primary, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}
-                          >+ 添加</button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Serial Ports */}
-              {serialPorts.length > 0 && (
-                <div style={{ padding: '8px 16px', borderBottom: `1px solid ${colors.border}` }}>
-                  <div style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 6, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 4 }}><Cable size={11} style={{ verticalAlign: 'middle' }} /> 串口</div>
-                  {serialPorts.map(port => {
-                    const existing = data.devices.find(d => d.port === port);
-                    return (
-                      <div key={port} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
-                        <span style={{ fontSize: 12, color: colors.text, fontFamily: 'monospace' }}>{port}</span>
-                        {existing ? (
-                          <span style={{ fontSize: 10, color: colors.success }}>已添加</span>
-                        ) : (
-                          <button
-                            onClick={() => { scanSerialPorts(); setShowAddDevice(true); }}
-                            style={coloredBtn(colors.primary, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}
-                          >+ 添加</button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* LAN Discovered */}
-              {lanDiscovered.length > 0 && (
-                <div style={{ padding: '8px 16px', borderBottom: `1px solid ${colors.border}` }}>
-                  <div style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 6, fontWeight: 500, display: 'flex', alignItems: 'center', gap: 4 }}><Globe size={11} style={{ verticalAlign: 'middle' }} /> 局域网</div>
-                  {lanDiscovered.map(id => {
-                    const existing = data.devices.find(d => d.adbDeviceId === id);
-                    return (
-                      <div key={id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '4px 0' }}>
-                        <span style={{ fontSize: 12, color: colors.text, fontFamily: 'monospace' }}>{id}</span>
-                        {existing ? (
-                          <span style={{ fontSize: 10, color: colors.success }}>已添加</span>
-                        ) : (
-                          <button
-                            onClick={() => { setShowAddDevice(true); }}
-                            style={coloredBtn(colors.success, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}
-                          >+ 连接</button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* LAN Scan Progress */}
-              {lanScanProgress && lanScanning && (
-                <div style={{ padding: '8px 16px', borderBottom: `1px solid ${colors.border}`, fontSize: 11, color: colors.primary }}>
-                  <Loader size={11} style={{ verticalAlign: 'middle', animation: 'spin 1s linear infinite' }} /> {lanScanProgress}
-                </div>
-              )}
-
-              {/* Status */}
-              {status && (
-                <div style={{ padding: '6px 16px', borderBottom: `1px solid ${colors.border}`, fontSize: 11, color: colors.textSecondary }}>
-                  {status}
-                </div>
-              )}
-
-              {/* Add Device Button */}
-              <div style={{ padding: '12px 16px', marginTop: 'auto' }}>
-                <button
-                  onClick={() => setShowAddDevice(true)}
-                  style={coloredBtn(colors.primary, { width: '100%', padding: '8px 12px', fontSize: 13 })}
-                >
-                  + 添加设备
-                </button>
-              </div>
-            </div>
-
-            {/* Right: Device List + Control */}
-            <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              {/* Device List */}
-              <div style={{ padding: 12, borderBottom: `1px solid ${colors.border}`, overflow: 'auto', maxHeight: 240 }}>
-                <div style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 8, fontWeight: 500 }}>
-                  已配置设备 ({data.devices.length})
-                </div>
-                {data.devices.length === 0 ? (
-                  <div style={{ color: colors.textTertiary, fontSize: 12, textAlign: 'center', padding: 20 }}>
-                    暂无设备，请从左侧添加
-                  </div>
-                ) : (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {data.devices.map(device => {
-                      const type = data.deviceTypes.find(t => t.id === device.deviceTypeId);
-                      return (
-                        <div
-                          key={device.id}
-                          onClick={() => setSelectedDeviceId(device.id)}
-                          style={{
-                            padding: '8px 14px',
-                            background: selectedDeviceId === device.id ? colors.primary : colors.bgTertiary,
-                            border: `1px solid ${selectedDeviceId === device.id ? colors.primary : colors.border}`,
-                            borderRadius: 6,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 2,
-                            minWidth: 120,
-                          }}
-                        >
-                          <div style={{ fontSize: 12, fontWeight: 500, color: btnTextColor(selectedDeviceId === device.id ? colors.primary : colors.bgTertiary) }}>{device.name}</div>
-                          <div style={{ fontSize: 10, color: selectedDeviceId === device.id ? 'rgba(255,255,255,0.8)' : colors.textSecondary }}>
-                            {type?.name || '未分类'} • {device.connectionType === 'usb-serial' ? '串口' : 'ADB'}
-                          </div>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); deleteDevice(device.id); }}
-                            style={coloredBtn(colors.error, { fontSize: 10, padding: '1px 6px', borderRadius: 3, marginTop: 4, alignSelf: 'flex-start' })}
-                          >删除</button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Control Panel */}
-              <div style={{ flex: 1, padding: 16, overflow: 'auto' }}>
-                {selectedDevice ? (
-                  renderCommandsPanel(selectedDevice)
-                ) : (
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: colors.textTertiary }}>
-                    点击左侧设备进行控制
-                  </div>
-                )}
-              </div>
-            </div>
+  // ── Render: Views ────────────────────────────────────────────────────
+  const renderRemote = () => {
+    if (!activeIrSession) {
+      return (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: colors.textTertiary }}>
+          <Smartphone size={56} style={{ marginBottom: 16, opacity: 0.3 }} />
+          <div style={{ fontSize: 16, marginBottom: 8, color: colors.textSecondary }}>打开一个 IR 设备遥控器</div>
+          <div style={{ fontSize: 12, color: colors.textTertiary }}>
+            从左侧「已配置设备」选择设备，每个设备一个遥控器标签
           </div>
-        );
-
-      case 'commands':
-        return (
-          <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <div>
-                <h3 style={{ margin: 0, color: colors.text }}>指令库</h3>
-                <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
-                  全局命令库，按设备类型分组。设备关联类型后自动获得对应命令。
-                </p>
-              </div>
-              <button onClick={() => setShowAddCommand(true)} style={coloredBtn(colors.primary)}>+ 添加指令</button>
-            </div>
-            {data.deviceTypes.map(dt => {
-              const cmds = data.commands.filter(c => c.deviceTypeId === dt.id || !c.deviceTypeId);
-              if (cmds.length === 0) return null;
-              return (
-                <div key={dt.id} style={{ marginBottom: 20 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, color: colors.textSecondary, marginBottom: 8 }}>{dt.name} ({dt.category})</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                    {cmds.map(cmd => (
-                      <div
-                        key={cmd.id}
-                        style={{
-                          padding: '8px 14px',
-                          background: colors.bgSecondary,
-                          border: `1px solid ${colors.border}`,
-                          borderRadius: 6,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                          minWidth: 140,
-                        }}
-                      >
-                        <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>{cmd.name}</div>
-                        <div style={{ fontSize: 10, color: colors.textSecondary }}>{cmd.description || cmd.pattern || '—'}</div>
-                        <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                          <button onClick={() => setEditingCommand(cmd)} style={{ fontSize: 10, padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: 'none', borderRadius: 3, cursor: 'pointer' }}>编辑</button>
-                          <button onClick={() => deleteCommand(cmd.id)} style={coloredBtn(colors.error, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}>删除</button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        );
-
-      case 'sequences':
-        return (
-          <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <div>
-                <h3 style={{ margin: 0, color: colors.text }}>指令序列</h3>
-                <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
-                  创建序列，配置多个命令的执行顺序和间隔。
-                </p>
-              </div>
-              <button onClick={() => setShowAddSequence(true)} style={coloredBtn(colors.primary)}>+ 创建序列</button>
-            </div>
-            {data.sequences.length === 0 ? (
-              <div style={{ textAlign: 'center', color: colors.textTertiary, padding: 40, fontSize: 13 }}>暂无序列</div>
-            ) : (
-              data.sequences.map(seq => {
-                const device = data.devices.find(d => d.id === seq.deviceId);
-                return (
-                  <div key={seq.id} style={cardStyle}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <div style={{ fontWeight: 500, color: colors.text }}>{seq.name}</div>
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        {device && (
-                          <button
-                            onClick={() => sendSequence(seq, device)}
-                            disabled={sending}
-                            style={{ ...btnStyle, background: colors.success, color: btnTextColor(colors.success), opacity: sending ? 0.5 : 1 }}
-                          ><Play size={12} style={{ marginRight: 4 }} />执行</button>
-                        )}
-                        <button onClick={() => deleteSequence(seq.id)} style={coloredBtn(colors.error, { padding: '6px 12px', fontSize: 12 })}>删除</button>
-                      </div>
-                    </div>
-                    <div style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 8 }}>
-                      设备: {device?.name || '未知'}
-                    </div>
-                    <div style={{ fontSize: 11, color: colors.textTertiary }}>
-                      {seq.steps.map((step, i) => {
-                        const cmd = data.commands.find(c => c.id === step.commandId);
-                        return (
-                          <span key={i}>
-                            {cmd?.name || '未知'}
-                            {step.delayMs > 0 && <span style={{ color: colors.primary }}> (+{step.delayMs}ms)</span>}
-                            {i < seq.steps.length - 1 && ' → '}
-                          </span>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        );
-
-      case 'types':
-        return (
-          <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <div>
-                <h3 style={{ margin: 0, color: colors.text }}>类型配置</h3>
-                <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
-                  设备类型定义，每个类型关联一组默认命令。
-                </p>
-              </div>
-              <button onClick={() => setShowAddType(true)} style={coloredBtn(colors.primary)}>+ 添加类型</button>
-            </div>
-            {data.deviceTypes.map(dt => {
-              const cmdCount = data.commands.filter(c => c.deviceTypeId === dt.id).length;
-              const deviceCount = data.devices.filter(d => d.deviceTypeId === dt.id).length;
-              return (
-                <div key={dt.id} style={cardStyle}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
-                    <div>
-                      <div style={{ fontWeight: 500, color: colors.text }}>{dt.name}</div>
-                      <div style={{ fontSize: 11, color: colors.textSecondary }}>{dt.category} • {cmdCount} 个命令 • {deviceCount} 个设备</div>
-                      {dt.description && <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>{dt.description}</div>}
-                    </div>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button onClick={() => setEditingType(dt)} style={{ ...btnStyle, fontSize: 11 }}>编辑</button>
-                      <button onClick={() => deleteType(dt.id)} style={coloredBtn(colors.error, { fontSize: 11, padding: '6px 12px' })}>删除</button>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        );
+        </div>
+      );
     }
+    if (!activeDevice) {
+      return (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: colors.textTertiary }}>
+          <Smartphone size={56} style={{ marginBottom: 16, opacity: 0.3 }} />
+          <div style={{ fontSize: 16, marginBottom: 8, color: colors.textSecondary }}>设备已被删除</div>
+          <div style={{ fontSize: 12, color: colors.textTertiary }}>请在左侧重新选择设备，或关闭该标签</div>
+        </div>
+      );
+    }
+    return (
+      <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
+          <Smartphone size={16} style={{ color: colors.primary, flexShrink: 0 }} />
+          <span style={{ fontSize: 15, fontWeight: 600, color: colors.text }}>{activeDevice.name}</span>
+          <span style={{ fontSize: 11, color: colors.textSecondary, background: colors.bgTertiary, padding: '2px 8px', borderRadius: 10 }}>
+            {activeDevice.connectionType === 'usb-serial' ? 'USB 串口' : 'ADB'}
+          </span>
+          {activeDevice.port && <span style={{ fontSize: 11, color: colors.textTertiary }}>端口: {activeDevice.port}</span>}
+          {activeDevice.adbDeviceId && <span style={{ fontSize: 11, color: colors.textTertiary, fontFamily: 'monospace' }}>{activeDevice.adbDeviceId}</span>}
+        </div>
+        {renderCommandsPanel(activeDevice)}
+        {status && (
+          <div style={{ marginTop: 16, fontSize: 12, color: colors.textSecondary, borderTop: `1px solid ${colors.border}`, paddingTop: 10 }}>
+            {status}
+          </div>
+        )}
+      </div>
+    );
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: colors.bg, color: colors.text }}>
-      {/* Tab Bar */}
-      <div style={{ display: 'flex', borderBottom: `1px solid ${colors.border}`, background: colors.bgSecondary }}>
-        {tabItems.map(tab => (
-          <button
-            key={tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            style={{
-              padding: '10px 20px',
-              background: activeTab === tab.id ? colors.primary : 'transparent',
-              color: colors.text,
-              border: 'none',
-              borderBottom: activeTab === tab.id ? `2px solid ${colors.primary}` : '2px solid transparent',
-              cursor: 'pointer',
-              fontSize: 13,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center' }}>{tab.icon}</span>
-            <span>{tab.label}</span>
-          </button>
-        ))}
+  const renderCommandsView = () => (
+    <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <div>
+          <h3 style={{ margin: 0, color: colors.text }}>指令库</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
+            全局命令库，按设备类型分组。设备关联类型后自动获得对应命令。
+          </p>
+        </div>
+        <button onClick={() => setShowAddCommand(true)} style={coloredBtn(colors.primary)}>+ 添加指令</button>
       </div>
+      {data.deviceTypes.map(dt => {
+        const cmds = data.commands.filter(c => c.deviceTypeId === dt.id || !c.deviceTypeId);
+        if (cmds.length === 0) return null;
+        return (
+          <div key={dt.id} style={{ marginBottom: 20 }}>
+            <div style={{ fontSize: 13, fontWeight: 600, color: colors.textSecondary, marginBottom: 8 }}>{dt.name} ({dt.category})</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {cmds.map(cmd => (
+                <div
+                  key={cmd.id}
+                  style={{
+                    padding: '8px 14px',
+                    background: colors.bgSecondary,
+                    border: `1px solid ${colors.border}`,
+                    borderRadius: 6,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 2,
+                    minWidth: 140,
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>{cmd.name}</div>
+                  <div style={{ fontSize: 10, color: colors.textSecondary }}>{cmd.description || cmd.pattern || '—'}</div>
+                  <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
+                    <button onClick={() => setEditingCommand(cmd)} style={{ fontSize: 10, padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: 'none', borderRadius: 3, cursor: 'pointer' }}>编辑</button>
+                    <button onClick={() => deleteCommand(cmd.id)} style={coloredBtn(colors.error, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}>删除</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 
-      {/* Content */}
-      <div style={{ flex: 1, overflow: 'hidden' }}>
-        {renderContent()}
+  const renderSequencesView = () => (
+    <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <div>
+          <h3 style={{ margin: 0, color: colors.text }}>指令序列</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
+            创建序列，配置多个命令的执行顺序和间隔。
+          </p>
+        </div>
+        <button onClick={() => setShowAddSequence(true)} style={coloredBtn(colors.primary)}>+ 创建序列</button>
       </div>
+      {data.sequences.length === 0 ? (
+        <div style={{ textAlign: 'center', color: colors.textTertiary, padding: 40, fontSize: 13 }}>暂无序列</div>
+      ) : (
+        data.sequences.map(seq => {
+          const device = data.devices.find(d => d.id === seq.deviceId);
+          return (
+            <div key={seq.id} style={cardStyle}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div style={{ fontWeight: 500, color: colors.text }}>{seq.name}</div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {device && (
+                    <button
+                      onClick={() => sendSequence(seq, device)}
+                      disabled={sending}
+                      style={{ ...btnStyle, background: colors.success, color: btnTextColor(colors.success), opacity: sending ? 0.5 : 1 }}
+                    ><Play size={12} style={{ marginRight: 4 }} />执行</button>
+                  )}
+                  <button onClick={() => deleteSequence(seq.id)} style={coloredBtn(colors.error, { padding: '6px 12px', fontSize: 12 })}>删除</button>
+                </div>
+              </div>
+              <div style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 8 }}>
+                设备: {device?.name || '未知'}
+              </div>
+              <div style={{ fontSize: 11, color: colors.textTertiary }}>
+                {seq.steps.map((step, i) => {
+                  const cmd = data.commands.find(c => c.id === step.commandId);
+                  return (
+                    <span key={i}>
+                      {cmd?.name || '未知'}
+                      {step.delayMs > 0 && <span style={{ color: colors.primary }}> (+{step.delayMs}ms)</span>}
+                      {i < seq.steps.length - 1 && ' → '}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const renderTypesView = () => (
+    <div style={{ padding: 20, overflow: 'auto', height: '100%' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+        <div>
+          <h3 style={{ margin: 0, color: colors.text }}>类型配置</h3>
+          <p style={{ margin: '4px 0 0', fontSize: 12, color: colors.textSecondary }}>
+            设备类型定义，每个类型关联一组默认命令。
+          </p>
+        </div>
+        <button onClick={() => setShowAddType(true)} style={coloredBtn(colors.primary)}>+ 添加类型</button>
+      </div>
+      {data.deviceTypes.map(dt => {
+        const cmdCount = data.commands.filter(c => c.deviceTypeId === dt.id).length;
+        const deviceCount = data.devices.filter(d => d.deviceTypeId === dt.id).length;
+        return (
+          <div key={dt.id} style={cardStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
+              <div>
+                <div style={{ fontWeight: 500, color: colors.text }}>{dt.name}</div>
+                <div style={{ fontSize: 11, color: colors.textSecondary }}>{dt.category} • {cmdCount} 个命令 • {deviceCount} 个设备</div>
+                {dt.description && <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>{dt.description}</div>}
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button onClick={() => setEditingType(dt)} style={{ ...btnStyle, fontSize: 11 }}>编辑</button>
+                <button onClick={() => deleteType(dt.id)} style={coloredBtn(colors.error, { fontSize: 11, padding: '6px 12px' })}>删除</button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  return (
+    <div style={{ flex: 1, overflow: 'hidden', background: colors.bg, color: colors.text }}>
+      {view === 'remote' && renderRemote()}
+      {view === 'commands' && renderCommandsView()}
+      {view === 'sequences' && renderSequencesView()}
+      {view === 'types' && renderTypesView()}
 
       {/* Modals */}
-      {showAddDevice && (
-        <AddDeviceModal
-          data={data}
-          adbDevices={adbDevices}
-          serialPorts={serialPorts}
-          lanDiscovered={lanDiscovered}
-          onAdd={addDevice}
-          onClose={() => setShowAddDevice(false)}
-        />
-      )}
       {showAddCommand && (
         <AddCommandModal
           deviceTypes={data.deviceTypes}
@@ -754,7 +487,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
 // Sub-Modals
 // ============================================================
 
-function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, onAdd, onClose }: {
+export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, onAdd, onClose }: {
   data: IRData;
   adbDevices: string[];
   serialPorts: string[];
@@ -1029,8 +762,6 @@ function inputStyle(theme: Theme): React.CSSProperties {
 }
 
 // Module-level button helper for sub-modals (auto-contrast text on colored bg).
-// Mirrors the component-scoped coloredBtn in IRPage for modules that can't
-// see that closure scope.
 function modalBtn(bg: string, extra?: React.CSSProperties): React.CSSProperties {
   return {
     padding: '6px 12px', background: bg, color: textColorForBg(bg),
