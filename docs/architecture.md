@@ -209,7 +209,7 @@ PluginProcess (src/plugins/PluginProcess.ts) ──► 隔离子进程，最小�
 外部客户端 (OpenClaw / Claude Desktop / 脚本)
         │
         ├── TCP ────────────► Control API Server (9380)
-        │                        └── JSON 命令路由 (controlHandlers.cjs)
+        │                        └── JSON 命令路由 (main.cjs handleControlCommand)
         │
         └── HTTP POST/SSE ──► MCP Server (9381)
                                  └── @modelcontextprotocol/sdk

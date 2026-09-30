@@ -171,6 +171,12 @@ export interface IRCommandDef {
   protocol?: string;
   repeat?: number;
   description?: string;
+  /**
+   * ADB 按键/命令(优先于 pattern 广播):`-s <device>` 之后追加的参数,
+   * 例如 `['shell','input','keyevent','19']`(方向键上)。配置了此项时,
+   * ADB 连接的设备直接执行该命令,不再发 com.irremote.transmit 广播。
+   */
+  adbArgs?: string[];
 }
 
 export interface IRDeviceType {
@@ -204,11 +210,17 @@ export interface IRData {
   sequences: IRSequence[];
 }
 
-// Command buttons
-export interface CommandButton {
+// ── Serial 预设指令按钮 ─────────────────────────────────────────────────
+/** Serial 预设指令按钮:点击后按 lines 逐行发送,每行末尾补回车(与手工回车一致)。
+ *  例如 su ↵ logcat | grep -iE "begonia" → lines: ['su', 'logcat | grep -iE "begonia"'] */
+export interface SerialPresetButton {
   id: string;
-  name: string;
-  commands: string[];
+  /** 按钮显示文字(如 "su" / "logcat") */
+  label: string;
+  /** 指令行:逐行发送,非末行固定补 "\r";末行是否补回车由 sendEnter 控制 */
+  lines: string[];
+  /** 末行发送后是否补回车(默认 true;纯文本粘贴可关掉) */
+  sendEnter?: boolean;
 }
 
 // ── Operation Presets ────────────────────────────────────────────────────
@@ -348,6 +360,8 @@ export interface WindowAPI {
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
   serialList: () => Promise<ComPortInfo[]>;
+  serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
+  serialPresetsSave: (connId: string, presets: SerialPresetButton[]) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   onSerialData: (connId: string, callback: (data: string) => void) => void;
   
   // WebSocket
@@ -368,8 +382,6 @@ export interface WindowAPI {
   saveConnection: (conn: SavedConn) => Promise<void>;
   loadConnections: () => Promise<SavedConn[]>;
   deleteConnection: (id: string) => Promise<void>;
-  saveCommands: (connId: string, commands: CommandButton[]) => Promise<void>;
-  loadCommands: (connId: string) => Promise<CommandButton[]>;
   
   // Window
   windowMinimize: () => void;
@@ -393,8 +405,8 @@ export interface WindowAPI {
   // Settings
   controlApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number } | null>;
   controlApiSetConfig: (cfg: { enabled: boolean; host: string; port: number }) => Promise<void>;
-  mcpApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number } | null>;
-  mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number }) => Promise<void>;
+  mcpApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number; token?: string | null } | null>;
+  mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number; token?: string | null }) => Promise<void>;
 
   // Android
   androidConnect: (connId: string, deviceId: string) => Promise<void>;

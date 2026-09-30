@@ -11,7 +11,7 @@
 | 类别 | 功能 |
 |------|------|
 | **多协议** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
-| **外部控制** | Control API（72 命令，TCP `:9380`）· MCP Server（89 工具，HTTP `:9381`）|
+| **外部控制** | Control API（115 命令，TCP `:9380`）· MCP Server（96 工具，HTTP `:9381`）|
 | **窗口自动化** | 鼠标、键盘、截图、拖拽 — 绝对坐标控制 |
 | **AI 集成** | 原生 MCP/JSON-RPC 2.0 端点，OpenClaw 开箱即用 |
 | **会话日志** | SSH/Serial/PS/Bash/WS 自动日志，ANSI 脱色，缓冲写入 |

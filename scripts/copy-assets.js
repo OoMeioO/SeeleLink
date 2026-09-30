@@ -25,11 +25,6 @@ const terminalSrc = join(root, 'electron/terminal.html');
 const terminalDest = join(dist, 'terminal.html');
 files.push({ src: terminalSrc, dest: terminalDest });
 
-// Copy controlHandlers.cjs to dist-electron
-const controlSrc = join(root, 'electron/controlHandlers.cjs');
-const controlDest = join(dist, 'controlHandlers.cjs');
-files.push({ src: controlSrc, dest: controlDest });
-
 // Copy preload.js to dist-electron
 const preloadSrc = join(root, 'electron/preload.js');
 const preloadDest = join(dist, 'preload.js');

@@ -484,6 +484,46 @@ async function runControlApiTests() {
     const r = await sendControlCommand('ir:save', [{}]);
     assertTrue(r.ok, 'ok');
   });
+
+  // ── Serial 预设指令(data.serialPresets,临时连接测后清理) ──
+  await test('serial:presets:save/get 往返', async () => {
+    const tcId = 'test-preset-' + Date.now();
+    const btn = { id: 'p1', label: 'logcat', lines: ['su', 'logcat | grep -iE "begonia"'], sendEnter: true };
+    const saveRes = await sendControlCommand('serial:presets:save', [tcId, [btn]]);
+    assertTrue(saveRes.ok === true, 'save ok');
+    const getRes = await sendControlCommand('serial:presets:get', [tcId]);
+    const saved = getRes.result && getRes.result.presets;
+    assertTrue(
+      Array.isArray(saved) && saved.length === 1 && saved[0].label === 'logcat'
+        && Array.isArray(saved[0].lines) && saved[0].lines[0] === 'su' && saved[0].lines[1].includes('begonia'),
+      'presets roundtrip (label/lines 保持)',
+    );
+    await sendControlCommand('serial:presets:save', [tcId, []]); // 清理
+  });
+
+  // ── ADB Bridge 已保存隧道持久化(data.adbTunnels,临时隧道测后删除) ──
+  await test('adb-bridge:save/list/delete-tunnel 持久化', async () => {
+    const tid = 'test-tunnel-' + Date.now();
+    const t = { id: tid, name: 'tmp', host: '10.0.0.1', user: 'u', sshPort: 22, bindPort: 5037 };
+    const saveRes = await sendControlCommand('adb-bridge:save-tunnel', [t]);
+    assertTrue(saveRes.ok === true, 'save ok');
+    const listRes = await sendControlCommand('adb-bridge:list-tunnels');
+    const arr = listRes.result && listRes.result.tunnels;
+    assertTrue(Array.isArray(arr) && arr.some(x => x.id === tid), 'tunnel persisted');
+    await sendControlCommand('adb-bridge:delete-tunnel', [tid]);
+    const after = (await sendControlCommand('adb-bridge:list-tunnels')).result;
+    assertTrue(Array.isArray(after.tunnels) && !after.tunnels.some(x => x.id === tid), 'tunnel removed');
+  });
+
+  // ── IR 内置海信电视 ADB 按键指令(adbArgs) ──
+  await test('ir:load 内置海信电视 ADB 指令', async () => {
+    const r = await sendControlCommand('ir:load');
+    const data = r.result;
+    const hasHisense = Array.isArray(data.deviceTypes) && data.deviceTypes.some(dt => dt.id === 'dt-hisense-tv');
+    const hasAdbCmd = Array.isArray(data.commands) && data.commands.some(c =>
+      c.deviceTypeId === 'dt-hisense-tv' && Array.isArray(c.adbArgs) && c.adbArgs.includes('keyevent'));
+    assertTrue(hasHisense && hasAdbCmd, 'hisense 类型与 adbArgs 按键指令存在');
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────

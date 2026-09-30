@@ -172,11 +172,17 @@ export default function App() {
     });
   }, []);
 
-  // Load IR data on mount
+  // Load IR data on mount + 在连接就绪(浏览器模式 WebSocket 认证完成)时重取:
+  // 挂载时 WebBridge 可能还没认证,首次 irLoad 会失败 → irData 永远为空(指令库/类型配置空)。
   useEffect(() => {
-    window.electronAPI?.irLoad().then((data) => {
-      if (data) setIrData(data as IRData);
-    }).catch(console.error);
+    const loadIr = () => {
+      window.electronAPI?.irLoad().then((data) => {
+        if (data) setIrData(data as IRData);
+      }).catch(console.error);
+    };
+    loadIr();
+    window.addEventListener('seelelink:connected', loadIr);
+    return () => window.removeEventListener('seelelink:connected', loadIr);
   }, []);
 
   // Control API / MCP 调试桥由 workspaceStore 统一同步(__seelelink_*)
@@ -224,12 +230,22 @@ export default function App() {
   }, [zoom]);
 
   // Control API `window:switchTab` → 切换主导航页(之前未订阅,功能失效)
+  // 与 irData/配置同款:浏览器模式挂载时 electronAPI 可能未就绪,连接就绪后重挂
   useEffect(() => {
-    if (!window.electronAPI?.onWindowSwitchTab) return;
-    const off = window.electronAPI.onWindowSwitchTab((tab) => {
-      setActiveTab(tab as TabType);
-    });
-    return () => { try { (off as unknown as () => void)?.(); } catch { /* noop */ } };
+    let off: unknown;
+    const register = () => {
+      if (!window.electronAPI?.onWindowSwitchTab) return;
+      const r = window.electronAPI.onWindowSwitchTab((tab) => {
+        setActiveTab(tab as TabType);
+      });
+      off = r;
+    };
+    register();
+    window.addEventListener('seelelink:connected', register);
+    return () => {
+      window.removeEventListener('seelelink:connected', register);
+      try { if (typeof off === 'function') (off as () => void)(); } catch { /* noop */ }
+    };
   }, []);
 
   // Menu state
@@ -479,6 +495,48 @@ export default function App() {
   }, []);
 
   const selectedTunnel = tunnels.find(t => t.id === selectedTunnelId) || null;
+
+  // ── Settings 可配置项:Control API / MCP / 会话日志(挂载时读取,保存即生效并重启) ──
+  const [controlCfg, setControlCfg] = useState<{ enabled: boolean; host: string; port: number } | null>(null);
+  const [mcpCfg, setMcpCfg] = useState<{ enabled: boolean; host: string; port: number; token: string | null } | null>(null);
+  const [logCfg, setLogCfg] = useState<{ enabled: boolean; path: string } | null>(null);
+
+  useEffect(() => {
+    // 与 irData 同款处理:浏览器模式挂载时 WebSocket 可能未认证,连接就绪后重取
+    const loadApiCfgs = () => {
+      window.electronAPI?.controlApiGetConfig?.().then(c => { if (c) setControlCfg({ ...c }); }).catch(() => {});
+      window.electronAPI?.mcpApiGetConfig?.().then(c => { if (c) setMcpCfg({ ...c, token: (c as { token?: string | null }).token ?? null }); }).catch(() => {});
+      window.electronAPI?.logGetConfig?.().then(c => { if (c) setLogCfg({ enabled: !!c.enabled, path: c.path || '' }); }).catch(() => {});
+    };
+    loadApiCfgs();
+    window.addEventListener('seelelink:connected', loadApiCfgs);
+    return () => window.removeEventListener('seelelink:connected', loadApiCfgs);
+  }, []);
+
+  const saveControlCfg = async () => {
+    if (!controlCfg) return;
+    await window.electronAPI?.controlApiSetConfig?.({ enabled: controlCfg.enabled, host: controlCfg.host, port: Number(controlCfg.port) || 9380 });
+    const c = await window.electronAPI?.controlApiGetConfig?.();
+    if (c) setControlCfg({ ...c });
+    showToast('Control API 已保存并重启');
+  };
+  const saveMcpCfg = async () => {
+    if (!mcpCfg) return;
+    await window.electronAPI?.mcpApiSetConfig?.({ enabled: mcpCfg.enabled, host: mcpCfg.host, port: Number(mcpCfg.port) || 9381, token: mcpCfg.token || null });
+    const c = await window.electronAPI?.mcpApiGetConfig?.();
+    if (c) setMcpCfg({ ...c, token: (c as { token?: string | null }).token ?? null });
+    showToast('MCP Server 已保存并重启');
+  };
+  const saveLogCfg = async () => {
+    if (!logCfg) return;
+    await window.electronAPI?.logSetConfig?.({ enabled: logCfg.enabled, path: logCfg.path || null });
+    showToast('会话日志设置已保存');
+  };
+
+  const cfgInput: React.CSSProperties = { padding: '4px 6px', fontSize: 11, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text, minWidth: 0 };
+  const cfgBtn: React.CSSProperties = { padding: '4px 10px', fontSize: 11, borderRadius: 4, cursor: 'pointer', flexShrink: 0 };
+  const cfgBtnPrimary: React.CSSProperties = { ...cfgBtn, background: colors.primary, color: '#fff', border: 'none' };
+  const cfgBtnGhost: React.CSSProperties = { ...cfgBtn, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}` };
 
   // 全局快捷键:Ctrl+W 关标签 / Ctrl+F 聚焦搜索 / Ctrl+Tab(±Shift) 切标签
   // (必须放在 closeTab 定义之后;焦点在 xterm 内时不拦截,留给终端程序)
@@ -749,23 +807,61 @@ export default function App() {
       </SettingsRow>
 
       {/* Control API */}
-      <SettingsRow icon={<Server size={16} style={{ verticalAlign: 'middle' }} />} label="Control API" description="Remote control endpoint (127.0.0.1:9380)">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, backgroundColor: colors.success + '22', color: colors.success }}>Enabled</span>
-          <button type="button" title="Restart Control API" style={{ ...styles.button, height: 26, padding: '0 8px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }} onClick={() => {
-            window.electronAPI?.controlApiRestart?.();
-          }}><RotateCcw size={11} style={{ verticalAlign: 'middle' }} /> Restart</button>
-        </div>
+      <SettingsRow icon={<Server size={16} style={{ verticalAlign: 'middle' }} />} label="Control API" description="TCP JSON 控制端点(默认 127.0.0.1:9380),供脚本 / AI 调用">
+        {controlCfg && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
+              <input type="checkbox" checked={controlCfg.enabled} onChange={e => setControlCfg({ ...controlCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+            </label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
+              <input value={controlCfg.host} onChange={e => setControlCfg({ ...controlCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
+              <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
+              <input value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
+              <button onClick={saveControlCfg} style={cfgBtnPrimary}>保存</button>
+              <button onClick={() => window.electronAPI?.controlApiRestart?.()} style={cfgBtnGhost}>重启服务</button>
+            </div>
+          </div>
+        )}
       </SettingsRow>
 
       {/* MCP Server */}
-      <SettingsRow icon={<TerminalSquare size={16} style={{ verticalAlign: 'middle' }} />} label="MCP Server" description="Model Context Protocol server (127.0.0.1:9381)">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, backgroundColor: colors.success + '22', color: colors.success }}>Enabled</span>
-          <button type="button" title="Restart MCP Server" style={{ ...styles.button, height: 26, padding: '0 8px', fontSize: 11, display: 'flex', alignItems: 'center', gap: 4 }} onClick={() => {
-            window.electronAPI?.mcpApiRestart?.();
-          }}><RotateCcw size={11} style={{ verticalAlign: 'middle' }} /> Restart</button>
-        </div>
+      <SettingsRow icon={<TerminalSquare size={16} style={{ verticalAlign: 'middle' }} />} label="MCP Server" description="Model Context Protocol 服务(默认 127.0.0.1:9381),OpenClaw / Claude 等经此集成">
+        {mcpCfg && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
+              <input type="checkbox" checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+            </label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
+              <input value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
+              <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
+              <input value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
+              <button onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
+              <button onClick={() => window.electronAPI?.mcpApiRestart?.()} style={cfgBtnGhost}>重启服务</button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>
+              <input value={mcpCfg.token || ''} onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value })} placeholder="留空 = 不校验" style={{ ...cfgInput, flex: 1 }} />
+            </div>
+          </div>
+        )}
+      </SettingsRow>
+
+      {/* 会话日志 */}
+      <SettingsRow icon={<FileText size={16} style={{ verticalAlign: 'middle' }} />} label="会话日志" description="终端会话日志:启用开关与保存目录(留空 = 跟随工作区 logs)">
+        {logCfg && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
+              <input type="checkbox" checked={logCfg.enabled} onChange={e => setLogCfg({ ...logCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+            </label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <input value={logCfg.path} onChange={e => setLogCfg({ ...logCfg, path: e.target.value })} placeholder="默认: 工作区 logs 目录" style={{ ...cfgInput, flex: 1, minWidth: 160 }} />
+              <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setLogCfg({ ...logCfg, path: d }); }} style={cfgBtnGhost}>选择目录</button>
+              <button onClick={saveLogCfg} style={cfgBtnPrimary}>保存</button>
+            </div>
+          </div>
+        )}
       </SettingsRow>
 
       {/* WebBridge - Web UI Access */}

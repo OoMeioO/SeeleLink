@@ -90,6 +90,7 @@ interface AndroidState {
   toggleAutoScan: (on: boolean) => void;
   scanDevices: () => Promise<void>;
   handleLanDiscovery: () => Promise<void>;
+  backgroundScan: () => Promise<void>;
   manualConnect: () => Promise<void>;
   connect: (device: AndroidDevice) => Promise<void>;
   refreshPageInfo: (tab: AndroidConnTab | null, quiet?: boolean) => Promise<void>;
@@ -198,37 +199,35 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   // LAN 发现:扫描本地网段开放 5555 端口的 Android 设备
   // 注意:开始新一轮扫描时不清空上次结果(否则扫描期间用户看不到原有的可连设备);
   // 扫描成功后整体替换(失联设备自然消失),仅扫描失败/无本机IP时保留旧列表。
-  async function handleLanDiscovery() {
-    if (get().lanScanning) return;
-
-    set({ lanScanning: true, lanScanProgress: '正在获取本机IP...', error: '' });
+  // quiet=true(自动扫描):完全不碰 lanScanning/lanScanProgress/error(后台静默,按钮不闪"扫描中");
+  // quiet=false(手动点击局域网发现):保留完整进度反馈。
+  async function doLanScan(quiet: boolean) {
+    const setProgress = (msg: string) => { if (!quiet) set({ lanScanProgress: msg }); };
+    const setFail = (msg: string) => { if (!quiet) set({ error: msg, lanScanProgress: '' }); };
 
     try {
       const localIpResult = await window.electronAPI?.androidGetLocalIp();
       if (!localIpResult?.ok || !localIpResult.ips?.length) {
-        set({ lanScanProgress: '', error: '未找到本机IP，请确保已连接网络', lanScanning: false });
+        setFail('未找到本机IP，请确保已连接网络');
         return;
       }
       set({ localIps: localIpResult.ips });
-      set({
-        lanScanProgress: localIpResult.ips.length > 1
-          ? `发现 ${localIpResult.ips.length} 个网卡，逐一扫描...`
-          : `正在扫描 ${localIpResult.ips[0].ip} 所在网段...`,
-      });
+      setProgress(localIpResult.ips.length > 1
+        ? `发现 ${localIpResult.ips.length} 个网卡，逐一扫描...`
+        : `正在扫描 ${localIpResult.ips[0].ip} 所在网段...`);
 
       const result = await window.electronAPI?.androidScanNetwork({ timeout: 2000 });
 
       if (!result?.ok) {
-        set({ lanScanProgress: '', error: result?.error || '扫描失败', lanScanning: false });
+        setFail(result?.error || '扫描失败');
         return;
       }
 
       if (!result.devices || result.devices.length === 0) {
         // 扫描成功但没有新发现 → 旧发现设备已失联,清空
         set({
-          lanScanProgress: `扫描完成，未发现Android设备 (扫描了 ${result.scanned || 0} 个IP)`,
           lanDiscoveredDevices: [],
-          lanScanning: false,
+          lanScanProgress: quiet ? '' : `扫描完成，未发现Android设备 (扫描了 ${result.scanned || 0} 个IP)`,
         });
         return;
       }
@@ -274,9 +273,34 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       if (uCount > 0) msg += `${dCount > 0 ? '，' : ''}另有 ${uCount} 台待授权`;
       msg += ` (扫描了 ${result.scanned || 0} 个IP)`;
 
-      set({ lanDiscoveredDevices: all, lanScanProgress: msg, lanScanning: false });
+      set({ lanDiscoveredDevices: all, lanScanProgress: quiet ? '' : msg });
     } catch (e: any) {
-      set({ lanScanProgress: '', error: '扫描异常: ' + e.message, lanScanning: false });
+      setFail('扫描异常: ' + e.message);
+    }
+  }
+
+  let lanScanBusy = false; // 手动/自动扫描共用防重入(模块级,避免引用时序问题)
+
+  async function handleLanDiscovery() {
+    if (lanScanBusy) return;
+    lanScanBusy = true;
+    set({ lanScanning: true, lanScanProgress: '正在获取本机IP...', error: '' });
+    try {
+      await doLanScan(false);
+    } finally {
+      set({ lanScanning: false });
+      lanScanBusy = false;
+    }
+  }
+
+  /** 后台静默扫描(自动扫描调度用):不碰界面反馈状态,只更新发现结果 */
+  async function backgroundScan() {
+    if (lanScanBusy) return;
+    lanScanBusy = true;
+    try {
+      await doLanScan(true);
+    } finally {
+      lanScanBusy = false;
     }
   }
 
@@ -375,6 +399,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
 
     scanDevices,
     handleLanDiscovery,
+    backgroundScan,
     manualConnect,
     connect,
     refreshPageInfo,

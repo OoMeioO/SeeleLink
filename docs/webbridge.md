@@ -4,10 +4,10 @@ WebBridge 是 SeeleLink 的 **WebSocket 控制通道**(默认 `0.0.0.0:9382`),We
 
 ## 鉴权(必须)
 
-- 启动时自动生成 32 字节 hex token,存于 `~/.seelelink/config.json` 的 `webBridge.token`。
+- 启动时自动生成 32 字节 hex token,存于 `~/.seelelink/config.yaml` 的 `settings.webBridge.token`。
 - **首条消息必须是** `{"type":"auth","token":"<token>"}`;校验通过服务端回 `{"type":"connected","clientId":N}`,之后才能 invoke。
 - token 错误会收到 `{"type":"error","error":"Invalid token"}` 并被断开;无 token 访问 Web UI 显示 Access Denied。
-- 旧的 token 失效时,取新地址:`Settings → WebBridge`(或看 `~/.seelelink/config.json`)。
+- 旧的 token 失效时,取新地址:`Settings → WebBridge`(或看 `~/.seelelink/config.yaml`)。
 
 ## 消息类型
 

@@ -9,7 +9,7 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton } from './types.js';
 
 export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
@@ -356,6 +356,15 @@ class WebAPIClient {
       return;
     }
 
+    // Handle window:switchTab push (Control API 驱动主导航页切换)
+    if (msg.type === 'window:switchTab') {
+      const handlers = this.dataHandlers.get('window:switchTab');
+      if (handlers) {
+        for (const h of handlers) h(msg.tab);
+      }
+      return;
+    }
+
     // Handle data events - try multiple key formats
     if (msg.type === 'data' || msg.type === 'session:data') {
       const connId = msg.connId || msg.sessionId || '';
@@ -522,6 +531,13 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'serial:execute', { connId, data });
   }
 
+  async serialPresetsGet(connId: string): Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }> {
+    return this.sendMessage('invoke', 'serial:presets:get', { connId });
+  }
+  async serialPresetsSave(connId: string, presets: SerialPresetButton[]): Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }> {
+    return this.sendMessage('invoke', 'serial:presets:save', { connId, presets });
+  }
+
   onSerialData(connId: string, cb: (data: string) => void): void {
     this.onDataKey(`serial:${connId}`, cb);
   }
@@ -680,10 +696,8 @@ class WebAPIClient {
   }
 
   onWindowSwitchTab(cb: (tab: string) => void): void {
-    if (!this.dataHandlers.has('window:switchTab')) {
-      this.dataHandlers.set('window:switchTab', []);
-    }
-    this.dataHandlers.get('window:switchTab')!.push(cb);
+    // 单一消费者(App),每次订阅替换旧回调,避免重复触发
+    this.dataHandlers.set('window:switchTab', [cb]);
   }
 
   windowStartDebug(): void {
@@ -882,6 +896,15 @@ class WebAPIClient {
   async adbBridgeTunnelStatus(): Promise<AdbBridgeTunnelStatus> {
     return this.sendMessage('invoke', 'adb-bridge:tunnel-status', {});
   }
+  async adbBridgeListTunnels(): Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }> {
+    return this.sendMessage('invoke', 'adb-bridge:list-tunnels', {});
+  }
+  async adbBridgeSaveTunnel(tunnel: AdbBridgeTunnel): Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }> {
+    return this.sendMessage('invoke', 'adb-bridge:save-tunnel', { tunnel });
+  }
+  async adbBridgeDeleteTunnel(id: string): Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }> {
+    return this.sendMessage('invoke', 'adb-bridge:delete-tunnel', { id });
+  }
 
   // --- FTP ---
   async ftpConnect(params: { connId: string; host: string; port?: string | number; username?: string; password?: string }): Promise<{ ok: boolean; error?: string; cwd?: string }> {
@@ -916,7 +939,8 @@ class WebAPIClient {
     // (invoke is request/response); keep a registered no-op for interface parity.
   }
 
-  async execAdbScreenshot(deviceId: string): Promise<string> {
+  async execAdbScreenshot(deviceId: string): Promise<{ ok: boolean; screenshot?: string; error?: string }> {
+    // main 的 exec:adb:screenshot 兼容 WebBridge 的 { deviceId } 参数形状
     return this.sendMessage('invoke', 'exec:adb:screenshot', { deviceId });
   }
 

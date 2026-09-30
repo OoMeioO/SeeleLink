@@ -33,8 +33,8 @@ docs/
 | [architecture.md](architecture.md) | 架构总览 |
 | [modules.md](modules.md) | 模块详解 |
 | [api-reference-zh.md](api-reference-zh.md) | 完整 API 覆盖状态表（中文） |
-| [control-api-zh.md](control-api-zh.md) | Control API 参考（72 个命令，中文） |
-| [mcp-zh.md](mcp-zh.md) | MCP Server 参考（89 个工具，中文） |
+| [control-api-zh.md](control-api-zh.md) | Control API 参考（115 个命令，中文） |
+| [mcp-zh.md](mcp-zh.md) | MCP Server 参考（96 个工具，中文） |
 | [openclaw.md](openclaw.md) | OpenClaw 集成 |
 | [TERMINAL.md](TERMINAL.md) | 终端系统设计 |
 | [IPC.md](IPC.md) | IPC 通道注册表 |

@@ -11,6 +11,7 @@ import React, { useEffect, useRef, useCallback } from 'react';
 import { TerminalCore } from '../core/TerminalCore.js';
 import { createProtocolAdapter } from '../protocols/index.js';
 import { electronAPI } from '../../electronAPI.js';
+import { SerialPresetBar } from '../../components/SerialPresetBar.js';
 import type { TerminalHandle, ProtocolAdapter } from '../core/types.js';
 
 export interface TerminalPanelTab {
@@ -175,13 +176,26 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
   return (
     <div style={{ position: 'relative', width: '100%', height: '100%' }}>
       {connTabs.map((tab) => (
-        <TerminalCore
+        // 每个会话包一层 column:serial 顶部挂预设指令条,其余直接透传
+        <div
           key={tab.id}
-          tabId={tab.id}
-          visible={tab.id === activeConnTabId}
-          onReady={handleOnReady}
-          onResize={handleOnResize}
-        />
+          style={{
+            display: tab.id === activeConnTabId ? 'flex' : 'none',
+            flexDirection: 'column', width: '100%', height: '100%',
+          }}
+        >
+          {tab.conn.type === 'serial' && (
+            <SerialPresetBar connId={tab.connId} connKey={tab.conn?.id || tab.connId} active={tab.id === activeConnTabId} />
+          )}
+          <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+            <TerminalCore
+              tabId={tab.id}
+              visible={tab.id === activeConnTabId}
+              onReady={handleOnReady}
+              onResize={handleOnResize}
+            />
+          </div>
+        </div>
       ))}
     </div>
   );

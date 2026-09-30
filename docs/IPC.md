@@ -20,8 +20,6 @@
 | `saveConnection(conn)` | `ipcMain.handle('saveConnection')` | invoke | 保存连接配置 |
 | `loadConnections()` | `ipcMain.handle('loadConnections')` | invoke | 加载连接列表 |
 | `deleteConnection(id)` | `ipcMain.handle('deleteConnection')` | invoke | 删除连接 |
-| `saveCommands(connId, cmds)` | `ipcMain.handle('saveCommands')` | invoke | 保存快捷命令 |
-| `loadCommands(connId)` | `ipcMain.handle('loadCommands')` | invoke | 加载快捷命令 |
 
 ---
 

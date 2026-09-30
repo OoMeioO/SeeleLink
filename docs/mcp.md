@@ -11,7 +11,7 @@
 - **未实现工具**:`window_get_debug_state`、`control_mouse_doubleclick`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme/app_save_connection/app_delete_connection` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
 - **新增读输出工具**:`ps_read_output` / `cmd_read_output` / `ssh_read_output` / `serial_read_output` / `ws_read_output`(执行命令后用它们取回终端输出),以及 `window_bounds` / `window_switch_tab` / `android_*` 9 条 / `app_open_and_connect` / `app_debug_iframes`。
 - **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;未设置则无鉴权(仅限本机)。
-- **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings 或 `~/.seelelink/config.json` 手动开启。
+- **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings → MCP Server 勾选启用(或直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`)。
 
 ## Overview
 
@@ -24,10 +24,10 @@ SeeleLink acts as an MCP (Model Context Protocol) server, allowing AI tools like
 
 ### Enable MCP Server
 
-1. Open SeeleLink → Settings tab
-2. Find **MCP Server (HTTP+SSE)**
-3. Check **Enabled**, configure host/port (default: `127.0.0.1:9381`)
-4. Click **Save Changes**
+1. 打开 SeeleLink → Settings → MCP Server
+2. 勾选「启用」,填写 host / port(默认 `127.0.0.1:9381`)与可选 token
+3. 点「保存」(保存即重启生效,另有「重启服务」按钮)
+4. 也可直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`
 
 ### OpenClaw Configuration
 
@@ -47,7 +47,7 @@ Or use the **Settings → OpenClaw → Copy Config** button.
 
 ---
 
-## MCP Tools (89 total)
+## MCP Tools (96 total)
 
 Tools use `snake_case` naming. Arguments are passed as an object.
 

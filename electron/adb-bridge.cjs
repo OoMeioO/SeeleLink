@@ -26,6 +26,7 @@
 'use strict';
 
 const { spawn, spawnSync, execSync } = require('child_process');
+const fs = require('fs');
 const os = require('os');
 const net = require('net');
 
@@ -58,12 +59,17 @@ function run(cmd, args, opts) {
   });
 }
 
-/** Locate ssh.exe (Windows OpenSSH client). */
+/** Locate ssh.exe (Windows OpenSSH client).
+ *  优先系统 OpenSSH(C:\Windows\System32\OpenSSH\ssh.exe),避免 Git 内置的 MSYS 包装;
+ *  回退时按行裁剪 \r(where 输出 CRLF,不裁会 spawn ENOENT)。 */
 function findSsh() {
   try {
+    if (fs.existsSync('C:\\Windows\\System32\\OpenSSH\\ssh.exe')) return 'C:\\Windows\\System32\\OpenSSH\\ssh.exe';
+  } catch (e) { /* keep searching */ }
+  try {
     const out = execSync('where ssh', { encoding: 'utf8', timeout: 5000 });
-    const p = out.trim().split('\n')[0];
-    return p || null;
+    const line = out.split(/\r?\n/).map(s => s.trim()).find(s => s.length > 0 && /ssh\.exe$/i.test(s));
+    return line || null;
   } catch (e) {
     return null;
   }

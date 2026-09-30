@@ -14,8 +14,8 @@
 | **IPC** | Electron `ipcMain`/`ipcRenderer` | internal | `electron/main.cjs` + `controlHandlers.cjs` |
 
 **Full feature list:**
-- **Control API:** 72 commands (see [control-api.md](control-api.md))
-- **MCP:** 89 tools (see [mcp.md](mcp.md))
+- **Control API:** 115 commands (see [control-api.md](control-api.md))
+- **MCP:** 96 tools (see [mcp.md](mcp.md))
 
 ---
 
@@ -60,7 +60,7 @@
 | `control_mouse_position` / `control:mouse:position` | ✅ | ✅ | ✅ |
 | `control_mouse_move` / `control:mouse:move` | ✅ | ✅ | ✅ |
 | `control_mouse_click` / `control:mouse:click` | ✅ | ✅ | ✅ |
-| `control_mouse_doubleclick` / `control:mouse:doubleClick` | ✅ | ✅ | ✅ |
+| `control_mouse_doubleclick` / `control:mouse:doubleClick` | ❌ | ✅ | ✅ |
 | `control_mouse_drag` / `control:mouse:drag` | ✅ | ✅ | ✅ |
 
 ---
@@ -86,7 +86,7 @@
 | `control_screen_capture` / `control:screen:capture` | ✅ | ✅ | ✅ |
 | `control_screen_capture_region` / `control:screen:captureRegion` | ✅ | ✅ | ✅ |
 | `control_screen_capture_window` / `control:screen:captureWindow` | ✅ | ✅ | ✅ |
-| `control_screen_capture_and_save` / `control:screen:captureAndSave` | ✅ | ✅ | ✅ |
+| `control_screen_capture_and_save` / `control:screen:captureAndSave` | ❌ | ✅ | ✅ |
 | `control_screen_list` / `control:screen:list` | ✅ | ✅ | ✅ |
 | `control_screen_bring_to_foreground` / `control:screen:bringToForeground` | ✅ | ✅ | ✅ |
 
@@ -120,7 +120,7 @@
 | `window_click` / `window:click` | ✅ | ✅ | ✅ |
 | `window_move_mouse` / `window:moveMouse` | ✅ | ✅ | ✅ |
 | `window_send_keys` / `window:sendKeys` | ✅ | ✅ | ✅ |
-| `window_switchTab` / `window:switchTab` | ❌ | ✅ | ✅ |
+| `window_switchTab` / `window:switchTab` | ✅ | ✅ | ✅ |
 | `window_capture_get_config` / `windowCapture:getConfig` | ✅ | ✅ | ✅ |
 | `window_capture_set_config` / `windowCapture:setConfig` | ✅ | ✅ | ✅ |
 

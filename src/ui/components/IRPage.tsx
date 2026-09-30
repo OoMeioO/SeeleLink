@@ -120,20 +120,28 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
         await window.electronAPI?.serialExecute(device.port || device.id, payload);
         setStatus(`已发送 [串口]: ${cmd.name}`);
       } else if (device.connectionType === 'usb-adb' || device.connectionType === 'network-adb') {
-        // Send via ADB - use shell to send IR command
-        // Most Android phones with IR blaster use:
-        // adb shell am broadcast -a com.irremote.transmit --es hex_string 'PATTERN'
-        const pattern = cmd.pattern || '0000';
-        const result = await window.electronAPI?.execAdb([
-          '-s', device.adbDeviceId || device.id,
-          'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
-          '--es', 'hex_string', pattern
-        ]);
-        if (result?.ok) {
-          setStatus(`已发送 [ADB]: ${cmd.name}`);
+        if (cmd.adbArgs && cmd.adbArgs.length > 0) {
+          // ADB 按键/命令模式(海信电视等):直接执行 `adb -s <dev> <adbArgs>`
+          const result = await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
+          if (result?.ok) {
+            setStatus(`已发送 [ADB 按键]: ${cmd.name}`);
+          } else {
+            setStatus(`发送失败: ${result?.error || result?.stderr || '未知错误'} (ADB 命令未生效，请确认设备已连接)`);
+          }
         } else {
-          // Non-standard API — most Android devices require custom ROM/IR app to support this broadcast action
-          setStatus(`发送失败: ${result?.error || result?.stderr || '未知错误'} (红外广播依赖设备ROM支持，标准Android系统可能不支持)`);
+          // 红外广播模式:adb shell am broadcast -a com.irremote.transmit --es hex_string 'PATTERN'
+          // 依赖设备 ROM 支持该广播 action(标准 Android 系统可能不支持)
+          const pattern = cmd.pattern || '0000';
+          const result = await window.electronAPI?.execAdb([
+            '-s', device.adbDeviceId || device.id,
+            'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
+            '--es', 'hex_string', pattern
+          ]);
+          if (result?.ok) {
+            setStatus(`已发送 [ADB]: ${cmd.name}`);
+          } else {
+            setStatus(`发送失败: ${result?.error || result?.stderr || '未知错误'} (红外广播依赖设备ROM支持，标准Android系统可能不支持)`);
+          }
         }
       }
     } catch (e) {
@@ -156,12 +164,16 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
         if (device.connectionType === 'usb-serial') {
           await window.electronAPI?.serialExecute(device.port || device.id, cmd.pattern || '');
         } else if (device.connectionType === 'usb-adb' || device.connectionType === 'network-adb') {
-          const pattern = cmd.pattern || '0000';
-          await window.electronAPI?.execAdb([
-            '-s', device.adbDeviceId || device.id,
-            'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
-            '--es', 'hex_string', pattern
-          ]);
+          if (cmd.adbArgs && cmd.adbArgs.length > 0) {
+            await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
+          } else {
+            const pattern = cmd.pattern || '0000';
+            await window.electronAPI?.execAdb([
+              '-s', device.adbDeviceId || device.id,
+              'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
+              '--es', 'hex_string', pattern
+            ]);
+          }
         }
         if (step.delayMs > 0) {
           await new Promise(r => setTimeout(r, step.delayMs));
@@ -334,8 +346,12 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
                     minWidth: 140,
                   }}
                 >
-                  <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>{cmd.name}</div>
-                  <div style={{ fontSize: 10, color: colors.textSecondary }}>{cmd.description || cmd.pattern || '—'}</div>
+<div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>{cmd.name}</div>
+                        <div style={{ fontSize: 10, color: colors.textSecondary }}>
+                          {cmd.adbArgs?.length
+                            ? `ADB: adb -s <设备> ${cmd.adbArgs.join(' ')}`
+                            : (cmd.description || (cmd.pattern ? `广播: ${cmd.pattern}` : '—'))}
+                        </div>
                   <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
                     <button onClick={() => setEditingCommand(cmd)} style={{ fontSize: 10, padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: 'none', borderRadius: 3, cursor: 'pointer' }}>编辑</button>
                     <button onClick={() => deleteCommand(cmd.id)} style={coloredBtn(colors.error, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}>删除</button>
@@ -436,7 +452,8 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
   );
 
   return (
-    <div style={{ flex: 1, overflow: 'hidden', background: colors.bg, color: colors.text }}>
+    // 根必须是 flex column,内部的 remote/管理视图才能用 flex:1 撑满(否则空态不居中)
+    <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: colors.bg, color: colors.text }}>
       {view === 'remote' && renderRemote()}
       {view === 'commands' && renderCommandsView()}
       {view === 'sequences' && renderSequencesView()}
@@ -554,6 +571,15 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
   );
 }
 
+// ── 常用电视 ADB 按键(快捷填充;keyevent 值为沉淀值,见 src/ui/keycodes.ts)──
+const TV_KEY_PRESETS: { label: string; code: string }[] = [
+  { label: '上', code: '19' }, { label: '下', code: '20' }, { label: '左', code: '21' }, { label: '右', code: '22' },
+  { label: '确认', code: '23' }, { label: '返回', code: '4' }, { label: '主页', code: '3' }, { label: '菜单', code: '122' },
+  { label: '音量+', code: '24' }, { label: '音量-', code: '25' }, { label: '静音', code: '164' },
+  { label: '频道+', code: '52' }, { label: '频道-', code: '53' },
+  { label: '电源', code: '26' }, { label: '信号源', code: '178' }, { label: '播放/暂停', code: '85' }, { label: '停止', code: '86' },
+];
+
 function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
   deviceTypes: IRDeviceType[];
   initial?: IRCommandDef;
@@ -566,6 +592,8 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
   const [name, setName] = useState(initial?.name || '');
   const [category, setCategory] = useState(initial?.category || '');
   const [deviceTypeId, setDeviceTypeId] = useState(initial?.deviceTypeId || '');
+  const [sendMode, setSendMode] = useState<'broadcast' | 'adb'>(initial?.adbArgs?.length ? 'adb' : 'broadcast');
+  const [adbCmd, setAdbCmd] = useState(initial?.adbArgs ? initial.adbArgs.join(' ') : '');
   const [frequency, setFrequency] = useState(initial?.frequency?.toString() || '38000');
   const [pattern, setPattern] = useState(initial?.pattern || '');
   const [protocol, setProtocol] = useState(initial?.protocol || 'nec');
@@ -574,18 +602,34 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
 
   const handleAdd = () => {
     if (!name.trim() || !category.trim()) return;
-    onAdd({
+    const base: IRCommandDef = {
       id: initial?.id || '',
       name: name.trim(),
       category: category.trim(),
       deviceTypeId: deviceTypeId || undefined,
-      frequency: frequency ? parseInt(frequency) : undefined,
-      pattern: pattern || undefined,
-      protocol: protocol || undefined,
-      repeat: repeat ? parseInt(repeat) : undefined,
       description: description || undefined,
-    });
+    };
+    if (sendMode === 'adb') {
+      const args = adbCmd.trim().split(/\s+/).filter(Boolean);
+      onAdd({ ...base, ...(args.length ? { adbArgs: args } : {}) });
+    } else {
+      onAdd({
+        ...base,
+        frequency: frequency ? parseInt(frequency) : undefined,
+        pattern: pattern || undefined,
+        protocol: protocol || undefined,
+        repeat: repeat ? parseInt(repeat) : undefined,
+      });
+    }
   };
+
+  const quickBtn = (active: boolean): React.CSSProperties => ({
+    padding: '3px 8px', fontSize: 11, borderRadius: 4, cursor: 'pointer',
+    color: active ? '#fff' : colors.text,
+    background: active ? colors.primary : colors.bgTertiary,
+    border: `1px solid ${active ? colors.primary : colors.border}`,
+    flexShrink: 0,
+  });
 
   return (
     <Modal title={initial ? '编辑指令' : '添加指令'} onClose={onClose} theme={theme}>
@@ -602,19 +646,48 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
           {deviceTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.name}</option>)}
         </select>
       </Field>
-      <Field label="频率 (Hz)"><input value={frequency} onChange={e => setFrequency(e.target.value)} placeholder="38000" style={inputStyle(theme)} /></Field>
-      <Field label="Pattern (编码数据)"><input value={pattern} onChange={e => setPattern(e.target.value)} placeholder="十六进制编码字符串" style={inputStyle(theme)} /></Field>
-      <Field label="协议">
-        <select value={protocol} onChange={e => setProtocol(e.target.value)} style={inputStyle(theme)}>
-          <option value="nec">NEC</option>
-          <option value="rc5">RC5</option>
-          <option value="rc6">RC6</option>
-          <option value="sony">Sony</option>
-          <option value="raw">Raw</option>
-        </select>
+      <Field label="发送方式">
+        <div style={{ display: 'flex', gap: 6 }}>
+          <button type="button" onClick={() => setSendMode('broadcast')} style={quickBtn(sendMode === 'broadcast')}>红外广播</button>
+          <button type="button" onClick={() => setSendMode('adb')} style={quickBtn(sendMode === 'adb')}>ADB 按键/命令</button>
+        </div>
       </Field>
-      <Field label="重复次数"><input value={repeat} onChange={e => setRepeat(e.target.value)} placeholder="1" style={inputStyle(theme)} /></Field>
-      <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明" style={inputStyle(theme)} /></Field>
+      {sendMode === 'adb' ? (
+        <Field label="ADB 命令（adb -s &lt;设备&gt; 之后的参数）">
+          <input value={adbCmd} onChange={e => setAdbCmd(e.target.value)} placeholder="shell input keyevent 19" style={inputStyle(theme)} />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8, alignItems: 'center' }}>
+            <span style={{ fontSize: 10, color: colors.textSecondary, marginRight: 2 }}>电视按键:</span>
+            {TV_KEY_PRESETS.map(k => (
+              <button
+                key={k.code + k.label}
+                type="button"
+                onClick={() => { setSendMode('adb'); setAdbCmd(`shell input keyevent ${k.code}`); }}
+                style={quickBtn(adbCmd === `shell input keyevent ${k.code}`)}
+                title={`keyevent ${k.code}`}
+              >{k.label}</button>
+            ))}
+          </div>
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 6 }}>
+            ADB 连接的设备(海信电视等)直接执行按键;支持任意 shell 命令,空格分隔参数。
+          </div>
+        </Field>
+      ) : (
+        <>
+          <Field label="频率 (Hz)"><input value={frequency} onChange={e => setFrequency(e.target.value)} placeholder="38000" style={inputStyle(theme)} /></Field>
+          <Field label="Pattern (编码数据)"><input value={pattern} onChange={e => setPattern(e.target.value)} placeholder="十六进制编码字符串" style={inputStyle(theme)} /></Field>
+          <Field label="协议">
+            <select value={protocol} onChange={e => setProtocol(e.target.value)} style={inputStyle(theme)}>
+              <option value="nec">NEC</option>
+              <option value="rc5">RC5</option>
+              <option value="rc6">RC6</option>
+              <option value="sony">Sony</option>
+              <option value="raw">Raw</option>
+            </select>
+          </Field>
+          <Field label="重复次数"><input value={repeat} onChange={e => setRepeat(e.target.value)} placeholder="1" style={inputStyle(theme)} /></Field>
+        </>
+      )}
+      <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明(按键指令可写 keyevent 名)" style={inputStyle(theme)} /></Field>
       <ModalFooter>
         <button onClick={onClose} style={{ ...btnBase(theme), background: colors.bgTertiary }}>取消</button>
         <button onClick={handleAdd} disabled={!name.trim() || !category.trim()} style={coloredBtn(colors.primary, { padding: '7px 16px', fontSize: 13 })}>{initial ? '保存' : '添加'}</button>

@@ -1,11 +1,14 @@
 # 自动生成的 API 清单(勿手改)
 
-> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-09-24。
+> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-09-30。
 > 修改命令/工具后请重跑: `node scripts/gen-api-inventory.cjs`
 
-## Control API 命令(110)
+## Control API 命令(115)
 
 ```
+adb-bridge:delete-tunnel
+adb-bridge:list-tunnels
+adb-bridge:save-tunnel
 android:connect
 android:devices
 android:disconnect
@@ -91,6 +94,8 @@ serial:connect
 serial:disconnect
 serial:execute
 serial:list
+serial:presets:get
+serial:presets:save
 serial:send
 ssh:connect
 ssh:disconnect

@@ -14,8 +14,8 @@
 | **IPC** | Electron `ipcMain`/`ipcRenderer` | 内部 | `electron/main.cjs` + `controlHandlers.cjs` |
 
 **功能列表：**
-- **Control API：** 72 个命令（见 [control-api-zh.md](control-api-zh.md)）
-- **MCP：** 89 个工具（见 [mcp-zh.md](mcp-zh.md)）
+- **Control API：** 115 个命令（见 [control-api-zh.md](control-api-zh.md)）
+- **MCP：** 96 个工具（见 [mcp-zh.md](mcp-zh.md)）
 
 ---
 

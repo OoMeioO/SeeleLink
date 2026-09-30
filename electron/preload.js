@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(channel, (_, data) => callback(data));
   },
   serialList: () => ipcRenderer.invoke('serial:list'),
+  // Serial 预设指令按钮(按连接配置,存 config.yaml data.serialPresets)
+  serialPresetsGet: (connId) => ipcRenderer.invoke('serial:presets:get', connId),
+  serialPresetsSave: (connId, presets) => ipcRenderer.invoke('serial:presets:save', connId, presets),
 
   // Android
   androidConnect: (connId, deviceId) => ipcRenderer.invoke('android:connect', { connId, deviceId }),
@@ -108,18 +111,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveConnection: (conn) => ipcRenderer.invoke('saveConnection', conn),
   loadConnections: () => ipcRenderer.invoke('loadConnections'),
   deleteConnection: (id) => ipcRenderer.invoke('deleteConnection', id),
-  saveCommands: (connId, commands) => ipcRenderer.invoke('saveCommands', connId, commands),
-  loadCommands: (connId) => ipcRenderer.invoke('loadCommands', connId),
 
   // Control API (Settings)
   controlApiGetConfig: () => ipcRenderer.invoke('controlApi:getConfig'),
   controlApiSetConfig: (cfg) => ipcRenderer.invoke('controlApi:setConfig', cfg),
   controlApiFindAvailablePort: (host) => ipcRenderer.invoke('controlApi:findAvailablePort', { host }),
+  controlApiRestart: () => ipcRenderer.invoke('controlApi:restart'),
 
   // MCP API (Settings)
   mcpApiGetConfig: () => ipcRenderer.invoke('mcpApi:getConfig'),
   mcpApiSetConfig: (cfg) => ipcRenderer.invoke('mcpApi:setConfig', cfg),
   mcpApiFindAvailablePort: (host) => ipcRenderer.invoke('mcpApi:findAvailablePort', { host }),
+  mcpApiRestart: () => ipcRenderer.invoke('mcpApi:restart'),
 
   appGetInfo: () => ipcRenderer.invoke('app:getInfo'),
 

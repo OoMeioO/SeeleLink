@@ -36,8 +36,8 @@ docs/
 | [architecture-en.md](architecture-en.md) | Architecture overview (English) |
 | [modules-en.md](modules-en.md) | Modules details (English) |
 | [api-reference-en.md](api-reference-en.md) | Full API coverage matrix (English) |
-| [control-api-en.md](control-api-en.md) | Control API reference (72 commands, English) |
-| [mcp-en.md](mcp-en.md) | MCP Server reference (89 tools, English) |
+| [control-api-en.md](control-api-en.md) | Control API reference (115 commands, English) |
+| [mcp-en.md](mcp-en.md) | MCP Server reference (96 tools, English) |
 | [openclaw-en.md](openclaw-en.md) | OpenClaw integration (English) |
 | [TERMINAL-en.md](TERMINAL-en.md) | Terminal system design (English) |
 | [IPC-en.md](IPC-en.md) | IPC channel registry (English) |

@@ -49,3 +49,22 @@
 - Control API:`ftp:connect/list/pwd/cwd/mkdir/delete/upload/download/disconnect`。
 - MCP:`ftp_*` 系列工具。
 - UI:页面标签 **FTP**;e2e 测试见 `tests/ftp-e2e.cjs`(自带迷你 FTP 服务器,验证二进制完整性)。
+## Serial 预设指令按钮(2026-09 新增)
+
+每个串口会话终端顶部有一条「指令」按钮条(⚙ 配置可选):
+
+- 每个按钮 = 一组指令行(lines),点击后**逐行发送并自动补回车**(与手工按回车一致),
+  例如两行 `su` / `logcat | grep -iE "begonia"` 即实现 `su⏎ logcat⏎`;
+- 按钮显示名与指令内容分开配置,可增删/排序,数量不限(≥10 无压力);
+- 落盘:`config.yaml` 的 `data.serialPresets[<连接id>]`,按稳定连接 id 关联,重开会话/重启应用都在。
+
+## IR:海信电视等 ADB 按键指令(2026-09 新增)
+
+`IRCommandDef` 新增 `adbArgs`(ADB 按键/命令,如 `shell input keyevent 19`):
+
+- ADB 连接的设备,指令配置了 `adbArgs` 时直接 `adb -s <设备> <adbArgs>` 执行,不再发
+  `com.irremote.transmit` 广播(广播依赖设备 ROM 支持,标准系统常无效);
+- 内置「海信电视」设备类型 + 17 条默认按键指令(上下左右/确认/返回/主页/菜单/音量±/静音/
+  频道±/电源/信号源/播放暂停/停止,keyevent 值沉淀自 src/ui/keycodes.ts);
+- 指令库 → 添加/编辑指令 → 「发送方式」选 ADB 按键/命令,输入 `shell input keyevent <码>`,
+  或直接用下方「电视按键」快捷按钮填充。

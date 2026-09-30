@@ -160,10 +160,15 @@ function mergeWorkspaceItems(items) {
   return out;
 }
 
+// P0 fix:saveConfig / saveConnections 必须把 data 命名空间一起写回,
+// 否则任何设置/连接保存都会把 config.yaml 的 data(ir/adbTunnels/
+// serialPresets/commands/plugins)清空。
 function saveConfig(cfg) {
-  const conns = (userConfigCache && Array.isArray(userConfigCache.connections)) ? userConfigCache.connections : [];
-  writeUserConfig({ settings: cfg, connections: conns });
-  userConfigCache = { settings: cfg, connections: conns };
+  const prev = (userConfigCache && typeof userConfigCache === 'object') ? userConfigCache : readUserConfig();
+  const conns = Array.isArray(prev.connections) ? prev.connections : [];
+  const data = (prev.data && typeof prev.data === 'object') ? prev.data : {};
+  writeUserConfig({ settings: cfg, connections: conns, data });
+  userConfigCache = { settings: cfg, connections: conns, data };
 }
 
 // 连接存取也走 config.yaml(单一文件;密码仍加密存储)
@@ -175,26 +180,30 @@ function loadConnections() {
 }
 
 function saveConnections(conns) {
-  const settings = (userConfigCache && userConfigCache.settings) || appConfig || {};
+  const prev = (userConfigCache && typeof userConfigCache === 'object') ? userConfigCache : readUserConfig();
+  const settings = (prev.settings && typeof prev.settings === 'object') ? prev.settings : (appConfig || {});
+  const data = (prev.data && typeof prev.data === 'object') ? prev.data : {};
   // 加密连接密码后写入
   const enc = (Array.isArray(conns) ? conns : []).map(conn => ({
     ...conn,
     ...(conn.password ? { password: encryptPassword(conn.password) } : {}),
   }));
-  writeUserConfig({ settings, connections: enc });
-  userConfigCache = { settings, connections: enc };
+  writeUserConfig({ settings, connections: enc, data });
+  userConfigCache = { settings, connections: enc, data };
 }
 
 let appConfig = loadConfig();
 
 // ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
-// (自研路径 D:\workspace\tools\platform-tools > ANDROID_HOME > LOCALAPPDATA SDK)
+// 优先级:ANDROID_HOME / ANDROID_SDK_ROOT / 标准 LOCALAPPDATA SDK;
+// 最后才是开发者本机兜底路径(不阻塞通用环境,换机无此目录会自动跳过)。
 function ensureAdbOnPath() {
   const candidates = [
-    path.join('D:', 'workspace', 'tools', 'platform-tools'),
     process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME, 'platform-tools') : null,
     process.env.ANDROID_SDK_ROOT ? path.join(process.env.ANDROID_SDK_ROOT, 'platform-tools') : null,
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools') : null,
+    // 开发者本机兜底(旧项目在 D: 盘工具链;无此目录自动跳过)
+    path.join('D:', 'workspace', 'tools', 'platform-tools'),
   ].filter(Boolean);
   for (const dir of candidates) {
     try {
@@ -1620,8 +1629,6 @@ function connectCMD(connId) {
   } catch (e) {
     // where failed, try direct paths
     const possiblePaths = [
-      'E:\\workspace\\tools\\Git\\Git\\usr\\bin\\bash.exe',
-      'F:\\worksapce\\app\\Git\\usr\\bin\\bash.exe',
       'C:\\Windows\\System32\\bash.exe',
       'C:\\Program Files\\Git\\bin\\bash.exe',
       'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
@@ -1691,6 +1698,30 @@ function disconnectCMD(connId) {
 
 // Validate serial port path - only allow safe paths
 // (实现移至 electron/utils.cjs)
+
+/** 把常见的串口打开错误翻译成可操作的提示(给用户看,而不是裸的 Windows 错误码) */
+function friendlySerialError(port, err) {
+  const msg = (err && err.message) ? err.message : String(err || 'unknown');
+  const m = msg.match(/code\s+(\d+)/i);
+  if (m) {
+    const code = Number(m[1]);
+    switch (code) {
+      // Win11 常见:PL2303 等旧驱动被系统封锁(COM4/COM6 都遇到过 433)
+      case 433:
+        return `打开 ${port} 失败 (错误 433):串口被系统/驱动拦截。Win11 常因 PL2303 旧驱动被封锁导致——请重新插拔设备、安装设备官方 WHQL 驱动,或换用 CH340/FTDI 适配器。`;
+      case 5:
+        return `打开 ${port} 失败 (Access denied):端口已被其它程序占用,或当前无权限。请关闭占用该串口的程序(如其它串口工具/调试器)后重试。`;
+      case 2:
+        return `打开 ${port} 失败:设备不存在或已拔出。请确认 USB 串口已连接。`;
+      case 16:
+      case 32:
+        return `打开 ${port} 失败:端口正被其它程序占用(错误 ${code})。`;
+      default:
+        return `打开 ${port} 失败 (错误 ${code}):${(err && err.message) || ''}`;
+    }
+  }
+  return msg;
+}
 
 function connectSerial(connId, port, baudRate = 115200) {
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
@@ -2341,6 +2372,18 @@ function broadcastConnectionsChanged() {
   }
 }
 
+/** 主导航页切换推送:Electron 渲染进程 + 所有 WebBridge 客户端 */
+function broadcastSwitchTab(tab) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('window:switchTab', tab);
+  }
+  for (const [, client] of webBridgeClients) {
+    if (client.ws.readyState === 1) {
+      client.ws.send(JSON.stringify({ type: 'window:switchTab', tab }));
+    }
+  }
+}
+
 function startWebBridgeServer(cfg) {
   if (webBridgeServer) {
     try { webBridgeServer.close(); } catch (e) {}
@@ -2633,7 +2676,9 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // Serial
       case 'serial:list':
-        return listSerialPorts();
+        // 复用 handleControlCommand 的实现;此前直接调用不存在的 listSerialPorts 导致
+        // 浏览器模式拉串口列表必抛 ReferenceError
+        return handleControlCommand({ cmd: 'serial:list', args: [] });
       case 'serial:connect':
         return await connectSerial(connId, rest.port, rest.baudRate);
       case 'serial:disconnect':
@@ -4616,7 +4661,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'window_switch_tab': {
-            if (mainWindow) mainWindow.webContents.send('window:switchTab', args.tab);
+            broadcastSwitchTab(args.tab);
             return { content: [{ type: 'text', text: JSON.stringify({ ok: true, tab: args.tab }) }] };
           }
 
@@ -5048,9 +5093,6 @@ function findAdbPath() {
   const commonPaths = [
     // Standard LOCALAPPDATA
     `${localAppData}\\Android\\Sdk\\platform-tools\\adb.exe`,
-    // F: drive (common for developers with limited C: drive space)
-    `F:\\worksapce\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe`,
-    `F:\\Android\\Sdk\\platform-tools\\adb.exe`,
     // Program Files locations
     `${programFiles}\\Android\\Sdk\\platform-tools\\adb.exe`,
     `${programFilesX86}\\Android\\Sdk\\platform-tools\\adb.exe`,
@@ -5711,7 +5753,7 @@ async function handleControlCommand(req) {
       if (!mainWindow) return { error: 'no window' };
       const [tab] = args;
       log('window:switchTab received, sending to renderer:', tab);
-      mainWindow.webContents.send('window:switchTab', tab);
+      broadcastSwitchTab(tab);
       log('window:switchTab sent successfully');
       return { ok: true, tab };
     }
@@ -5772,7 +5814,8 @@ async function handleControlCommand(req) {
     }
 
     case 'exec:adb:screenshot': {
-      const deviceId = args[0];
+      // args from WebBridge invoke = [{ deviceId }];IPC = [deviceId](兼容两种)
+      const deviceId = Array.isArray(args[0]) ? args[0][0] : (args[0] && typeof args[0] === 'object' && args[0].deviceId) ? args[0].deviceId : args[0];
       return new Promise((resolve) => {
         try {
           const { spawn } = require('child_process');
@@ -5798,6 +5841,55 @@ async function handleControlCommand(req) {
           setTimeout(() => { try { proc.kill(); } catch {} resolve({ ok: false, error: 'timeout' }); }, 15000);
         } catch (e) { resolve({ ok: false, error: e.message }); }
       });
+    }
+
+    // ── Serial 预设指令按钮(data.serialPresets[connId]) ───────────────
+    // 参数形状兼容两种调用:IPC [connId,(presets)] 与 WebBridge [{connId,(presets)}]
+    case 'serial:presets:get': {
+      const first = args[0];
+      const connId = (first && typeof first === 'object' && first.connId != null) ? first.connId : first;
+      const all = getUserData('serialPresets') || {};
+      const presets = (all && typeof all === 'object' && Array.isArray(all[connId])) ? all[connId] : [];
+      return { ok: true, presets, count: presets.length };
+    }
+
+    case 'serial:presets:save': {
+      const first = args[0];
+      const connId = (first && typeof first === 'object' && first.connId != null) ? first.connId : first;
+      const presets = (first && typeof first === 'object' && Array.isArray(first.presets)) ? first.presets : args[1];
+      const all = getUserData('serialPresets') || {};
+      if (!all || typeof all !== 'object') all = {};
+      all[connId] = Array.isArray(presets) ? presets : [];
+      setUserData('serialPresets', all);
+      return { ok: true, presets: all[connId], count: all[connId].length };
+    }
+
+    // ── ADB Bridge 已保存隧道(data.adbTunnels) ─────────────────────────
+    // 参数形状兼容 IPC [tunnel]/[id] 与 WebBridge [{tunnel}]/[{id}]
+    case 'adb-bridge:list-tunnels': {
+      const tunnels = getUserData('adbTunnels', adbTunnelsLegacyFile) || [];
+      return { ok: true, tunnels: Array.isArray(tunnels) ? tunnels : [] };
+    }
+    case 'adb-bridge:save-tunnel': {
+      const first = args[0];
+      const tunnel = (first && typeof first === 'object' && first.tunnel) ? first.tunnel : first;
+      if (!tunnel || typeof tunnel !== 'object' || !tunnel.id) return { ok: false, error: 'invalid tunnel' };
+      const doc = yamlDoc();
+      const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
+      const idx = tunnels.findIndex(t => t.id === tunnel.id);
+      const next = idx >= 0 ? tunnels.map(t => (t.id === tunnel.id ? tunnel : t)) : [...tunnels, tunnel];
+      setUserData('adbTunnels', next);
+      return { ok: true, tunnels: next };
+    }
+    case 'adb-bridge:delete-tunnel': {
+      const first = args[0];
+      const id = (first && typeof first === 'object' && first.id != null) ? first.id : first;
+      if (id == null) return { ok: false, error: 'invalid id' };
+      const doc = yamlDoc();
+      const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
+      const next = tunnels.filter(t => t.id !== id);
+      setUserData('adbTunnels', next);
+      return { ok: true, tunnels: next };
     }
 
     // ── App Debug Commands ─────────────────────────────────────────────
@@ -6389,8 +6481,9 @@ ipcMain.handle('serial:connect', async (event, params) => {
   try {
     return await connectSerial(connId, port, baudRate);
   } catch (e) {
+    const friendly = friendlySerialError(port, e);
     log('Serial connect error:', e.message);
-    return 'error: ' + e.message;
+    return 'error: ' + friendly;
   }
 });
 
@@ -6410,6 +6503,15 @@ ipcMain.handle('serial:execute', async (event, { connId, data }) => {
 ipcMain.handle('serial:disconnect', async (event, connId) => {
   log('Serial disconnect for', connId);
   return disconnectSerialByConnId(connId);
+});
+
+// ── Serial 预设指令按钮(按 connId 存 config.yaml data.serialPresets)──
+// 与 exec:adb 相同的模式:WebBridge invoke 走 handleControlCommand,IPC 也转发到同一处。
+ipcMain.handle('serial:presets:get', async (event, connId) => {
+  return handleControlCommand({ cmd: 'serial:presets:get', args: [connId] });
+});
+ipcMain.handle('serial:presets:save', async (event, connId, presets) => {
+  return handleControlCommand({ cmd: 'serial:presets:save', args: [connId, presets] });
 });
 
 ipcMain.handle('serial:list', async () => {
@@ -6503,23 +6605,6 @@ ipcMain.handle('deleteConnection', async (event, id) => {
   return 'deleted';
 });
 
-// Commands Store
-ipcMain.handle('saveCommands', async (event, connId, commands) => {
-  try {
-    const allCmds = getUserData('commands', path.join(os.homedir(), '.seelelink', 'commands.json')) || {};
-    allCmds[connId] = commands;
-    setUserData('commands', allCmds);
-    return 'saved';
-  } catch (e) { log('Save commands error:', e); return 'error'; }
-});
-
-ipcMain.handle('loadCommands', async (event, connId) => {
-  try {
-    const allCmds = getUserData('commands', path.join(os.homedir(), '.seelelink', 'commands.json')) || {};
-    return allCmds[connId] || [];
-  } catch (e) { log('Load commands error:', e); return []; }
-});
-
 // ============================================================
 // IR Storage
 // ============================================================
@@ -6532,6 +6617,7 @@ const defaultIRData = {
     { id: 'dt-fan', name: '通用风扇', category: '风扇', description: '支持常见品牌风扇' },
     { id: 'dt-stb', name: '通用机顶盒', category: '机顶盒', description: '支持常见品牌机顶盒' },
     { id: 'dt-projector', name: '通用投影仪', category: '投影仪', description: '支持常见品牌投影仪' },
+    { id: 'dt-hisense-tv', name: '海信电视', category: '电视', description: '海信 Android 电视(ADB 按键指令,keyevent 值见 src/ui/keycodes.ts)' },
   ],
   commands: [
     // 空调命令
@@ -6555,6 +6641,24 @@ const defaultIRData = {
     { id: 'cmd-stb-ok', name: '确认', category: '机顶盒', deviceTypeId: 'dt-stb', frequency: 38000, pattern: 'STB_OK', protocol: 'nec', description: '确认' },
     // 投影仪命令
     { id: 'cmd-proj-power', name: '电源', category: '投影仪', deviceTypeId: 'dt-projector', frequency: 38000, pattern: 'PROJ_POWER', protocol: 'nec', description: '开关机' },
+    // ── 海信电视(ADB 按键指令;keyevent 值为沉淀值,见 src/ui/keycodes.ts)──
+    { id: 'cmd-hisense-power', name: '电源', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '26'], description: 'KEYCODE_POWER' },
+    { id: 'cmd-hisense-input', name: '信号源', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '178'], description: 'KEYCODE_TV_INPUT' },
+    { id: 'cmd-hisense-up', name: '上', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '19'], description: 'DPAD_UP' },
+    { id: 'cmd-hisense-down', name: '下', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '20'], description: 'DPAD_DOWN' },
+    { id: 'cmd-hisense-left', name: '左', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '21'], description: 'DPAD_LEFT' },
+    { id: 'cmd-hisense-right', name: '右', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '22'], description: 'DPAD_RIGHT' },
+    { id: 'cmd-hisense-ok', name: '确认', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '23'], description: 'DPAD_CENTER' },
+    { id: 'cmd-hisense-back', name: '返回', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '4'], description: 'KEYCODE_BACK' },
+    { id: 'cmd-hisense-home', name: '主页', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '3'], description: 'KEYCODE_HOME' },
+    { id: 'cmd-hisense-menu', name: '菜单', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '122'], description: 'KEYCODE_MENU(Hisense 实测)' },
+    { id: 'cmd-hisense-vol-up', name: '音量+', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '24'], description: 'VOLUME_UP' },
+    { id: 'cmd-hisense-vol-down', name: '音量-', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '25'], description: 'VOLUME_DOWN' },
+    { id: 'cmd-hisense-mute', name: '静音', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '164'], description: 'VOLUME_MUTE(Hisense 实测)' },
+    { id: 'cmd-hisense-ch-up', name: '频道+', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '52'], description: 'CHANNEL_UP(Hisense 实测)' },
+    { id: 'cmd-hisense-ch-down', name: '频道-', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '53'], description: 'CHANNEL_DOWN(Hisense 实测)' },
+    { id: 'cmd-hisense-play', name: '播放/暂停', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '85'], description: 'MEDIA_PLAY_PAUSE' },
+    { id: 'cmd-hisense-stop', name: '停止', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '86'], description: 'MEDIA_STOP' },
   ],
   devices: [],
   sequences: [],
@@ -6563,9 +6667,18 @@ const defaultIRData = {
 function loadIRData() {
   try {
     const data = getUserData('ir', irDataFilePath);
+    const deviceTypes = (data && data.deviceTypes) || [];
+    const commands = (data && data.commands) || [];
+    // 补齐内置默认类型/指令(如海信电视 ADB 按键),不覆盖用户已有的(按 id)
+    for (const d of defaultIRData.deviceTypes) {
+      if (!deviceTypes.some(x => x.id === d.id)) deviceTypes.push(d);
+    }
+    for (const c of defaultIRData.commands) {
+      if (!commands.some(x => x.id === c.id)) commands.push(c);
+    }
     return {
-      deviceTypes: (data && data.deviceTypes) || defaultIRData.deviceTypes,
-      commands: (data && data.commands) || defaultIRData.commands,
+      deviceTypes: deviceTypes.length ? deviceTypes : defaultIRData.deviceTypes,
+      commands: commands.length ? commands : defaultIRData.commands,
       devices: (data && data.devices) || [],
       sequences: (data && data.sequences) || [],
     };
@@ -6594,32 +6707,16 @@ ipcMain.handle('ir:save', async (event, data) => {
 // ============================================================
 const adbTunnelsLegacyFile = path.join(os.homedir(), '.seelelink', 'adb-tunnels.json');
 
+// ADB Bridge 已保存隧道(data.adbTunnels):IPC 转发到 handleControlCommand,
+// 与 WebBridge 走同一条路径(README/浏览器模式都可用)。
 ipcMain.handle('adb-bridge:list-tunnels', async () => {
-  try {
-    const tunnels = getUserData('adbTunnels', adbTunnelsLegacyFile) || [];
-    return { ok: true, tunnels: Array.isArray(tunnels) ? tunnels : [] };
-  } catch (e) { log('Load adb tunnels error:', e); return { ok: false, tunnels: [], error: e.message }; }
+  return handleControlCommand({ cmd: 'adb-bridge:list-tunnels', args: [] });
 });
-
 ipcMain.handle('adb-bridge:save-tunnel', async (event, tunnel) => {
-  try {
-    const doc = yamlDoc();
-    const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
-    const idx = tunnels.findIndex(t => t.id === tunnel.id);
-    const next = idx >= 0 ? tunnels.map(t => (t.id === tunnel.id ? tunnel : t)) : [...tunnels, tunnel];
-    setUserData('adbTunnels', next);
-    return { ok: true, tunnels: next };
-  } catch (e) { log('Save adb tunnel error:', e); return { ok: false, error: e.message }; }
+  return handleControlCommand({ cmd: 'adb-bridge:save-tunnel', args: [tunnel] });
 });
-
 ipcMain.handle('adb-bridge:delete-tunnel', async (event, id) => {
-  try {
-    const doc = yamlDoc();
-    const tunnels = Array.isArray(doc.data && doc.data.adbTunnels) ? doc.data.adbTunnels : [];
-    const next = tunnels.filter(t => t.id !== id);
-    setUserData('adbTunnels', next);
-    return { ok: true, tunnels: next };
-  } catch (e) { log('Delete adb tunnel error:', e); return { ok: false, error: e.message }; }
+  return handleControlCommand({ cmd: 'adb-bridge:delete-tunnel', args: [id] });
 });
 
 // ============================================================
@@ -6789,8 +6886,7 @@ ipcMain.handle('window:getBounds', () => {
 
 // Switch to a specific tab (sent to renderer)
 ipcMain.on('window:switchTab', (event, tab) => {
-  if (!mainWindow) return;
-  mainWindow.webContents.send('window:switchTab', tab);
+  broadcastSwitchTab(tab);
 });
 
 // Click at window-relative coordinates
@@ -7243,16 +7339,29 @@ ipcMain.handle('mcpApi:getConfig', async () => {
 });
 
 // Update MCP config and restart server
-ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port }) => {
-  log('mcpApi:setConfig', { enabled, host, port });
+ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port, token }) => {
+  log('mcpApi:setConfig', { enabled, host, port, token: token ? '***' : undefined });
   const cfg = loadConfig();
   if (enabled !== undefined) cfg.mcpApi.enabled = enabled;
   if (host !== undefined) cfg.mcpApi.host = host;
   if (port !== undefined) cfg.mcpApi.port = port;
+  if (token !== undefined) cfg.mcpApi.token = token;
   saveConfig(cfg);
   appConfig = cfg;
   startMcpServer(cfg.mcpApi);
   return cfg.mcpApi;
+});
+
+// Settings 里的"重启服务":显式停再起(承载 host/port/token 变更)
+ipcMain.handle('controlApi:restart', async () => {
+  stopControlServer();
+  startControlServer(appConfig.controlApi);
+  return { ok: true };
+});
+ipcMain.handle('mcpApi:restart', async () => {
+  stopMcpServer();
+  startMcpServer(appConfig.mcpApi);
+  return { ok: true };
 });
 
 // Find a random available port for MCP

@@ -38,7 +38,7 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 
 ---
 
-## MCP 工具（89 个）
+## MCP 工具（96 个）
 
 工具使用 `snake_case` 命名法。参数作为对象传递。
 

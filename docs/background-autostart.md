@@ -2,7 +2,7 @@
 
 SeeleLink 支持"窗口关了应用还活着"的后台常驻模式:关闭窗口默认隐藏到系统托盘,所有服务(Control API / WebBridge / Web UI / MCP)继续运行;只有托盘菜单/菜单栏里的"退出"才会真正结束进程。
 
-## 配置项(`~/.seelelink/config.json` 的 `startup`)
+## 配置项(`~/.seelelink/config.yaml` 的 `settings.startup`)
 
 | 字段 | 默认 | 说明 |
 |---|---|---|

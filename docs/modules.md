@@ -11,7 +11,7 @@
 | 密码加密 | ~29-75 | AES-256-GCM 加密连接密码（密钥派生：机器信息） |
 | 配置管理 | ~78-114 | `config.yaml` 读写（Control API、MCP、截图模式、日志、工作区、UI） |
 | node-pty 懒加载 | ~133-151 | `ensureNodePty()` 首次使用时加载，避免启动开销 |
-| ControlService | ~153-165 | 平台控制服务初始化（Mouse/Keyboard/Screen） |
+| 平台控制 | electron/platform/ | Windows/Linux/Darwin 控制(2026-09 起 main.cjs 内联) |
 | IPC handler | ~168-401 | 全部 40+ 个 ipcMain.handle 注册 |
 | 连接管理 | ~403+ | 7 种协议的连接池（ssh/ps/cmd/serial/ws/android） |
 | 会话日志 | ~404-450 | ANSI 脱色，4KB/100ms 缓冲写入 |
@@ -98,21 +98,7 @@ dialogOpenDirectory / appGetInfo / irLoad / irSave / consoleLog
 
 ---
 
-## 3. ControlHandlers (`electron/controlHandlers.cjs`)
-
-**职责：** Control API 命令处理，封装 `ControlService` 的鼠标/键盘/截图能力。
-
-| 命令 | 功能 |
-|------|------|
-| `window:capture` | PNG 截图（base64） |
-| `window:bounds` | 窗口位置/尺寸 |
-| `window:click` | 鼠标点击（窗口相对坐标） |
-| `window:moveMouse` | 鼠标移动 |
-| `window:sendKeys` | 发送键盘输入 |
-| `window:eval` | 执行 JS 脚本 |
-| `window:startDebug` | 开启调试模式 |
-
----
+## 3. 已移除(controlHandlers.cjs 从未被引用,2026-09 已删除)
 
 ## 4. 平台控制层 (`electron/platform/`)
 
@@ -199,7 +185,7 @@ interface TerminalHandle {
 ### 状态管理
 
 ```typescript
-activeTab: TabType         // ssh | serial | powershell | bash | websocket | android | ir | settings
+activeTab: TabType         // ssh | serial | powershell | cmd | websocket | android | ftp | ir | presets | logs | settings
 connTabs: TerminalPanelTab[] // 打开的连接 Tab 列表
 activeConnTabId: string | null // 当前活跃连接 Tab
 savedConns: SavedConn[]    // 持久化连接配置
@@ -213,7 +199,7 @@ currentTime: string         // 状态栏时间（30s 刷新）
 ```
 Container (flex column, height: 100vh)
 ├── TitleBar (36px) — Logo + 菜单栏 + 窗口控制按钮
-├── NavRow (38px) — 协议/页面主导航(Ssh/Serial/PS/Bash/WS/Android/FTP/ADB Bridge/IR/预设/日志/Settings)
+├── NavRow (38px) — 协议/页面主导航(SSH/Serial/PS/Bash/WS/Android/FTP/IR/预设/日志/Settings)
 ├── Content (flex: 1)
 │   ├── Sidebar (260px, 仅会话型/资源型页面) — 按类型渲染资源列表:
 │   │   ssh/serial/ps/cmd/ws/ftp → 连接配置列表 + 搜索
@@ -345,7 +331,7 @@ uc status
 | 键 | 路径 |
 |----|------|
 | 配置目录 | `~/.seelelink/` |
-| **统一配置** | `~/.seelelink/config.yaml` — `settings`(应用设置)+ `connections`(连接,密码 AES-256-GCM 加密)+ `data`(`commands` / `ir` / `plugins` / `adbTunnels` 命名空间) |
+| **统一配置** | `~/.seelelink/config.yaml` — `settings`(应用设置)+ `connections`(连接,密码 AES-256-GCM 加密)+ `data`(`commands` / `ir` / `plugins` / `adbTunnels` / `serialPresets` 命名空间) |
 | electron.log | `~/.seelelink/electron.log` |
 | debug.log | `~/.seelelink/debug.log` |
 | 会话日志 | `~/.seelelink/logs/<Type>/` |

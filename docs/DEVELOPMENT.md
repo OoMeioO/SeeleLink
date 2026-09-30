@@ -289,3 +289,8 @@ npm run electron:dev -- --debug-gpu
 - 列表行内长文本(monospace 设备 ID 等)必须给 `min-width: 0` + ellipsis,否则撑破侧栏被裁。
 
 **Control API `window:switchTab`** 依赖渲染进程订阅 `onWindowSwitchTab`(App.tsx 已接),AI/脚本可驱动切页。
+
+**浏览器模式(WebBridge)挂载期 invoke 会失败:**
+- App 挂载时 WebSocket 可能还没认证,保底 `irLoad`/`loadConnections` 这类数据加载会失败。
+- 已连接的连接列表用 `seelelink:connected` 事件重取;新加的数据源(如 irData)也要挂同一个事件重取,
+  否则页面永远显示空(指令库/类型配置空下拉的根因)。

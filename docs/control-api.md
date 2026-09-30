@@ -73,7 +73,7 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 
 | Command | Args | Description |
 |---------|------|-------------|
-| `control:screen:capture` | — | Full screen capture, returns `{base64,width,height,format:"png",timestamp,screen:"primary"}` |
+| `control:screen:capture` | — | 截取窗口(capturePage):返回 `{base64,width,height,format:"png",timestamp,screen:"app"}`(与代码对齐:按 app 窗口,非整屏) |
 | `control:screen:captureRegion` | `[x, y, width, height]` | Capture a screen region |
 | `control:screen:captureWindow` | `[{x,y,width,height}]` | Capture a specific window region |
 | `control:screen:captureAndSave` | `[path, format?]` | Save capture to file (`format`: `png`\|`jpg`, default `png`) |
@@ -99,7 +99,7 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 | `window:click` | `[x, y]` | Click at window-relative coordinates |
 | `window:moveMouse` | `[x, y]` | Move cursor to window-relative coordinates |
 | `window:sendKeys` | `[[key1,key2,...]]` | Send key(s) to the window |
-| `window:switchTab` | `[tabId]` | Switch to tab (`ssh`\|`serial`\|`ps`\|`cmd`\|`ws`\|`android`\|`ir`\|`settings`) |
+| `window:switchTab` | `[tabId]` | Switch to tab (`ssh`|`serial`|`powershell`|`cmd`|`websocket`|`android`|`ftp`|`ir`|`presets`|`logs`|`settings`) |
 | `window:minimize` | — | Minimize the window |
 | `window:maximize` | — | Maximize or restore the window |
 | `window:isMaximized` | — | Check if window is maximized `{result:true\|false}` |

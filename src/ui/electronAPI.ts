@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -95,6 +95,8 @@ export interface ElectronAPI {
   serialConnect:   (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<void>;
+  serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
+  serialPresetsSave: (connId: string, presets: SerialPresetButton[]) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   onSerialData:    (connId: string, cb: (data: string) => void) => void;
 
   // --- WebSocket ---
@@ -184,9 +186,11 @@ export interface ElectronAPI {
   controlApiGetConfig:        () => Promise<ControlApiConfig | null>;
   controlApiSetConfig:        (cfg: ControlApiConfig) => Promise<void>;
   controlApiFindAvailablePort: (host: string) => Promise<number>;
+  controlApiRestart:          () => Promise<{ ok: boolean }>;
   mcpApiGetConfig:            () => Promise<McpApiConfig | null>;
-  mcpApiSetConfig:            (cfg: McpApiConfig) => Promise<void>;
+  mcpApiSetConfig:            (cfg: McpApiConfig & { token?: string | null }) => Promise<void>;
   mcpApiFindAvailablePort:    (host: string) => Promise<number>;
+  mcpApiRestart:              () => Promise<{ ok: boolean }>;
   windowCaptureGetConfig:      () => Promise<{ mode: 'auto' | 'foreground' | 'gdi' }>;
   windowCaptureSetConfig:      (cfg: { mode: 'auto' | 'foreground' | 'gdi' }) => Promise<{ mode: string } | { error: string }>;
   logGetConfig:               () => Promise<LogConfig | null>;

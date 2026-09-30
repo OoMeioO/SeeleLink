@@ -186,7 +186,10 @@ export const AndroidPage: React.FC = () => {
                 src={`data:image/png;base64,${activeTab.screenshot}`}
                 onClick={handleImageClick}
                 style={{
+                  // minWidth/minHeight:0 必须:flex 子项默认 min-size:auto 会让 img 保持固有尺寸
+                  // (如 1080x2400),无视 max-height,把截图撑满整个区域无法缩小
                   maxWidth: '100%', maxHeight: '100%', objectFit: 'contain',
+                  minWidth: 0, minHeight: 0, width: 'auto', height: 'auto',
                   cursor: 'crosshair', border: `1px solid ${colors.border}`,
                 }}
                 alt="Device screenshot"

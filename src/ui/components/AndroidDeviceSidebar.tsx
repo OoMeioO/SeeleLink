@@ -13,7 +13,7 @@
  *   手动IP 连接(展开)
  *   错误条
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
 import { RefreshCw, Wifi, Cable, Plus, AlertTriangle, Smartphone, Loader, Search } from 'lucide-react';
 import type { AndroidDevice } from '../types';
@@ -43,32 +43,27 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const toggleAutoScan = useAndroidStore(s => s.toggleAutoScan);
   const scanDevices = useAndroidStore(s => s.scanDevices);
   const handleLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
+  const backgroundScan = useAndroidStore(s => s.backgroundScan);
   const manualConnect = useAndroidStore(s => s.manualConnect);
   const connect = useAndroidStore(s => s.connect);
 
-  // ── 自动扫描调度:无网络设备 5s / 有设备 60s(递归 setTimeout,完成后再调度)──
-  const autoScanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const autoScanRanRef = useRef(false);
-  const prevLanScanningRef = useRef(false);
-
+  // ── 自动扫描:开启即扫一次,后台静默(不闪按钮/进度条);完成后按结果自调度
+  // (有设备 60s / 无设备 5s),扫描结果成功替换、失败保留,所以设备会一直显示
+  // 直到确认不可达(成功空结果)才清除。 ──
   useEffect(() => {
-    if (!autoScan) { prevLanScanningRef.current = lanScanning; return; }
-    // 刚开启且还没扫过 → 立即扫一次
-    if (!lanScanning && !autoScanRanRef.current) {
-      autoScanRanRef.current = true;
-      handleLanDiscovery();
-      return;
-    }
-    // 本轮扫描结束 → 按结果调度下一轮
-    if (prevLanScanningRef.current && !lanScanning) {
-      if (autoScanTimerRef.current) clearTimeout(autoScanTimerRef.current);
-      const delay = lanDiscoveredDevices.length > 0 ? 60000 : 5000;
-      autoScanTimerRef.current = setTimeout(() => { handleLanDiscovery(); }, delay);
-    }
-    prevLanScanningRef.current = lanScanning;
-  }, [lanScanning, autoScan, lanDiscoveredDevices.length, handleLanDiscovery]);
-
-  useEffect(() => () => { if (autoScanTimerRef.current) clearTimeout(autoScanTimerRef.current); }, []);
+    if (!autoScan) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (cancelled) return;
+      await backgroundScan();
+      if (cancelled) return;
+      const n = useAndroidStore.getState().lanDiscoveredDevices.length;
+      timer = setTimeout(tick, n > 0 ? 60000 : 5000);
+    };
+    tick();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [autoScan, backgroundScan]);
 
   // 初始加载:本机 IP + 设备列表
   useEffect(() => {
