@@ -877,6 +877,16 @@ ipcMain.handle('dialog:openDirectory', async (event) => {
   return result.filePaths[0];
 });
 
+// Reveal a file/folder in the OS file manager (downloaded FTP files etc.)
+ipcMain.handle('shell:showItemInFolder', async (event, targetPath) => {
+  try {
+    shell.showItemInFolder(String(targetPath || ''));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
 let mainWindow;
 let tray; // 托盘图标(后台模式);此前漏声明导致 createTray 每次启动抛 ReferenceError
 let lastAdbStatus = []; // ADB 设备状态快照(托盘 tooltip 与轮询比较用)
@@ -2773,9 +2783,14 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'ftp:upload':
         return await ftpOps.upload(rest.connId, rest.localPath, rest.remoteDir);
       case 'ftp:download':
-        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir);
+        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir, rest.expectedSize);
       case 'ftp:disconnect':
         return ftpOps.disconnect(rest.connId);
+      case 'shell:showItemInFolder':
+        try {
+          shell.showItemInFolder(String(rest.targetPath || ''));
+          return { ok: true };
+        } catch (e) { return { ok: false, error: e.message }; }
 
       // Operation presets — delegate to presetOps (registered from ./presets.cjs)
       case 'presets:list':
@@ -6172,6 +6187,16 @@ async function handleControlCommand(req) {
           resolve({ ok: !canceled, result: filePaths[0] || null });
         }).catch(e => resolve({ ok: false, error: e.message }));
       });
+    }
+
+    // ── File manager (reveal a downloaded file / folder) ────────
+    case 'shell:showItemInFolder': {
+      try {
+        shell.showItemInFolder(String(args && args[0] || ''));
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
     }
 
     // ── Android ───────────────────────────────────────────────

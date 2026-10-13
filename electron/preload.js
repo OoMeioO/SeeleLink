@@ -169,12 +169,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ftpMkdir: (connId, dir) => ipcRenderer.invoke('ftp:mkdir', { connId, dir }),
   ftpDelete: (connId, path) => ipcRenderer.invoke('ftp:delete', { connId, path }),
   ftpUpload: (connId, localPath, remoteDir) => ipcRenderer.invoke('ftp:upload', { connId, localPath, remoteDir }),
-  ftpDownload: (connId, remotePath, localDir) => ipcRenderer.invoke('ftp:download', { connId, remotePath, localDir }),
+  ftpDownload: (connId, remotePath, localDir, expectedSize) => ipcRenderer.invoke('ftp:download', { connId, remotePath, localDir, expectedSize }),
   onFtpProgress: (connId, callback) => {
     const ch = 'ftp:progress:' + connId;
     ipcRenderer.removeAllListeners(ch);
     ipcRenderer.on(ch, (_, data) => callback(data));
   },
+
+  // Open the OS file manager with the given file (or folder) revealed
+  showItemInFolder: (targetPath) => ipcRenderer.invoke('shell:showItemInFolder', targetPath),
 
   // ADB Bridge — expose local adb server to a remote Linux host via SSH tunnel
   adbBridgeStatus: () => ipcRenderer.invoke('adb-bridge:status'),

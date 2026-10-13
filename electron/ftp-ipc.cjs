@@ -72,6 +72,10 @@ class FtpClient {
     const c = this._client();
     try {
       await c.access({ host: this.host, port: this.port, user: user || 'anonymous', password: password || '', secure: false });
+      // 部分服务器(如本内网 Serv-U v15)的 MLSD 只返回文件名、不含 type/size
+      // 事实(basic-ftp 全解析成 Unknown → 前端把目录显示成文件,无法进入/下载)。
+      // LIST 输出是标准 Unix/DOS 格式,类型解析可靠,因此强制走 LIST。
+      c.availableListCommands = ['LIST'];
       this.connected = true;
       this.lastCode = c.lastResponse?.code || 220;
       try { this.cwd = await c.pwd(); } catch (e) { this.cwd = '/'; }
@@ -106,11 +110,17 @@ class FtpClient {
 
   async list(dir) {
     const c = this._client();
+    // LIST <绝对路径> 不会改变服务器当前目录,导致 client.cwd 永远停在登录值;
+    // 先 CWD 进入目标目录再列当前目录,路径框/上层按钮才能跟随真实绝对路径。
+    if (dir && dir !== this.cwd) {
+      await c.cd(dir);
+      this.cwd = await c.pwd();
+    }
     try {
-      return await this._listOnce(c, dir);
+      return await this._listOnce(c, '');
     } catch (e) {
       // 个别 FTP 服务器在连续数据连接下 PASV 偶发失败,重试一次
-      try { return await this._listOnce(c, dir); }
+      try { return await this._listOnce(c, ''); }
       catch (e2) { throw e2; }
     }
   }
@@ -156,10 +166,21 @@ class FtpClient {
     return { ok: true, code: 226, sent };
   }
 
-  async download(remotePath, localPath, progressCb) {
+  async download(remotePath, localPath, progressCb, expectedSize) {
     const c = this._client();
-    // basic-ftp 的 downloadTo 不支持进度选项;结束后以落盘大小为权威
-    await c.downloadTo(localPath, remotePath);
+    // basic-ftp 通过 trackProgress 约每 500ms 上报 bytesOverall(不带 total 字段),
+    // 用 UI 传入的列表大小(expectedSize)换算百分比,让进度条跟随真实下载进度。
+    const onProg = (info) => {
+      if (progressCb && info && typeof info.bytesOverall === 'number') {
+        progressCb(info.bytesOverall, expectedSize || 0);
+      }
+    };
+    c.trackProgress(onProg);
+    try {
+      await c.downloadTo(localPath, remotePath);
+    } finally {
+      c.trackProgress(); // 传 undefined handler 即停止上报
+    }
     const received = (() => { try { return fs.statSync(localPath).size; } catch (e) { return 0; } })();
     if (progressCb) progressCb(received, received);
     return { ok: true, code: 226, received };
@@ -279,14 +300,15 @@ function createFtpOps(deps) {
     return { ok: res.ok, error: res.error || undefined, file: base, remotePath };
   }
 
-  async function download(connId, remotePath, localDir) {
+  async function download(connId, remotePath, localDir, expectedSize) {
     const client = getClient(connId);
     const base = path.posix.basename(remotePath);
     if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
     const localPath = path.join(localDir, base.replace(/[/\\]/g, '_'));
     const res = await client.download(remotePath, localPath, (received, total) => {
-      emitProgress(connId, { op: 'download', file: base, sent: received, total, size: sizeStr(total || received), pct: total ? Math.round((received / total) * 100) : 0 });
-    });
+      const t = total || expectedSize || received;
+      emitProgress(connId, { op: 'download', file: base, sent: received, total: t, size: sizeStr(t), pct: t ? Math.min(100, Math.round((received / t) * 100)) : 0 });
+    }, expectedSize);
     return { ok: res.ok, error: res.error || undefined, file: base, localPath };
   }
 
@@ -374,7 +396,7 @@ function registerFtpIpc(deps) {
     const connId = params && params.connId;
     if (!connId) return { ok: false, error: 'connId required' };
     trackSender(event, connId);
-    try { return await ops.download(connId, params && params.remotePath, params && params.localDir); }
+    try { return await ops.download(connId, params && params.remotePath, params && params.localDir, params && params.expectedSize); }
     catch (e) { return { ok: false, error: e.message, ftpCode: e.ftpCode || 0 }; }
   });
 

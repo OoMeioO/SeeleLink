@@ -32,6 +32,8 @@ interface TransferItem {
   error?: string;
   sent: number;
   total: number;
+  /** 下载完成后本地文件完整路径(用于"打开所在文件夹") */
+  localPath?: string;
 }
 
 const whiteTxt = (bg: string) => textColorForBg(bg);
@@ -129,7 +131,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password });
       if (res.ok) {
         setConnected(true);
-        await refreshDir('/');
+        await refreshDir(res.cwd || '/');
       } else {
         setError(res.error || '连接失败');
       }
@@ -224,7 +226,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         const filePath = (file as any).path || file.name;
         window.electronAPI.ftpUpload(connId, filePath, cwd)
           .then(res => {
-            setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: !res.ok, error: res.ok ? '' : (res.error || '上传失败') } : t));
+            setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, error: res.ok ? '' : (res.error || '上传失败') } : t));
             if (res.ok) refreshDir(cwd);
             else setError(res.error || '上传失败');
           })
@@ -252,8 +254,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     const item: TransferItem = { id: 'dl-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), op: 'download', file: entry.name, done: false, sent: 0, total: entry.size };
     setTransfers(prev => [...prev, item]);
     try {
-      const res = await window.electronAPI.ftpDownload(connId, target, localDir);
-      setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: !res.ok, sent: res.ok ? (entry.size || 1) : 0, error: res.ok ? '' : (res.error || '下载失败') } : t));
+      const res = await window.electronAPI.ftpDownload(connId, target, localDir, entry.size);
+      setTransfers(prev => prev.map(t => t.id === item.id ? {
+        ...t,
+        done: true,
+        sent: res.ok ? (res.received || entry.size || 1) : 0,
+        localPath: res.ok ? res.localPath : undefined,
+        error: res.ok ? '' : (res.error || '下载失败'),
+      } : t));
       if (!res.ok) setError(res.error || '下载失败');
     } catch (e: any) {
       setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, error: e.message || '下载失败' } : t));
@@ -451,6 +459,10 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     {t.op === 'upload' ? <Upload size={12} style={{ color: colors.primary }} /> : <Download size={12} style={{ color: colors.success }} />}
                     <span style={{ flex: 1, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.file}>{t.file}</span>
+                    {t.done && !t.error && t.op === 'download' && t.localPath && (
+                      <FolderOpen size={12} style={{ color: colors.primary, cursor: 'pointer' }} aria-label="在文件管理器中显示所在文件夹"
+                        onClick={() => { window.electronAPI?.showItemInFolder?.(t.localPath || ''); }} />
+                    )}
                     {t.done && (t.error ? <Trash2 size={12} style={{ color: colors.error, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} /> : <Check size={12} style={{ color: colors.success }} />)}
                     {!t.done && <Loader size={12} style={{ animation: 'spin 1s linear infinite', color: colors.textTertiary }} />}
                   </div>

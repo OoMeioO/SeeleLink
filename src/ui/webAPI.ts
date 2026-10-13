@@ -160,7 +160,7 @@ interface WebAPI {
   ftpMkdir:      (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
   ftpDelete:     (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
   ftpUpload:     (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
-  ftpDownload:   (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
+  ftpDownload:   (connId: string, remotePath: string, localDir: string, expectedSize?: number) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
 
   // --- IR ---
@@ -931,8 +931,8 @@ class WebAPIClient {
   async ftpUpload(connId: string, localPath: string, remoteDir?: string): Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }> {
     return this.sendMessage('invoke', 'ftp:upload', { connId, localPath, remoteDir });
   }
-  async ftpDownload(connId: string, remotePath: string, localDir: string): Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }> {
-    return this.sendMessage('invoke', 'ftp:download', { connId, remotePath, localDir });
+  async ftpDownload(connId: string, remotePath: string, localDir: string, expectedSize?: number): Promise<{ ok: boolean; error?: string; file?: string; localPath?: string; received?: number }> {
+    return this.sendMessage('invoke', 'ftp:download', { connId, remotePath, localDir, expectedSize });
   }
   onFtpProgress(_connId: string, _cb: (evt: FtpProgressEvent) => void): void {
     // WebBridge mode: progress is surfaced via list/upload/download responses
@@ -956,6 +956,9 @@ class WebAPIClient {
   // --- Dialog ---
   async dialogOpenDirectory(): Promise<string | null> {
     return this.sendMessage('invoke', 'dialog:openDirectory', {});
+  }
+  async showItemInFolder(targetPath: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'shell:showItemInFolder', { targetPath });
   }
 
   // --- Operation Presets ---

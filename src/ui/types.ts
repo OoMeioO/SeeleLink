@@ -453,7 +453,7 @@ export interface WindowAPI {
   ftpMkdir: (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
   ftpDelete: (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
   ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
-  ftpDownload: (connId: string, remotePath: string, localDir: string) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string }>;
+  ftpDownload: (connId: string, remotePath: string, localDir: string, expectedSize?: number) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
 
   // SSH 路径跟随 / 统一工作区
@@ -476,6 +476,7 @@ export interface WindowAPI {
 
   // Dialog
   dialogOpenDirectory: () => Promise<string | null>;
+  showItemInFolder: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
 
   // ── Legacy Session Log API (preload log:* — distinct from log-session:*) ──
   logGetConfig: () => Promise<{ enabled: boolean; path: string | null } | null>;
