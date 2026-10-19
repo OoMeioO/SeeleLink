@@ -86,6 +86,27 @@ describe('decodeTermData (UTF-8 / GBK 自动探测)', () => {
     expect(gbkFull.toString('hex')).not.toHaveLength(0);
   });
 
+  it('recovers UTF-8 after a stray noise byte (regression: 节流 must not become 鑺傛祦)', () => {
+    // 串口上一个噪声字节(0x9B)不得把连接永久切成 GBK
+    decodeTermData('n1', Buffer.from([0x9b]));
+    expect(decodeTermData('n1', Buffer.from('节流, 实际25.0帧/s', 'utf8'))).toBe('节流, 实际25.0帧/s');
+  });
+
+  it('keeps UTF-8 Chinese when a bad byte shares the same chunk', () => {
+    // 坏字节只牺牲自己(变成 U+FFFD),同包内的中文仍按 UTF-8 还原
+    const chunk = Buffer.concat([Buffer.from('abc', 'ascii'), Buffer.from([0x9b]), Buffer.from('节流', 'utf8')]);
+    expect(decodeTermData('n2', chunk)).toBe('abc\uFFFD节流');
+  });
+
+  it('decodes a pure-GBK stream delivered in odd-sized chunks (boundary coincidence)', () => {
+    // 3 字节切分会把 GBK 汉字劈在边界上,且某些 GBK 对(如 CCAC=态)恰好是合法
+    // UTF-8 —— 此时必须靠"沿用当前模式"留在 GBK,否则会退化成组合字符。
+    const gbk = iconv.encode('开机状态正常:温度25度', 'gbk');
+    let out = '';
+    for (let i = 0; i < gbk.length; i += 3) out += decodeTermData('g3', gbk.subarray(i, i + 3));
+    expect(out).toBe('开机状态正常:温度25度');
+  });
+
   it('passes ASCII through unchanged', () => {
     expect(decodeTermData('a1', Buffer.from('hello world 123 !@#'))).toBe('hello world 123 !@#');
     expect(decodeTermData('a2', Buffer.alloc(0))).toBe('');

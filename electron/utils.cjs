@@ -52,61 +52,82 @@ function decryptPassword(encryptedText) {
 }
 
 // ── 终端文本解码(串口/SSH 原始字节)────────────────────────────────────
-// GBK/GB2312 设备输出(如电视板串口日志)按 UTF-8 硬解会乱码。策略:
-// 每个连接一个流式 UTF-8 解码器(fatal stream),被截断的多字节序列会自动
-// 内部续接、不会误判;遇到真正非法序列才确认"非 UTF-8",切到 GBK 模式并保持
-// (不少 GBK 双字节组合恰好是合法 UTF-8,如 0xD7B4,所以一旦判定 GBK 不回跳)。
-// GBK 模式下用 carry 续接 2 字节字符在分包处的孤立尾字节。
-const utf8Decoders = new Map(); // connId -> { dec, gbk, carry }
+// 设备输出可能是 UTF-8(Android 板/现代 Linux),也可能是 GBK/GB2312(部分电视
+// 板串口日志)。策略是**逐包比较 + 沿用当前模式**:
+//   1) 先剥掉末尾不完整的 UTF-8 多字节序列,carry 到下一包续接;
+//   2) 同一包分别按 UTF-8(非 fatal)和 GBK 解码,数替换符 U+FFFD;
+//   3) 只有"另一种编码明显更少坏字符"才切换,数量相同则维持当前模式。
+// 旧实现是"UTF-8 一旦失败就永久切 GBK 且不回跳",串口上一个噪声字节(线路毛刺、
+// 8-bit 转义字节、二进制碎片)就会把整条连接永久变成 GBK,导致之后所有合法 UTF-8
+// 中文被按 GBK 解码(如 节流→鑺傛祦)。改成比较后,一个坏字节(两种编码都是 1 个
+// U+FFFD)不会再触发切换,坏字节只影响它所在的那一包。保留"沿用当前模式"是为了纯
+// GBK 设备:其分包边界可能恰好是合法 UTF-8(如 CCAC=态),纯逐包判定会被误切回 UTF-8。
+// GBK 分包处的孤立首字节仍用 carry 续接。
+const utf8Decoders = new Map(); // connId -> { gbk, carry, dec }
+
+function countReplacement(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 0xFFFD) n++;
+  return n;
+}
+
+// 末尾不完整 UTF-8 序列的字节数(需留到下一包);0 表示落在字符边界上,
+// 或末尾本身就是非法序列(交给解码比较去判 UTF-8/GBK)。
+function utf8IncompleteTail(buf) {
+  const n = buf.length;
+  let i = 0;
+  while (i < n) {
+    const b = buf[i];
+    let need;
+    if (b < 0x80) { i++; continue; }
+    else if ((b & 0xE0) === 0xC0) need = 2;
+    else if ((b & 0xF0) === 0xE0) need = 3;
+    else if ((b & 0xF8) === 0xF0) need = 4;
+    else return 0; // 非法首字节
+    if (i + need > n) return n - i; // 序列被分包截断 -> carry
+    for (let k = 1; k < need; k++) if ((buf[i + k] & 0xC0) !== 0x80) return 0; // 非法续接
+    i += need;
+  }
+  return 0;
+}
 
 function decodeTermData(connId, data) {
   if (typeof data === 'string') return data;
   if (!(data instanceof Buffer)) return String(data);
   let st = utf8Decoders.get(connId);
-  if (!st) { st = { dec: new TextDecoder('utf-8', { fatal: true }), gbk: false, carry: Buffer.alloc(0) }; utf8Decoders.set(connId, st); }
+  if (!st) { st = { gbk: false, carry: Buffer.alloc(0), dec: new TextDecoder('utf-8') }; utf8Decoders.set(connId, st); }
 
-  // GBK 模式:稳定按 GBK 解码
-  if (st.gbk) {
-    const full = st.carry.length ? Buffer.concat([st.carry, data]) : data;
-    if (full.length === 1 && full[0] >= 0x80) {
-      st.carry = Buffer.from(full);
-      return '';
-    }
-    let out = iconv.decode(full, 'gbk');
-    if (out.includes('\uFFFD') && full.length > 1 && full[full.length - 1] >= 0x80) {
-      const head = iconv.decode(full.subarray(0, full.length - 1), 'gbk');
-      if (!head.includes('\uFFFD')) {
-        st.carry = Buffer.from([full[full.length - 1]]);
-        return head;
-      }
-    }
-    st.carry = Buffer.alloc(0);
-    return out;
-  }
+  const full = st.carry.length ? Buffer.concat([st.carry, data]) : data;
+  st.carry = Buffer.alloc(0);
 
-  // UTF-8(stream:截断的多字节序列自动内部续接)
-  try {
-    return st.dec.decode(data, { stream: true });
-  } catch (e) {
-    // 非法 UTF-8 -> 转 GBK 模式,当前包按 GBK 解
-    st.gbk = true;
-    st.dec = null;
-    const full = st.carry.length ? Buffer.concat([st.carry, data]) : data;
-    if (full.length === 1 && full[0] >= 0x80) {
-      st.carry = Buffer.from(full);
-      return '';
+  // 分包处的半截 UTF-8 序列留到下一包,避免误判成非法字节
+  const keep = utf8IncompleteTail(full);
+  const body = keep > 0 ? full.subarray(0, full.length - keep) : full;
+  if (keep > 0) st.carry = Buffer.from(full.subarray(full.length - keep));
+  if (body.length === 0) return '';
+
+  const utf8Text = st.dec.decode(body);
+  const utf8Bad = countReplacement(utf8Text);
+  if (utf8Bad === 0 && !st.gbk) return utf8Text; // 整包合法 UTF-8 且当前就是 UTF-8
+
+  const gbkText = iconv.decode(body, 'gbk');
+  const gbkBad = countReplacement(gbkText);
+  // 以当前模式为基准:只有对方"明显更好"才切换。数量相同则维持现状,
+  // 这样纯 GBK 设备(分包边界可能恰好是合法 UTF-8,如 CCAC=态)不会被误切回
+  // UTF-8,而 UTF-8 连接上的一个噪声字节(两边都是 1 个 U+FFFD)也不会被切成 GBK。
+  const useGbk = st.gbk ? gbkBad <= utf8Bad : gbkBad < utf8Bad;
+  if (!useGbk) { st.gbk = false; return utf8Text; }
+
+  st.gbk = true;
+  // GBK 分包:末尾悬空的 GBK 首字节 carry 到下一包(仅在无 UTF-8 尾字节时)
+  if (keep === 0 && gbkBad > 0 && body.length > 1 && body[body.length - 1] >= 0x80) {
+    const head = iconv.decode(body.subarray(0, body.length - 1), 'gbk');
+    if (!head.includes('\uFFFD')) {
+      st.carry = Buffer.from([body[body.length - 1]]);
+      return head;
     }
-    let out = iconv.decode(full, 'gbk');
-    if (out.includes('\uFFFD') && full.length > 1 && full[full.length - 1] >= 0x80) {
-      const head = iconv.decode(full.subarray(0, full.length - 1), 'gbk');
-      if (!head.includes('\uFFFD')) {
-        st.carry = Buffer.from([full[full.length - 1]]);
-        return head;
-      }
-    }
-    st.carry = Buffer.alloc(0);
-    return out;
   }
+  return gbkText;
 }
 
 // 发送方向:GBK 模式连接把非 ASCII 文本按 GBK 编码,设备端才不会乱码
