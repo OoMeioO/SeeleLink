@@ -66,6 +66,12 @@ const SESSION_ICON: Record<SessionKind, React.ComponentType<{ size?: number | st
 // 显示"左侧配置区 + 会话标签栏"的页面(会话型);其余为全屏页(设置/日志/预设)
 const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir'];
 
+// UI 缩放走哪条路:
+//   Electron 外壳 → 主进程 webContents.setZoomFactor()(原生页面缩放:100vh、fixed 弹层
+//                   都跟着一起缩,不会像 CSS zoom 那样把底部顶出窗口或底部留空);
+//   Web UI(浏览器) → 没有这层 API,退回容器 CSS zoom(高度已改为 100%,见 index.css)。
+const isElectronShell = typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent);
+
 const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ size?: number | string; color?: string }> }[] = [
   { id: 'ssh', label: 'SSH', IconComponent: Monitor },
   { id: 'serial', label: 'Serial', IconComponent: Cable },
@@ -1010,7 +1016,7 @@ export default function App() {
 
   // Render
   return (
-    <div style={{ ...styles.container, zoom: `${zoom / 100}` }}>
+    <div style={{ ...styles.container, ...(isElectronShell ? null : { zoom: `${zoom / 100}` }) }}>
       {/* 导入文件输入(隐藏)+ 全局 toast */}
       <input ref={fileInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImportFile} />
       {toastMsg && (

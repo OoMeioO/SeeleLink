@@ -1,16 +1,30 @@
 /**
  * AndroidPage — Android 会话右内容区(截屏 + 控制)
  *
- * 只渲染「已连接设备会话」的内容:工具栏(刷新/保存截图/刷新间隔)、
- * 截屏视图(点击=点击屏幕)、底部方向键/滑动/快捷键、QuickKeys。
+ * 布局:顶部工具栏 → 中部「左:等比截屏(居中、完整显示) + 右:方向键侧栏」
+ *      → 底部 QuickKeys(端口转发 + HDMI 遥控按键,可折叠)。
+ *
+ * 截图用 width/height:100% + object-fit:contain:只要容器高度确定,图片一定
+ * 完整可见且等比,不会再把底部按键顶出窗口。点击坐标按 contain 后的实际显示
+ * 区域换算(黑边不误触)。
+ *
+ * 注意:根 div 必须有 minHeight:0 —— 否则 flex 子项 min-height:auto 会让
+ * 截图的固有高度(如 1080×2400)顶穿布局,截图区的 max-height/百分比高度失效。
+ *
  * 设备发现列表在全局左栏(AndroidDeviceSidebar),会话标签在全局标签栏
  * (workspaceStore 镜像),本组件全部读写 androidStore,无 props。
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
-import { RefreshCw, Cable, Wifi, AlertTriangle, Smartphone, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CornerDownLeft, Home, LayoutGrid, Download } from 'lucide-react';
+import {
+  RefreshCw, Cable, Wifi, Smartphone, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
+  CornerDownLeft, Home, LayoutGrid, Download, ChevronDown, ChevronRight, Power,
+} from 'lucide-react';
 import { useAndroidStore } from '../store/androidStore';
 import { QuickKeys } from './QuickKeys';
+
+/** 侧栏方向键格子的边长 */
+const PAD = 44;
 
 export const AndroidPage: React.FC = () => {
   const { theme } = useTheme();
@@ -32,6 +46,10 @@ export const AndroidPage: React.FC = () => {
   // 避免 setInterval / 异步回调里读到旧 tab 的 stale closure
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+
+  // QuickKeys 折叠状态(记住上次选择)
+  const [qkOpen, setQkOpen] = useState(() => localStorage.getItem('seelelink-android-qk') !== '0');
+  useEffect(() => { localStorage.setItem('seelelink-android-qk', qkOpen ? '1' : '0'); }, [qkOpen]);
 
   // 自动刷新截图(quiet:后台刷新不抖 spinner)
   useEffect(() => {
@@ -95,17 +113,29 @@ export const AndroidPage: React.FC = () => {
     }
   };
 
+  /**
+   * 点击坐标换算:图片是 width/height:100% + object-fit:contain,
+   * 元素框里含上下或左右黑边,必须按「实际内容区」换算,否则点击整体偏移。
+   */
   const handleImageClick = (e: React.MouseEvent<HTMLImageElement>) => {
-    if (!imageRef.current) return;
     const img = imageRef.current;
+    if (!img) return;
     const rect = img.getBoundingClientRect();
-    const scaleX = (img.naturalWidth || 1080) / rect.width;
-    const scaleY = (img.naturalHeight || 2400) / rect.height;
+    const nw = img.naturalWidth || 0;
+    const nh = img.naturalHeight || 0;
+    if (!nw || !nh || !rect.width || !rect.height) return;
 
-    const x = Math.round((e.clientX - rect.left) * scaleX);
-    const y = Math.round((e.clientY - rect.top) * scaleY);
+    const scale = Math.min(rect.width / nw, rect.height / nh);
+    const dispW = nw * scale;
+    const dispH = nh * scale;
+    const offX = rect.left + (rect.width - dispW) / 2;
+    const offY = rect.top + (rect.height - dispH) / 2;
 
-    handleTap(x, y);
+    const px = e.clientX - offX;
+    const py = e.clientY - offY;
+    if (px < 0 || py < 0 || px > dispW || py > dispH) return; // 点在黑边上
+
+    handleTap(Math.round(px / scale), Math.round(py / scale));
   };
 
   const sendKey = async (code: number | string) => {
@@ -127,14 +157,32 @@ export const AndroidPage: React.FC = () => {
     fontSize: 12,
   };
 
+  // 侧栏小方块按钮(方向键 / 滑动 / 快捷)
+  const padBtn = (onClick: () => void, title: string, node: React.ReactNode, bg?: string): React.ReactElement => (
+    <button
+      type="button"
+      onClick={onClick}
+      title={title}
+      style={{
+        ...btnStyle, padding: 0, width: PAD, height: PAD,
+        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        ...(bg ? { background: bg, color: whiteTxt(bg), border: 'none' } : null),
+      }}
+    >{node}</button>
+  );
+
+  const sectionLabel = (text: string) => (
+    <div style={{ fontSize: 10, color: colors.textTertiary, textAlign: 'center', marginBottom: 6 }}>{text}</div>
+  );
+
   return (
-    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: colors.bg, color: colors.text }}>
+    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: colors.bg, color: colors.text }}>
       {activeTab ? (
         <>
           {/* Controls */}
           <div style={{
             padding: '8px 12px', background: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`,
-            display: 'flex', alignItems: 'center', gap: 8,
+            display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0,
           }}>
             <button
               onClick={() => refreshPageInfo(activeTab, false)}
@@ -173,114 +221,115 @@ export const AndroidPage: React.FC = () => {
             </span>
           </div>
 
-          {/* Screenshot - device viewer stays dark */}
-          <div
-            style={{
-              flex: 1, overflow: 'auto', display: 'flex', alignItems: 'center',
-              justifyContent: 'center', padding: 16, background: '#000000',
-            }}
-          >
-            {activeTab.screenshot ? (
-              <img
-                ref={imageRef}
-                src={`data:image/png;base64,${activeTab.screenshot}`}
-                onClick={handleImageClick}
-                style={{
-                  // minWidth/minHeight:0 必须:flex 子项默认 min-size:auto 会让 img 保持固有尺寸
-                  // (如 1080x2400),无视 max-height,把截图撑满整个区域无法缩小
-                  maxWidth: '100%', maxHeight: '100%', objectFit: 'contain',
-                  minWidth: 0, minHeight: 0, width: 'auto', height: 'auto',
-                  cursor: 'crosshair', border: `1px solid ${colors.border}`,
-                }}
-                alt="Device screenshot"
-              />
-            ) : (
-              <div style={{ color: colors.textTertiary }}>
-                {loading ? '正在截屏...' : '无截图'}
+          {/* 主体:左画面 + 右方向键栏 */}
+          <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+            {/* 画面区:等比缩放、居中、完整显示;点击=点屏幕 */}
+            <div
+              style={{
+                flex: 1, minWidth: 0, display: 'flex', alignItems: 'center',
+                justifyContent: 'center', padding: 12, background: '#000000',
+              }}
+            >
+              {activeTab.screenshot ? (
+                <img
+                  ref={imageRef}
+                  src={`data:image/png;base64,${activeTab.screenshot}`}
+                  onClick={handleImageClick}
+                  draggable={false}
+                  style={{
+                    // width/height 100% + contain:容器高度确定 → 图片一定完整、等比、居中,
+                    // 不会再像 max-width/max-height 那样被固有尺寸顶穿。
+                    width: '100%', height: '100%', objectFit: 'contain', display: 'block',
+                    minWidth: 0, minHeight: 0, cursor: 'crosshair', userSelect: 'none',
+                  }}
+                  alt="Device screenshot"
+                />
+              ) : (
+                <div style={{ color: colors.textTertiary }}>
+                  {loading ? '正在截屏...' : '无截图'}
+                </div>
+              )}
+            </div>
+
+            {/* 右侧控制栏:方向键 / 滑动 / 快捷 */}
+            <aside style={{
+              width: 200, flexShrink: 0, background: colors.bgSecondary,
+              borderLeft: `1px solid ${colors.border}`, padding: 10,
+              display: 'flex', flexDirection: 'column', gap: 14, overflowY: 'auto',
+            }}>
+              {/* D-pad:上 / 左 / 确认 / 右 / 下 */}
+              <div>
+                {sectionLabel('方向键')}
+                <div style={{ display: 'grid', gridTemplateColumns: `repeat(3, ${PAD}px)`, gridTemplateRows: `repeat(3, ${PAD}px)`, gap: 2, justifyContent: 'center' }}>
+                  <div />
+                  {padBtn(() => sendKey(19), '上', <ArrowUp size={16} />, colors.primary)}
+                  <div />
+                  {padBtn(() => sendKey(21), '左', <ArrowLeft size={16} />, colors.primary)}
+                  {padBtn(() => sendKey(23), '确认 (DPAD_CENTER)', <CornerDownLeft size={16} />, colors.success)}
+                  {padBtn(() => sendKey(22), '右', <ArrowRight size={16} />, colors.primary)}
+                  <div />
+                  {padBtn(() => sendKey(20), '下', <ArrowDown size={16} />, colors.primary)}
+                  <div />
+                </div>
+              </div>
+
+              {/* 滑动 */}
+              <div>
+                {sectionLabel('滑动')}
+                <div style={{ display: 'grid', gridTemplateColumns: `repeat(2, ${PAD}px)`, gap: 2, justifyContent: 'center' }}>
+                  {padBtn(() => handleSwipe('up'), '上滑', <ArrowUp size={14} />)}
+                  {padBtn(() => handleSwipe('down'), '下滑', <ArrowDown size={14} />)}
+                  {padBtn(() => handleSwipe('left'), '左滑', <ArrowLeft size={14} />)}
+                  {padBtn(() => handleSwipe('right'), '右滑', <ArrowRight size={14} />)}
+                </div>
+              </div>
+
+              {/* 快捷 */}
+              <div>
+                {sectionLabel('快捷')}
+                <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
+                  <button type="button" onClick={() => sendKey(4)} title="返回" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><ArrowLeft size={14} /></button>
+                  <button type="button" onClick={() => sendKey(3)} title="主页" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Home size={14} /></button>
+                  <button type="button" onClick={() => sendKey(187)} title="最近任务" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LayoutGrid size={14} /></button>
+                </div>
+              </div>
+
+              {/* 唤醒 */}
+              <div>
+                {sectionLabel('电源')}
+                <button
+                  type="button"
+                  onClick={() => sendKey(224)}
+                  title="唤醒屏幕 (KEYCODE_WAKEUP)"
+                  style={{ ...btnStyle, width: '100%', height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+                ><Power size={13} /> 唤醒</button>
+              </div>
+            </aside>
+          </div>
+
+          {/* Port forward + HDMI remote keys(可折叠,省出画面高度) */}
+          <div style={{ flexShrink: 0, background: colors.bgSecondary, borderTop: `1px solid ${colors.border}` }}>
+            <button
+              type="button"
+              onClick={() => setQkOpen(v => !v)}
+              style={{
+                width: '100%', padding: '6px 12px', background: 'transparent', border: 'none',
+                color: colors.textSecondary, cursor: 'pointer', display: 'flex', alignItems: 'center',
+                gap: 6, fontSize: 11, fontWeight: 600,
+              }}
+            >
+              {qkOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              端口转发 / HDMI 遥控按键
+            </button>
+            {qkOpen && (
+              <div style={{ padding: '0 12px 10px' }}>
+                <QuickKeys
+                  deviceId={activeTab.deviceId}
+                  execAdb={execAdb}
+                  onKey={() => refreshPageInfo(activeTab, false)}
+                />
               </div>
             )}
-          </div>
-
-          {/* Navigation D-pad + quick actions */}
-          <div style={{
-            padding: '8px 12px', background: colors.bgSecondary, borderTop: `1px solid ${colors.border}`,
-            display: 'flex', gap: 16, alignItems: 'center', justifyContent: 'center',
-          }}>
-            {/* D-pad: up / left / confirm / right / down */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 44px)', gridTemplateRows: 'repeat(3, 44px)', gap: 2 }}>
-              <div />
-              <button
-                type="button"
-                onClick={() => sendKey(19)}
-                style={{ ...btnStyle, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.primary, color: whiteTxt(colors.primary) }}
-                title="上"
-              ><ArrowUp size={16} /></button>
-              <div />
-              <button
-                type="button"
-                onClick={() => sendKey(21)}
-                style={{ ...btnStyle, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.primary, color: whiteTxt(colors.primary) }}
-                title="左"
-              ><ArrowLeft size={16} /></button>
-              <button
-                type="button"
-                onClick={() => sendKey(23)}
-                style={{ ...btnStyle, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.success, color: whiteTxt(colors.success) }}
-                title="确认 (DPAD_CENTER)"
-              ><CornerDownLeft size={16} /></button>
-              <button
-                type="button"
-                onClick={() => sendKey(22)}
-                style={{ ...btnStyle, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.primary, color: whiteTxt(colors.primary) }}
-                title="右"
-              ><ArrowRight size={16} /></button>
-              <div />
-              <button
-                type="button"
-                onClick={() => sendKey(20)}
-                style={{ ...btnStyle, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', background: colors.primary, color: whiteTxt(colors.primary) }}
-                title="下"
-              ><ArrowDown size={16} /></button>
-              <div />
-            </div>
-
-            {/* Divider */}
-            <div style={{ width: 1, height: 60, background: colors.border }} />
-
-            {/* Swipe buttons */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ fontSize: 10, color: colors.textTertiary, textAlign: 'center', marginBottom: 2 }}>滑动</div>
-              <div style={{ display: 'flex', gap: 4 }}>
-                <button type="button" onClick={() => handleSwipe('up')} style={btnStyle} title="上滑"><ArrowUp size={14} /></button>
-                <button type="button" onClick={() => handleSwipe('down')} style={btnStyle} title="下滑"><ArrowDown size={14} /></button>
-                <button type="button" onClick={() => handleSwipe('left')} style={btnStyle} title="左滑"><ArrowLeft size={14} /></button>
-                <button type="button" onClick={() => handleSwipe('right')} style={btnStyle} title="右滑"><ArrowRight size={14} /></button>
-              </div>
-            </div>
-
-            {/* Divider */}
-            <div style={{ width: 1, height: 60, background: colors.border }} />
-
-            {/* Quick action buttons */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <div style={{ fontSize: 10, color: colors.textTertiary, textAlign: 'center', marginBottom: 2 }}>快捷</div>
-              <div style={{ display: 'flex', gap: 4 }}>
-                <button type="button" onClick={() => sendKey(4)} style={btnStyle} title="返回"><ArrowLeft size={14} /></button>
-                <button type="button" onClick={() => sendKey(3)} style={btnStyle} title="主页"><Home size={14} /></button>
-                <button type="button" onClick={() => sendKey(187)} style={btnStyle} title="最近任务"><LayoutGrid size={14} /></button>
-              </div>
-            </div>
-          </div>
-
-          {/* Port forward + HDMI remote keys */}
-          <div style={{
-            padding: '10px 12px', background: colors.bgSecondary, borderTop: `1px solid ${colors.border}`,
-          }}>
-            <QuickKeys
-              deviceId={activeTab.deviceId}
-              execAdb={execAdb}
-              onKey={() => refreshPageInfo(activeTab, false)}
-            />
           </div>
         </>
       ) : (

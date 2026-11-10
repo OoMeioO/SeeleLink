@@ -400,7 +400,9 @@ export function createStyles(theme: Theme['colors']) {
   const t = theme as typeof colors.light;
   return {
     container: {
-      display: 'flex', flexDirection: 'column' as const, height: '100vh',
+      // 高度用 100%(配合 index.css 里 html/body/#root 的 height:100%),
+      // 不用 100vh:浏览器模式下容器带 CSS zoom 时 vh 不随缩放补偿,会把底部顶出/留空。
+      display: 'flex', flexDirection: 'column' as const, height: '100%',
       backgroundColor: t.bg, color: t.text,
       fontFamily: typography.fontFamily, fontSize: typography.size.base, overflow: 'hidden',
     },

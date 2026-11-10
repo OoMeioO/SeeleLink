@@ -1447,6 +1447,8 @@ ipcMain.handle('ui:getConfig', () => appConfig.ui || {});
 ipcMain.handle('ui:setConfig', (e, next) => {
   appConfig.ui = { ...(appConfig.ui || {}), ...(next || {}) };
   saveConfig(appConfig);
+  // UI 缩放即时生效(Electron 原生页面缩放;Web UI 端仍用 CSS zoom 兜底)
+  if (typeof appConfig.ui.zoom === 'number') applyUiZoom(e.sender);
   return appConfig.ui;
 });
 ipcMain.handle('config:open', async () => {
@@ -2136,6 +2138,22 @@ function stopAdbPolling() {
   if (adbStatusTimer) { clearInterval(adbStatusTimer); adbStatusTimer = null; }
 }
 
+// ── UI 缩放:Electron 原生页面缩放 ───────────────────────────────────
+// 之前是渲染层给根容器加 CSS `zoom`,但 vh/百分比不随缩放补偿:缩放 80% 时
+// 容器只画到窗口的 80%(底部留空、内容看着"跑到中间"),120% 时底部被裁掉。
+// 改成 webContents.setZoomFactor():布局视口按比例缩小/放大,100vh 永远等于
+// 可见高度,fixed 弹层也跟着缩放,行为与浏览器 Ctrl+± 一致。
+function uiZoomFactor() {
+  const pct = appConfig.ui && typeof appConfig.ui.zoom === 'number' ? appConfig.ui.zoom : 100;
+  return Math.min(2, Math.max(0.5, pct / 100));
+}
+
+function applyUiZoom(webContents) {
+  try {
+    if (webContents && !webContents.isDestroyed()) webContents.setZoomFactor(uiZoomFactor());
+  } catch (e) { log('applyUiZoom error:', e.message); }
+}
+
 function createWindow() {
   // Clear debug log on startup
   try { fs.writeFileSync(debugLogFile, ''); } catch (e) {}
@@ -2147,6 +2165,10 @@ function createWindow() {
     icon: path.join(__dirname, '../assets/SeeleLinkIcon.jpg'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+
+  // 恢复上次的 UI 缩放(原生页面缩放);load 完成后再设一次,防止被导航重置
+  applyUiZoom(mainWindow.webContents);
+  mainWindow.webContents.on('did-finish-load', () => applyUiZoom(mainWindow.webContents));
 
   // Background mode: launched with --hidden (auto-launch) → start without
   // showing the window; the tray keeps the app alive and clickable.
