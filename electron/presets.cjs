@@ -2,9 +2,9 @@
  * presets.cjs — operation preset registry for SeeleLink.
  *
  * A preset describes a device operation (install APK, power off, pull
- * hisenselog, dump props...) with one or more VARIANT recipes — the same
+ * device logs, dump props...) with one or more VARIANT recipes — the same
  * operation executed through different transports (adb / serial / ssh).
- * This keeps "how Hisense does an operation" as data, not code: add a
+ * This keeps "how a vendor does an operation" as data, not code: add a
  * JSON file, get a new operation button.
  *
  * Sources scanned in order (later overrides earlier by id):

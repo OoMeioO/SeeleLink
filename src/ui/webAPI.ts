@@ -166,6 +166,13 @@ interface WebAPI {
   // --- IR ---
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
+  // --- USB IR board (PL2303/CH340 NEC blaster) ---
+  irBoardList: (opts?: { force?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
+  irBoardConnect: (connId: string, port: string) => Promise<{ ok: boolean; port?: string; error?: string }>;
+  irBoardSend: (connId: string, header: number, addr: number, cmd: number) => Promise<{ ok: boolean; ack?: boolean; frame?: string; error?: string }>;
+  irBoardSendRaw: (connId: string, hex: string) => Promise<{ ok: boolean; bytes?: number; hex?: string; error?: string }>;
+  irBoardDisconnect: (connId: string) => Promise<{ ok: boolean }>;
+
 
   // --- Dialog ---
   dialogOpenDirectory: () => Promise<string | null>;
@@ -952,6 +959,13 @@ class WebAPIClient {
   async irSave(data: unknown): Promise<string> {
     return this.sendMessage('invoke', 'ir:save', { data });
   }
+
+  // USB IR board is a local device — browser/WebBridge mode cannot reach it.
+  async irBoardList(): Promise<Array<{ path: string; isBoard: boolean }>> { return []; }
+  async irBoardConnect(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'IR board 仅支持桌面端' }; }
+  async irBoardSend(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'IR board 仅支持桌面端' }; }
+  async irBoardSendRaw(): Promise<{ ok: boolean; error?: string }> { return { ok: false, error: 'IR board 仅支持桌面端' }; }
+  async irBoardDisconnect(): Promise<{ ok: boolean }> { return { ok: true }; }
 
   // --- Dialog ---
   async dialogOpenDirectory(): Promise<string | null> {

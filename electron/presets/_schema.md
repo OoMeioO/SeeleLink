@@ -1,6 +1,6 @@
 # Operation Preset Schema
 
-一个预设描述一种设备操作(安装 APK、关机、拉 hisenselog、dump props…),
+一个预设描述一种设备操作(安装 APK、关机、拉设备日志、dump props…),
 每种操作可有多个 **variant(变体)** —— 同一操作跑在不同通道上
 (adb / 串口 / ssh)的配方集合。
 
@@ -11,7 +11,7 @@
   "id": "install-apk",                       // 全局唯一 id
   "name": "安装APK",                          // 展示名
   "description": "推送并安装 APK 到设备",       // 说明
-  "category": "deploy",                       // 分组: power / deploy / logcat / inspect / process / hisense
+  "category": "deploy",                       // 分组: power / deploy / logcat / inspect / process / tvlog
   "icon": "package",                          // 可选, lucide 图标名
   "inputs": [                                 // 运行前需要用户填写的输入
     { "key": "apkPath", "label": "APK 路径", "type": "file" },

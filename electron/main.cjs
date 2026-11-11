@@ -250,6 +250,10 @@ const ftpOps = registerFtpIpc({ ipcMain, log });
 // (push instead of polling; falls back to polling when unavailable).
 const { AdbTracker, parseDeviceLines: parseAdbDeviceLines, parseServerSocket } = require('./adb-tracker.cjs');
 
+// USB IR board (PL2303/CH340 + NEC) — detection + raw NEC frame sending.
+const { registerIrBoard } = require('./ir-board.cjs');
+const irBoardOps = registerIrBoard({ ipcMain, log });
+
 // ADB Bridge — expose the local adb server to a remote Linux host via SSH
 // reverse tunnel (adb devices / Android Studio on Linux see the Windows ADB).
 const { registerAdbBridge } = require('./adb-bridge.cjs');
@@ -6474,6 +6478,7 @@ app.on('will-quit', async () => {
   for (const [id] of cmdConnections) { try { disconnectCMD(id); } catch (e) {} }
   for (const [id] of serialConnections) { try { disconnectSerial(id); } catch (e) {} }
   for (const [id] of wsConnections) { try { disconnectWebSocket(id); } catch (e) {} }
+  try { irBoardOps.cleanupAll(); } catch (e) { /* ignore */ }
   await shutdownPlugins();
   stopControlServer();
   stopMcpServer();
@@ -6720,7 +6725,7 @@ const defaultIRData = {
     { id: 'dt-fan', name: '通用风扇', category: '风扇', description: '支持常见品牌风扇' },
     { id: 'dt-stb', name: '通用机顶盒', category: '机顶盒', description: '支持常见品牌机顶盒' },
     { id: 'dt-projector', name: '通用投影仪', category: '投影仪', description: '支持常见品牌投影仪' },
-    { id: 'dt-hisense-tv', name: '海信电视', category: '电视', description: '海信 Android 电视(ADB 按键指令,keyevent 值见 src/ui/keycodes.ts)' },
+    { id: 'dt-tv', name: '电视', category: '电视', description: 'Android 电视(ADB 按键指令,keyevent 值见 src/ui/keycodes.ts)' },
   ],
   commands: [
     // 空调命令
@@ -6744,24 +6749,24 @@ const defaultIRData = {
     { id: 'cmd-stb-ok', name: '确认', category: '机顶盒', deviceTypeId: 'dt-stb', frequency: 38000, pattern: 'STB_OK', protocol: 'nec', description: '确认' },
     // 投影仪命令
     { id: 'cmd-proj-power', name: '电源', category: '投影仪', deviceTypeId: 'dt-projector', frequency: 38000, pattern: 'PROJ_POWER', protocol: 'nec', description: '开关机' },
-    // ── 海信电视(ADB 按键指令;keyevent 值为沉淀值,见 src/ui/keycodes.ts)──
-    { id: 'cmd-hisense-power', name: '电源', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '26'], description: 'KEYCODE_POWER' },
-    { id: 'cmd-hisense-input', name: '信号源', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '178'], description: 'KEYCODE_TV_INPUT' },
-    { id: 'cmd-hisense-up', name: '上', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '19'], description: 'DPAD_UP' },
-    { id: 'cmd-hisense-down', name: '下', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '20'], description: 'DPAD_DOWN' },
-    { id: 'cmd-hisense-left', name: '左', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '21'], description: 'DPAD_LEFT' },
-    { id: 'cmd-hisense-right', name: '右', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '22'], description: 'DPAD_RIGHT' },
-    { id: 'cmd-hisense-ok', name: '确认', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '23'], description: 'DPAD_CENTER' },
-    { id: 'cmd-hisense-back', name: '返回', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '4'], description: 'KEYCODE_BACK' },
-    { id: 'cmd-hisense-home', name: '主页', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '3'], description: 'KEYCODE_HOME' },
-    { id: 'cmd-hisense-menu', name: '菜单', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '122'], description: 'KEYCODE_MENU(Hisense 实测)' },
-    { id: 'cmd-hisense-vol-up', name: '音量+', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '24'], description: 'VOLUME_UP' },
-    { id: 'cmd-hisense-vol-down', name: '音量-', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '25'], description: 'VOLUME_DOWN' },
-    { id: 'cmd-hisense-mute', name: '静音', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '164'], description: 'VOLUME_MUTE(Hisense 实测)' },
-    { id: 'cmd-hisense-ch-up', name: '频道+', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '52'], description: 'CHANNEL_UP(Hisense 实测)' },
-    { id: 'cmd-hisense-ch-down', name: '频道-', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '53'], description: 'CHANNEL_DOWN(Hisense 实测)' },
-    { id: 'cmd-hisense-play', name: '播放/暂停', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '85'], description: 'MEDIA_PLAY_PAUSE' },
-    { id: 'cmd-hisense-stop', name: '停止', category: '电视', deviceTypeId: 'dt-hisense-tv', adbArgs: ['shell', 'input', 'keyevent', '86'], description: 'MEDIA_STOP' },
+    // ── 电视(ADB 按键指令;keyevent 值为沉淀值,见 src/ui/keycodes.ts)──
+    { id: 'cmd-tv-power', name: '电源', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '26'], description: 'KEYCODE_POWER' },
+    { id: 'cmd-tv-input', name: '信号源', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '178'], description: 'KEYCODE_TV_INPUT' },
+    { id: 'cmd-tv-up', name: '上', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '19'], description: 'DPAD_UP' },
+    { id: 'cmd-tv-down', name: '下', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '20'], description: 'DPAD_DOWN' },
+    { id: 'cmd-tv-left', name: '左', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '21'], description: 'DPAD_LEFT' },
+    { id: 'cmd-tv-right', name: '右', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '22'], description: 'DPAD_RIGHT' },
+    { id: 'cmd-tv-ok', name: '确认', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '23'], description: 'DPAD_CENTER' },
+    { id: 'cmd-tv-back', name: '返回', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '4'], description: 'KEYCODE_BACK' },
+    { id: 'cmd-tv-home', name: '主页', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '3'], description: 'KEYCODE_HOME' },
+    { id: 'cmd-tv-menu', name: '菜单', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '122'], description: 'KEYCODE_MENU' },
+    { id: 'cmd-tv-vol-up', name: '音量+', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '24'], description: 'VOLUME_UP' },
+    { id: 'cmd-tv-vol-down', name: '音量-', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '25'], description: 'VOLUME_DOWN' },
+    { id: 'cmd-tv-mute', name: '静音', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '164'], description: 'VOLUME_MUTE' },
+    { id: 'cmd-tv-ch-up', name: '频道+', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '52'], description: 'CHANNEL_UP' },
+    { id: 'cmd-tv-ch-down', name: '频道-', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '53'], description: 'CHANNEL_DOWN' },
+    { id: 'cmd-tv-play', name: '播放/暂停', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '85'], description: 'MEDIA_PLAY_PAUSE' },
+    { id: 'cmd-tv-stop', name: '停止', category: '电视', deviceTypeId: 'dt-tv', adbArgs: ['shell', 'input', 'keyevent', '86'], description: 'MEDIA_STOP' },
   ],
   devices: [],
   sequences: [],
@@ -6772,7 +6777,7 @@ function loadIRData() {
     const data = getUserData('ir', irDataFilePath);
     const deviceTypes = (data && data.deviceTypes) || [];
     const commands = (data && data.commands) || [];
-    // 补齐内置默认类型/指令(如海信电视 ADB 按键),不覆盖用户已有的(按 id)
+    // 补齐内置默认类型/指令(如电视 ADB 按键),不覆盖用户已有的(按 id)
     for (const d of defaultIRData.deviceTypes) {
       if (!deviceTypes.some(x => x.id === d.id)) deviceTypes.push(d);
     }

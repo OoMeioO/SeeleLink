@@ -305,6 +305,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   irLoad: () => ipcRenderer.invoke('ir:load'),
   irSave: (data) => ipcRenderer.invoke('ir:save', data),
 
+  // USB IR board (PL2303/CH340 NEC blaster)
+  irBoardList: (opts) => ipcRenderer.invoke('irboard:list', opts || {}),
+  irBoardConnect: (connId, port) => ipcRenderer.invoke('irboard:connect', { connId, port }),
+  irBoardSend: (connId, header, addr, cmd) => ipcRenderer.invoke('irboard:send', { connId, header, addr, cmd }),
+  irBoardSendRaw: (connId, hex) => ipcRenderer.invoke('irboard:sendRaw', { connId, hex }),
+  irBoardDisconnect: (connId) => ipcRenderer.invoke('irboard:disconnect', { connId }),
+
   // Listen for connections changed from other clients (for sync)
   onConnectionsChanged: (callback) => {
     const ch = 'connections:changed';

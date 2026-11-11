@@ -225,7 +225,7 @@ export interface SerialPresetButton {
 
 // ── Operation Presets ────────────────────────────────────────────────────
 // A preset describes a device operation (install APK, power off, pull
-// hisenselog, dump props…) as data — one or more VARIANT recipes that run
+// device logs, dump props…) as data — one or more VARIANT recipes that run
 // the SAME operation through different transports (adb / serial / ssh).
 // Builtin presets live in electron/presets/*.json; users/teams add more via
 // ~/.seelelink/plugins/<plugin>/presets/*.json (later source overrides).
@@ -473,6 +473,13 @@ export interface WindowAPI {
   // IR Storage
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
+  // --- USB IR board (PL2303/CH340 NEC blaster) ---
+  irBoardList: (opts?: { force?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
+  irBoardConnect: (connId: string, port: string) => Promise<{ ok: boolean; port?: string; error?: string }>;
+  irBoardSend: (connId: string, header: number, addr: number, cmd: number) => Promise<{ ok: boolean; ack?: boolean; frame?: string; error?: string }>;
+  irBoardSendRaw: (connId: string, hex: string) => Promise<{ ok: boolean; bytes?: number; hex?: string; error?: string }>;
+  irBoardDisconnect: (connId: string) => Promise<{ ok: boolean }>;
+
 
   // Dialog
   dialogOpenDirectory: () => Promise<string | null>;

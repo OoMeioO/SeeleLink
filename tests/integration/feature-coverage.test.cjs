@@ -515,14 +515,14 @@ async function runControlApiTests() {
     assertTrue(Array.isArray(after.tunnels) && !after.tunnels.some(x => x.id === tid), 'tunnel removed');
   });
 
-  // ── IR 内置海信电视 ADB 按键指令(adbArgs) ──
-  await test('ir:load 内置海信电视 ADB 指令', async () => {
+  // ── IR 内置电视 ADB 按键指令(adbArgs) ──
+  await test('ir:load 内置电视 ADB 指令', async () => {
     const r = await sendControlCommand('ir:load');
     const data = r.result;
-    const hasHisense = Array.isArray(data.deviceTypes) && data.deviceTypes.some(dt => dt.id === 'dt-hisense-tv');
+    const hasTvType = Array.isArray(data.deviceTypes) && data.deviceTypes.some(dt => dt.id === 'dt-tv');
     const hasAdbCmd = Array.isArray(data.commands) && data.commands.some(c =>
-      c.deviceTypeId === 'dt-hisense-tv' && Array.isArray(c.adbArgs) && c.adbArgs.includes('keyevent'));
-    assertTrue(hasHisense && hasAdbCmd, 'hisense 类型与 adbArgs 按键指令存在');
+      c.deviceTypeId === 'dt-tv' && Array.isArray(c.adbArgs) && c.adbArgs.includes('keyevent'));
+    assertTrue(hasTvType && hasAdbCmd, '电视类型与 adbArgs 按键指令存在');
   });
 }
 

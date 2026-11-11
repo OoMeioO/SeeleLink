@@ -13,6 +13,7 @@ import { Play, Smartphone } from 'lucide-react';
 import type { IRDevice, IRCommandDef, IRDeviceType, IRSequence, IRData } from '../types';
 import type { Theme } from '../themes/types';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { IrBoardRemote } from './IrBoardRemote';
 
 export type IRView = 'remote' | 'commands' | 'sequences' | 'types';
 
@@ -121,7 +122,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
         setStatus(`已发送 [串口]: ${cmd.name}`);
       } else if (device.connectionType === 'usb-adb' || device.connectionType === 'network-adb') {
         if (cmd.adbArgs && cmd.adbArgs.length > 0) {
-          // ADB 按键/命令模式(海信电视等):直接执行 `adb -s <dev> <adbArgs>`
+          // ADB 按键/命令模式(电视等):直接执行 `adb -s <dev> <adbArgs>`
           const result = await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
           if (result?.ok) {
             setStatus(`已发送 [ADB 按键]: ${cmd.name}`);
@@ -198,6 +199,10 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
   const irSessions = sessions.filter(s => s.kind === 'ir');
   const activeIrSession = irSessions.find(s => s.key === activeKey) || irSessions[irSessions.length - 1] || null;
   const activeDevice = activeIrSession ? data.devices.find(d => d.id === activeIrSession.connId) || null : null;
+  // USB 红外小板会话(connId = irboard:<COMx>)→ 渲染专用遥控器
+  const activeBoardPort = activeIrSession && activeIrSession.connId.startsWith('irboard:')
+    ? activeIrSession.connId.slice('irboard:'.length)
+    : null;
 
   // ── Layout helpers ────────────────────────────────────────────────────
   const btnTextColor = (bg: string) => textColorForBg(bg);
@@ -273,6 +278,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
 
   // ── Render: Views ────────────────────────────────────────────────────
   const renderRemote = () => {
+    if (activeBoardPort) return <IrBoardRemote port={activeBoardPort} />;
     if (!activeIrSession) {
       return (
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: colors.textTertiary }}>
@@ -668,7 +674,7 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
             ))}
           </div>
           <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 6 }}>
-            ADB 连接的设备(海信电视等)直接执行按键;支持任意 shell 命令,空格分隔参数。
+            ADB 连接的设备(电视等)直接执行按键;支持任意 shell 命令,空格分隔参数。
           </div>
         </Field>
       ) : (

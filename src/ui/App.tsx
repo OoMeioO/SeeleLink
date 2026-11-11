@@ -497,6 +497,12 @@ export default function App() {
     wsOpen({ key: 'ir-' + device.id, kind: 'ir', connId: device.id, title: device.name, conn: null });
   }, [wsOpen]);
 
+  // USB 红外小板 → 独立遥控器会话(kind='ir',connId 用 irboard: 前缀区分)
+  const openIrBoard = useCallback((port: string) => {
+    setIrView('remote');
+    wsOpen({ key: 'ir-irboard-' + port, kind: 'ir', connId: 'irboard:' + port, title: '红外小板 ' + port, conn: null });
+  }, [wsOpen]);
+
   // ── ADB Bridge 隧道配置(左栏列表 + data.adbTunnels 持久化) ──
   const refreshTunnels = useCallback(async () => {
     const r = await window.electronAPI?.adbBridgeListTunnels?.();
@@ -1208,6 +1214,7 @@ export default function App() {
                 activeView={irView}
                 onNavigate={setIrView}
                 onOpenDevice={openIrSession}
+                onOpenBoard={openIrBoard}
               />
             ) : (
               <>

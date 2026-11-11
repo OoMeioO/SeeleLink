@@ -2,7 +2,7 @@
  * PresetPage — browse & run device operation presets.
  *
  * A preset is a JSON "operation手法": e.g. install APK (adb install / serial
- * pm install / ftp + serial), power off, pull hisense log, dump atlas
+ * pm install / ftp + serial), power off, pull device log, dump atlas
  * capability properties. One operation → several VARIANT recipes (adb /
  * serial / ssh transports). Builtin presets come from electron/presets/*.json,
  * users/teams add theirs under ~/.seelelink/plugins/<plugin>/presets/.
@@ -48,7 +48,7 @@ function iconFor(p: OperationPreset): React.ReactNode {
     log: <FileText size={15} />,
     inspect: <Zap size={15} />,
     process: <Activity size={15} />,
-    hisense: <Database size={15} />,
+    tvlog: <Database size={15} />,
   };
   return map[cat] || <Wrench size={15} />;
 }
@@ -217,10 +217,10 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
   };
 
   const catGroups: Record<string, string> = {
-    power: '电源', install: '安装', log: '日志', inspect: '排查', process: '进程', hisense: '海信',
+    power: '电源', install: '安装', log: '日志', inspect: '排查', process: '进程', tvlog: '电视日志',
   };
   const grouped: { cat: string; items: OperationPreset[] }[] = [];
-  const cOrder = ['power', 'install', 'log', 'inspect', 'process', 'hisense'];
+  const cOrder = ['power', 'install', 'log', 'inspect', 'process', 'tvlog'];
   for (const c of cOrder) {
     const items = presets.filter((p) => (p.category || '').toLowerCase() === c);
     if (items.length) grouped.push({ cat: catGroups[c] || c, items });

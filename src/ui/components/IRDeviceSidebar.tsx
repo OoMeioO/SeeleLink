@@ -12,7 +12,7 @@
  *   进度/状态
  *   [遥控器|指令库|序列|类型配置]  ← 底部视图导航
  */
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTheme } from '../themes';
 import { RefreshCw, Globe, Cable, Smartphone, List, Play, Settings, Loader, Plus, X, Search } from 'lucide-react';
 import type { IRDevice, IRData, ComPortInfo } from '../types';
@@ -25,9 +25,11 @@ interface IRDeviceSidebarProps {
   activeView: IRView;
   onNavigate: (v: IRView) => void;
   onOpenDevice: (device: IRDevice) => void;
+  /** 打开 USB 红外小板遥控器(COM 口) */
+  onOpenBoard: (port: string) => void;
 }
 
-export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDataChange, activeView, onNavigate, onOpenDevice }) => {
+export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDataChange, activeView, onNavigate, onOpenDevice, onOpenBoard }) => {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
 
@@ -40,6 +42,9 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
   const [lanScanning, setLanScanning] = useState(false);
   const [status, setStatus] = useState('');
   const [showAddDevice, setShowAddDevice] = useState(false);
+  // USB 红外小板(PL2303/CH340 + NEC):自动探测能回 0xF1 的串口
+  const [irBoards, setIrBoards] = useState<Array<{ path: string; manufacturer?: string }>>([]);
+  const [boardProbing, setBoardProbing] = useState(false);
 
   // IR 会话打开状态(全局标签栏;绿点 = 该设备遥控器已打开)
   // 注意:useWorkspaceStore 的选择器必须返回稳定引用(数组/对象),否则
@@ -47,6 +52,18 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
   const sessions = useWorkspaceStore(s => s.sessions);
   const irSessions = sessions.filter(x => x.kind === 'ir');
   const isSessionOpen = (deviceId: string) => irSessions.some(s => s.connId === deviceId);
+
+  const probeIrBoards = useCallback(async (force = false) => {
+    setBoardProbing(true);
+    try {
+      const r = await window.electronAPI?.irBoardList?.({ force });
+      setIrBoards((r || []).filter(x => x.isBoard).map(x => ({ path: x.path, manufacturer: x.manufacturer })));
+    } catch (e) { /* ignore */ } finally {
+      setBoardProbing(false);
+    }
+  }, []);
+
+  useEffect(() => { probeIrBoards(false); }, [probeIrBoards]);
 
   const scanAdbDevices = useCallback(async () => {
     setScanning(true);
@@ -195,6 +212,55 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
 
       {/* 列表滚动区 */}
       <div style={styles.sidebarContent}>
+        {/* USB 红外小板(自动探测,点击打开遥控器) */}
+        <div style={{ marginBottom: 6 }}>
+          {sectionTitle(<Cable size={11} style={{ verticalAlign: 'middle' }} />, `红外小板 (USB)${irBoards.length ? ' · ' + irBoards.length : ''}`)}
+          <div style={{ padding: '0 12px 6px' }}>
+            <button
+              onClick={() => probeIrBoards(true)}
+              disabled={boardProbing}
+              style={{ ...styles.buttonSecondary, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+            >
+              <RefreshCw size={12} style={{ verticalAlign: 'middle', animation: boardProbing ? 'spin 1s linear infinite' : undefined }} />
+              {boardProbing ? '检测中...' : '检测红外小板'}
+            </button>
+          </div>
+          {irBoards.length === 0 ? (
+            <div style={{ textAlign: 'center', color: colors.textTertiary, padding: '8px 12px', fontSize: 11, margin: '0 12px', border: `1px dashed ${colors.border}`, borderRadius: 6 }}>
+              未检测到（插上小板后点上方按钮）
+            </div>
+          ) : (
+            irBoards.map(b => {
+              const open = irSessions.some(s => s.connId === 'irboard:' + b.path);
+              return (
+                <div
+                  key={b.path}
+                  role="listitem"
+                  onClick={() => onOpenBoard(b.path)}
+                  className="fade-up"
+                  style={{
+                    display: 'flex', alignItems: 'center', gap: 10, margin: '2px 8px',
+                    padding: '8px 10px', cursor: 'pointer', borderRadius: theme.radius.md,
+                    backgroundColor: open ? colors.bgSelected : 'transparent',
+                    border: `1px solid ${open ? colors.primary + '40' : 'transparent'}`,
+                  }}
+                  onMouseEnter={e => { if (!open) e.currentTarget.style.backgroundColor = colors.bgHover; }}
+                  onMouseLeave={e => { if (!open) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                >
+                  <div style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, backgroundColor: colors.success, boxShadow: `0 0 6px ${colors.success}aa` }} />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 13, color: colors.text }}>{b.path}</div>
+                    <div style={{ fontSize: 11, color: colors.textSecondary, marginTop: 1 }}>
+                      {b.manufacturer || 'USB 串口'} · 9600 · NEC 发射
+                    </div>
+                  </div>
+                  <span style={{ fontSize: 10, color: colors.primary, flexShrink: 0 }}>{open ? '已打开' : '打开遥控器'}</span>
+                </div>
+              );
+            })
+          )}
+        </div>
+
         {/* 已配置设备(打开遥控器 / 删除) */}
         <div style={{ marginBottom: 4 }}>
           {sectionTitle(<Smartphone size={11} style={{ verticalAlign: 'middle' }} />, `已配置设备 (${irData.devices.length})`)}
