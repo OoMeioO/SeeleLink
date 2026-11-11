@@ -92,6 +92,9 @@ IR 页左栏新增「红外小板 (USB)」:自动探测串口中的红外发射�
     读自电视 `/vendor/tvconfig/config/ir_config.ini`
 - **遥控器**:方向键/确认/返回/主页/菜单/设置/音量±/静音/电源 + 扩展键;首字节 A1/FA 切换;
   「自定义 NEC 帧」(地址 4 位 + 命令 2 位)和「原始十六进制帧」两个高级入口,发送结果显示帧内容与 ACK。
+- **占用提示**:小板串口被其他程序(串口调试助手/另一个 SeeleLink 实例)占用时,侧栏显示黄色
+  「被占用」并提示关掉占用程序;Serial 页的「可用串口」与新建连接弹窗会自动隐藏红外小板串口
+  (只给 IR 页使用)。
 - 实测:UI 点击 上/下/左/右/确认,电视 `/dev/input/event0`(电视 IR 接收器)
   依次上报 `KEY_UP/KEY_DOWN/KEY_LEFT/KEY_RIGHT/KEY_ENTER`。
 - 实现:`electron/ir-board.cjs`(探测/连接/发送/原始字节)+ `src/ui/components/IrBoardRemote.tsx`;

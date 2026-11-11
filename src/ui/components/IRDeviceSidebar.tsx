@@ -43,8 +43,11 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
   const [status, setStatus] = useState('');
   const [showAddDevice, setShowAddDevice] = useState(false);
   // USB 红外小板(PL2303/CH340 + NEC):自动探测能回 0xF1 的串口
-  const [irBoards, setIrBoards] = useState<Array<{ path: string; manufacturer?: string }>>([]);
+  const [irPorts, setIrPorts] = useState<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>([]);
   const [boardProbing, setBoardProbing] = useState(false);
+  const irBoards = irPorts.filter(p => p.isBoard);
+  const otherPorts = irPorts.filter(p => !p.isBoard && p.manufacturer);
+  const busyPorts = irPorts.filter(p => p.reason === 'busy');
 
   // IR 会话打开状态(全局标签栏;绿点 = 该设备遥控器已打开)
   // 注意:useWorkspaceStore 的选择器必须返回稳定引用(数组/对象),否则
@@ -57,7 +60,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
     setBoardProbing(true);
     try {
       const r = await window.electronAPI?.irBoardList?.({ force });
-      setIrBoards((r || []).filter(x => x.isBoard).map(x => ({ path: x.path, manufacturer: x.manufacturer })));
+      setIrPorts((r || []) as Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>);
     } catch (e) { /* ignore */ } finally {
       setBoardProbing(false);
     }
@@ -232,32 +235,47 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
           ) : (
             irBoards.map(b => {
               const open = irSessions.some(s => s.connId === 'irboard:' + b.path);
+              const busy = b.reason === 'busy';
               return (
                 <div
                   key={b.path}
                   role="listitem"
-                  onClick={() => onOpenBoard(b.path)}
+                  onClick={busy ? undefined : () => onOpenBoard(b.path)}
                   className="fade-up"
+                  title={busy ? '被其他程序占用（串口调试助手/另一个 SeeleLink 等），关掉后点「检测红外小板」' : undefined}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 10, margin: '2px 8px',
-                    padding: '8px 10px', cursor: 'pointer', borderRadius: theme.radius.md,
+                    padding: '8px 10px', cursor: busy ? 'not-allowed' : 'pointer', borderRadius: theme.radius.md,
                     backgroundColor: open ? colors.bgSelected : 'transparent',
                     border: `1px solid ${open ? colors.primary + '40' : 'transparent'}`,
+                    opacity: busy ? 0.7 : 1,
                   }}
-                  onMouseEnter={e => { if (!open) e.currentTarget.style.backgroundColor = colors.bgHover; }}
-                  onMouseLeave={e => { if (!open) e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onMouseEnter={e => { if (!open && !busy) e.currentTarget.style.backgroundColor = colors.bgHover; }}
+                  onMouseLeave={e => { if (!open && !busy) e.currentTarget.style.backgroundColor = 'transparent'; }}
                 >
-                  <div style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, backgroundColor: colors.success, boxShadow: `0 0 6px ${colors.success}aa` }} />
+                  <div style={{ width: 8, height: 8, borderRadius: '50%', flexShrink: 0, backgroundColor: busy ? colors.warning : colors.success, boxShadow: `0 0 6px ${(busy ? colors.warning : colors.success)}aa` }} />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, color: colors.text }}>{b.path}</div>
-                    <div style={{ fontSize: 11, color: colors.textSecondary, marginTop: 1 }}>
-                      {b.manufacturer || 'USB 串口'} · 9600 · NEC 发射
+                    <div style={{ fontSize: 11, color: busy ? colors.warning : colors.textSecondary, marginTop: 1 }}>
+                      {busy ? '被其他程序占用' : `${b.manufacturer || 'USB 串口'} · 9600 · NEC 发射`}
                     </div>
                   </div>
-                  <span style={{ fontSize: 10, color: colors.primary, flexShrink: 0 }}>{open ? '已打开' : '打开遥控器'}</span>
+                  <span style={{ fontSize: 10, color: busy ? colors.warning : colors.primary, flexShrink: 0 }}>
+                    {busy ? '被占用' : open ? '已打开' : '打开遥控器'}
+                  </span>
                 </div>
               );
             })
+          )}
+          {busyPorts.length > 0 && irBoards.length === 0 && (
+            <div style={{ padding: '2px 16px 4px', fontSize: 11, color: colors.warning }}>
+              {busyPorts.map(p => p.path).join(' / ')} 被其他程序占用，关掉占用程序后点上方按钮
+            </div>
+          )}
+          {otherPorts.length > 0 && (
+            <div style={{ padding: '2px 16px 4px', fontSize: 10, color: colors.textTertiary }}>
+              其他串口（非红外）: {otherPorts.map(p => p.path).join(' / ')}
+            </div>
           )}
         </div>
 

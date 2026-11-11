@@ -25,6 +25,7 @@ const PROBE_TIMEOUT = 500;
 const ACK_TIMEOUT = 300;
 
 const sessions = new Map(); // connId -> { sp, port }
+const knownBoards = new Set(); // 曾探测到 ACK 的串口(被占用时仍能识别为小板)
 let lastProbe = { at: 0, result: null };
 
 function SerialPortCtor() {
@@ -98,6 +99,7 @@ async function list(opts = {}) {
   for (const p of ports) {
     // 已被本模块打开(遥控器正在用)→ 直接判定为小板,不再抢端口
     if (openPorts.has(p.path)) {
+      knownBoards.add(p.path);
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: true, reason: 'connected' });
       continue;
     }
@@ -108,7 +110,17 @@ async function list(opts = {}) {
       continue;
     }
     const r = await probePort(p.path);
-    out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: r.ok, reason: r.reason });
+    if (r.ok) knownBoards.add(p.path);
+    // 曾经确认过是小板、当前又被别的程序占用 → 仍标记为小板(UI 可提示"被占用")
+    const busy = /access denied|busy|in use|占用/i.test(r.reason || '');
+    const isBoard = r.ok || (busy && knownBoards.has(p.path));
+    out.push({
+      path: p.path,
+      manufacturer: p.manufacturer,
+      isBoard,
+      // 被占用统一标成 busy(即使还没确认过是小板,侧栏也能提示"被占用")
+      reason: r.ok ? 'ack' : busy ? 'busy' : r.reason,
+    });
   }
   lastProbe = { at: now, result: out };
   return out;

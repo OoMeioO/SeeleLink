@@ -105,6 +105,8 @@ export default function App() {
     serialPort: '', baudRate: '115200', url: 'ws://localhost:8080'
   });
   const [availableComPorts, setAvailableComPorts] = useState<ComPortInfo[]>([]);
+  // 红外小板占用的串口:Serial 页隐藏,只给 IR 页用
+  const [irBoardPorts, setIrBoardPorts] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -464,10 +466,23 @@ export default function App() {
         if (!cancelled) setAvailableComPorts(ports || []);
       }).catch(() => { /* ignore */ });
     };
+    // 顺带识别红外小板(后端有 5s 缓存,不会反复探测);识别到的口从 Serial 列表隐藏
+    const loadBoards = () => {
+      window.electronAPI?.irBoardList?.({ force: false }).then(r => {
+        if (cancelled) return;
+        const ports = (r || []).filter(x => x.isBoard).map(x => x.path);
+        if (ports.length) setIrBoardPorts(prev => Array.from(new Set([...prev, ...ports])));
+      }).catch(() => { /* ignore */ });
+    };
     load();
+    loadBoards();
     const timer = setInterval(load, 2000);
-    return () => { cancelled = true; clearInterval(timer); };
+    const boardTimer = setInterval(loadBoards, 10000);
+    return () => { cancelled = true; clearInterval(timer); clearInterval(boardTimer); };
   }, [activeTab]);
+
+  // Serial 页展示用:排除红外小板占用的串口
+  const serialPortsForUi = availableComPorts.filter(p => !irBoardPorts.includes(p.path));
 
   // 全局标签栏:点击会话 → 切到对应页并激活
   const activateSession = useCallback((sess: { key: string; kind: SessionKind }) => {
@@ -1227,11 +1242,16 @@ export default function App() {
             {activeTab === 'serial' && (
               <div style={{ borderBottom: `1px solid ${colors.border}`, padding: '4px 0 6px' }}>
                 <div style={{ padding: '4px 16px', fontSize: 10, color: colors.textTertiary, letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Cable size={11} style={{ verticalAlign: 'middle' }} /> 可用串口 ({availableComPorts.length})
+                  <Cable size={11} style={{ verticalAlign: 'middle' }} /> 可用串口 ({serialPortsForUi.length})
                 </div>
-                {availableComPorts.length === 0 ? (
+                {irBoardPorts.length > 0 && (
+                  <div style={{ padding: '0 16px 4px', fontSize: 10, color: colors.textTertiary }}>
+                    红外小板 {irBoardPorts.join(' / ')} 已隐藏（请到 IR 页使用）
+                  </div>
+                )}
+                {serialPortsForUi.length === 0 ? (
                   <div style={{ padding: '2px 16px 4px', fontSize: 11, color: colors.textTertiary }}>未检测到串口设备</div>
-                ) : availableComPorts.map(p => {
+                ) : serialPortsForUi.map(p => {
                   const opened = sessions.some(s => s.kind === 'serial' && s.conn?.serialPort === p.path);
                   return (
                     <div
@@ -1460,6 +1480,7 @@ export default function App() {
           form={form}
           setForm={setForm}
           availableComPorts={availableComPorts}
+          excludedPorts={irBoardPorts}
           setAvailableComPorts={setAvailableComPorts}
           onSave={async (conn) => {
             if (!window.electronAPI) return;
@@ -1925,8 +1946,8 @@ function MenuButton({ label, shortcut, icon, onClick }: { label: string; shortcu
 
 type ModalForm = Omit<SavedConn, 'id' | 'type'>;
 
-function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAvailableComPorts, onSave, onClose }: {
-  activeTab: TabType; form: ModalForm; setForm: React.Dispatch<React.SetStateAction<ModalForm>>; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => void; onClose: () => void;
+function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAvailableComPorts, excludedPorts = [], onSave, onClose }: {
+  activeTab: TabType; form: ModalForm; setForm: React.Dispatch<React.SetStateAction<ModalForm>>; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; excludedPorts?: string[]; onSave: (conn: SavedConn) => void; onClose: () => void;
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
@@ -2003,14 +2024,14 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
                 style={styles.select}
               >
                 <option value="">Select...</option>
-                {availableComPorts.map(port => (
+                {availableComPorts.filter(p => !excludedPorts.includes(p.path)).map(port => (
                   <option key={port.path} value={port.path}>
                     {port.path}{port.manufacturer ? ` (${port.manufacturer})` : ''}
                     {port.serialNumber ? ` #${port.serialNumber}` : ''}
                   </option>
                 ))}
               </select>
-              {availableComPorts.length === 0 && (
+              {availableComPorts.filter(p => !excludedPorts.includes(p.path)).length === 0 && (
                 <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>No COM ports found</div>
               )}
             </div>
