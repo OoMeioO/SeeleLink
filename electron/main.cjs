@@ -246,6 +246,10 @@ ensureAdbOnPath();
 const { registerFtpIpc } = require('./ftp-ipc.cjs');
 const ftpOps = registerFtpIpc({ ipcMain, log });
 
+// ADB device tracker — adb server host:track-devices long connection
+// (push instead of polling; falls back to polling when unavailable).
+const { AdbTracker, parseDeviceLines: parseAdbDeviceLines, parseServerSocket } = require('./adb-tracker.cjs');
+
 // ADB Bridge — expose the local adb server to a remote Linux host via SSH
 // reverse tunnel (adb devices / Android Studio on Linux see the Windows ADB).
 const { registerAdbBridge } = require('./adb-bridge.cjs');
@@ -2085,9 +2089,11 @@ function setAutoLaunch(enabled) {
 /** Snapshot ADB devices (reuse parsing from control commands). */
 let cachedAdbPath = null;
 let adbPathCheckedAt = 0;
-let adbStatusTimer = null; // ADB 状态轮询定时器(startAdbPolling/stopAdbPolling 用)
+let adbStatusTimer = null; // 兜底轮询定时器(tracker 不可用时)
+let adbTracker = null;     // adb server host:track-devices 长连接
+let adbTrackerStarted = false;
 /** findAdbPath() result cached for 30s — it runs a sync `where adb` + a
- *  log line; calling it every 3s from the poller would block the event
+ *  log line; calling it every second from the poller would block the event
  *  loop and flood the log. */
 function cachedFindAdbPath() {
   const now = Date.now();
@@ -2098,46 +2104,94 @@ function cachedFindAdbPath() {
   return cachedAdbPath;
 }
 
+/** 把一份设备列表落到 lastAdbStatus;集合/状态变化时才向渲染层推送。 */
+function applyAdbDevices(devices) {
+  const prevKey = JSON.stringify(lastAdbStatus.map(d => d.id + '/' + d.state));
+  const newKey = JSON.stringify(devices.map(d => d.id + '/' + d.state));
+  lastAdbStatus = devices;
+  updateTray();
+  if (newKey !== prevKey && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('adb:status-changed', devices);
+  }
+  return devices;
+}
+
+/** 轮询快照(兜底 + adb:getStatus 用)。 */
 async function pollAdbStatus() {
+  // tracker 长连接在线时以它为准:避免 UI 挂载时的一次快照轮询
+  // 用更旧/不同来源的结果覆盖刚推来的设备列表。
+  if (adbTracker && adbTracker.connected) return lastAdbStatus;
   try {
     const { execFile } = require('child_process');
     const adbPath = cachedFindAdbPath();
     const devices = await new Promise((resolve) => {
       execFile(adbPath, ['devices', '-l'], { timeout: 8000 }, (err, stdout) => {
         if (err) return resolve([]);
-        const list = [];
-        for (const line of (stdout || '').split(/\r?\n/)) {
-          const parts = line.trim().split(/\s+/);
-          if (parts.length < 2 || parts[1] !== 'device' && parts[1] !== 'offline' && parts[1] !== 'unauthorized') continue;
-          const id = parts[0];
-          const model = (parts.find(p => p.startsWith('model:')) || '').replace('model:', '') || undefined;
-          const product = (parts.find(p => p.startsWith('product:')) || '').replace('product:', '') || undefined;
-          list.push({ id, state: parts[1], model, product });
-        }
-        resolve(list);
+        resolve(parseAdbDeviceLines(stdout));
       });
     });
-    const prevKey = JSON.stringify(lastAdbStatus.map(d => d.id + '/' + d.state));
-    const newKey = JSON.stringify(devices.map(d => d.id + '/' + d.state));
-    lastAdbStatus = devices;
-    updateTray();
-    if (newKey !== prevKey && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('adb:status-changed', devices);
-    }
-    return devices;
+    // 轮询期间 tracker 已连上 → 丢弃本次快照,以推送结果为准
+    if (adbTracker && adbTracker.connected) return lastAdbStatus;
+    return applyAdbDevices(devices);
   } catch (e) { return []; }
 }
 
+/** 兜底轮询:仅在 tracker 连不上 / 断开期间启用。 */
 function startAdbPolling() {
   if (adbStatusTimer) return;
   pollAdbStatus(); // immediate first snapshot
-  // 1s 一轮:adb devices -l 很轻(几十 ms),设备数也少;只在设备集合/状态
-  // 变化时才向渲染层推送,所以提高频率不会带来 UI 抖动。
+  // 1s 一轮:adb devices -l 很轻(实测 ~120ms),设备数也少;只在设备集合/
+  // 状态变化时才向渲染层推送,所以提高频率不会带来 UI 抖动。
   adbStatusTimer = setInterval(() => pollAdbStatus(), 1000);
 }
 
 function stopAdbPolling() {
   if (adbStatusTimer) { clearInterval(adbStatusTimer); adbStatusTimer = null; }
+}
+
+/**
+ * 启动 adb 设备状态监听:
+ *   1) 优先 host:track-devices-l 长连接(adb server 主动推送,插拔即时可见);
+ *   2) 连不上 / 中途断开 → 自动 1s 轮询兜底;
+ *   3) tracker 重连成功 → 自动停轮询;
+ *   4) 两种 track 命令都被拒(老 server)→ 永久轮询。
+ * 支持 ADB_SERVER_SOCKET=tcp:host:port(与 adb 官方环境变量一致)。
+ */
+function startAdbTracker() {
+  if (adbTrackerStarted) return;
+  adbTrackerStarted = true;
+  const addr = parseServerSocket(process.env.ADB_SERVER_SOCKET) || { host: '127.0.0.1', port: 5037 };
+  adbTracker = new AdbTracker({
+    host: addr.host,
+    port: addr.port,
+    log,
+    onConnect: () => {
+      log('[ADB] track-devices connected ' + addr.host + ':' + addr.port);
+      stopAdbPolling(); // 长连接已恢复,停掉兜底轮询
+    },
+    onDevices: (devices) => {
+      stopAdbPolling();
+      applyAdbDevices(devices);
+    },
+    onError: (e) => {
+      log('[ADB] tracker: ' + ((e && e.message) || e));
+      startAdbPolling(); // 断开/连不上期间用轮询兜底
+    },
+    onFatal: (e) => {
+      log('[ADB] tracker unsupported, fallback to polling: ' + ((e && e.message) || e));
+      try { if (adbTracker) adbTracker.stop(); } catch (err) { /* ignore */ }
+      adbTracker = null;
+      adbTrackerStarted = false; // 不再重试 tracker
+      startAdbPolling();
+    },
+  });
+  adbTracker.start();
+}
+
+function stopAdbTracker() {
+  adbTrackerStarted = false;
+  if (adbTracker) { try { adbTracker.stop(); } catch (e) { /* ignore */ } adbTracker = null; }
+  stopAdbPolling();
 }
 
 // ── UI 缩放:Electron 原生页面缩放 ───────────────────────────────────
@@ -6379,7 +6433,7 @@ app.whenReady().then(() => {
   // Background mode: system tray keeps the app alive in the background.
   // The tray also re-creates the window on click if it was destroyed.
   createTray();
-  startAdbPolling();
+  startAdbTracker();
   applyAutoLaunch();
   // 统一工作区:确保子目录存在;日志组件同步到解析后的日志目录
   ensureWorkspaceDirs();
@@ -6402,7 +6456,7 @@ app.on('window-all-closed', (e) => {
 
 app.on('before-quit', () => {
   quitting = true;
-  stopAdbPolling();
+  stopAdbTracker();
   log('App quitting (before-quit)');
 });
 

@@ -4,9 +4,17 @@
 
 ## ADB 实时状态(标题栏徽标 + 会话在线状态)
 
-主进程每 **1 秒** 轮询 `adb devices -l`(实测单次约 120ms),只在设备集合/状态变化时向渲染层推送(桌面端走主进程 IPC,浏览器端退化为轮询)。标题栏右侧显示已连接设备数。
+设备状态优先走 **adb server 推送**:`electron/adb-tracker.cjs` 连接 `127.0.0.1:5037`,发送
+`host:track-devices-l`(长度前缀命令),adb server 连上即推一次全量列表,之后每次设备增删/状态
+变化再推;payload 与 `adb devices -l` 的行一致。与 Android Studio 同一套机制,**插拔即时可见**。
 
-- **新设备快速发现**:Android 左栏订阅该推送后静默重扫设备列表(不闪"扫描中"),插拔 USB 设备约 1s 内出现,不必等局域网自动扫描。
+- **兜底**:tracker 连不上/中途断开(adb server 未启动、`adb kill-server`、被其他工具重启)时,
+  自动切换为 **1s 轮询** `adb devices -l`(实测单次约 120ms);tracker 重连成功后自动停轮询。
+- **兼容**:老 platform-tools 不支持 `track-devices-l` → 自动退回 `host:track-devices`
+  (只有 id/state);两种命令都被拒 → 永久轮询。
+- **自定义 server**:支持 `ADB_SERVER_SOCKET=tcp:host:port`(与 adb 官方环境变量一致)。
+- tracker 在线时以推送结果为准,`adb:getStatus` 不再用一次性轮询结果覆盖它。
+- **新设备快速发现**:Android 左栏订阅推送后静默重扫设备列表(不闪"扫描中"),插拔 USB 设备即时出现,不必等局域网自动扫描。
 - **掉线即断开**:推送同时同步到 `androidStore.syncAdbDevices()`。设备从列表消失 / `offline` / `unauthorized` 时,对应会话立即标记 `connected=false`:头部徽标变红「已断开」、画面显示「设备已断开」、停止自动截屏、控制按钮置灰;设备回插后自动恢复「已连接」并继续刷新(会话标签保留,不丢上下文)。
 - 手动 IP 连接保留(Android 左栏「手动 IP」)。
 - Control API:`adb:getStatus`(快照);MCP:`android_devices`。
