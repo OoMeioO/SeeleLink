@@ -48,7 +48,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const connect = useAndroidStore(s => s.connect);
 
   // ── 自动扫描:开启即扫一次,后台静默(不闪按钮/进度条);完成后按结果自调度
-  // (有设备 60s / 无设备 5s),扫描结果成功替换、失败保留,所以设备会一直显示
+  // (有设备 30s / 无设备 5s),扫描结果成功替换、失败保留,所以设备会一直显示
   // 直到确认不可达(成功空结果)才清除。 ──
   useEffect(() => {
     if (!autoScan) return;
@@ -59,11 +59,27 @@ export const AndroidDeviceSidebar: React.FC = () => {
       await backgroundScan();
       if (cancelled) return;
       const n = useAndroidStore.getState().lanDiscoveredDevices.length;
-      timer = setTimeout(tick, n > 0 ? 60000 : 5000);
+      timer = setTimeout(tick, n > 0 ? 30000 : 5000);
     };
     tick();
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [autoScan, backgroundScan]);
+
+  // ADB 设备增删/状态变化(main 进程 1s 轮询,变化才推送)→ 静默刷新设备列表,
+  // 插拔设备不用等局域网自动扫描(30s)才能看到。
+  useEffect(() => {
+    const api = window.electronAPI as any;
+    if (!api?.onAdbStatusChanged) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const unsubscribe = api.onAdbStatusChanged(() => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { scanDevices(true).catch(() => { /* ignore */ }); }, 150);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
+  }, [scanDevices]);
 
   // 初始加载:本机 IP + 设备列表
   useEffect(() => {
@@ -158,7 +174,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
         </button>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <button
-            onClick={scanDevices}
+            onClick={() => scanDevices()}
             disabled={scanning}
             style={{ ...styles.buttonSecondary, flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
           >

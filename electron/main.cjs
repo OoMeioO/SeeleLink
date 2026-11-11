@@ -2131,7 +2131,9 @@ async function pollAdbStatus() {
 function startAdbPolling() {
   if (adbStatusTimer) return;
   pollAdbStatus(); // immediate first snapshot
-  adbStatusTimer = setInterval(() => pollAdbStatus(), 3000);
+  // 1s 一轮:adb devices -l 很轻(几十 ms),设备数也少;只在设备集合/状态
+  // 变化时才向渲染层推送,所以提高频率不会带来 UI 抖动。
+  adbStatusTimer = setInterval(() => pollAdbStatus(), 1000);
 }
 
 function stopAdbPolling() {

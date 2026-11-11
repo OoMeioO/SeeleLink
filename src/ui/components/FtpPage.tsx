@@ -131,6 +131,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password });
       if (res.ok) {
         setConnected(true);
+        setHistory([res.cwd || '/']);
         await refreshDir(res.cwd || '/');
       } else {
         setError(res.error || '连接失败');
@@ -155,31 +156,42 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     setConnected(false);
     setItems([]);
     setCwd('/');
+    setPathInput('/');
     setHistory(['/']);
   }, [connId]);
 
   // ── Browse ──────────────────────────────────────────────────────────
-  const refreshDir = useCallback(async (dir: string) => {
+  // 列出目录:成功时用服务器返回的 PWD 回填 cwd 与地址栏(服务器可能规范化
+  // 相对路径/重复斜杠/大小写);失败时地址栏回到真实当前目录,不显示假路径。
+  const refreshDir = useCallback(async (dir: string): Promise<string | null> => {
     setLoading(true);
     setError('');
     try {
       const res = await window.electronAPI.ftpList(connId, dir);
       if (res.ok) {
         setItems(res.items || []);
-        if (res.cwd) setCwd(res.cwd);
-      } else {
-        setError(res.error || '列出目录失败');
+        const actual = res.cwd || dir || '/';
+        setCwd(actual);
+        setPathInput(actual);
+        return actual;
       }
+      setError(res.error || '列出目录失败');
+      setPathInput(cwd);
+      return null;
     } catch (e: any) {
       setError(e.message || '列出目录失败');
+      setPathInput(cwd);
+      return null;
     } finally {
       setLoading(false);
     }
-  }, [connId]);
+  }, [connId, cwd]);
 
   const navigateTo = useCallback(async (dir: string) => {
-    setHistory(prev => [...prev, dir]);
-    await refreshDir(dir);
+    const actual = await refreshDir(dir);
+    // 只在成功后记录历史,并记录服务器确认的绝对路径(而不是输入的原串)
+    if (actual) setHistory(prev => (prev[prev.length - 1] === actual ? prev : [...prev, actual]));
+    return actual;
   }, [refreshDir]);
 
   // 当前所在路径与输入框同步(输入框未聚焦时跟随;点击文件夹后跟着变)
@@ -187,12 +199,31 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     if (!pathFocusedRef.current) setPathInput(cwd);
   }, [cwd]);
 
-  // 跳转到输入/粘贴的完整路径
-  const jumpToPath = useCallback(() => {
-    const t = pathInput.trim();
-    if (!t || !connected) return;
-    navigateTo(t);
-  }, [pathInput, connected, navigateTo]);
+  // 规范化粘贴进来的远程路径:去首尾引号、反斜杠转 /、去 ftp://host 前缀、
+  // 合并重复斜杠、去掉末尾斜杠(根目录除外)。
+  const normalizeRemotePath = (raw: string) => {
+    let t = (raw || '').trim().replace(/^["'`]+|["'`]+$/g, '');
+    if (!t) return '';
+    t = t.replace(/\\/g, '/');
+    const url = t.match(/^ftp:\/\/[^/]+(\/.*)?$/i);
+    if (url) t = url[1] || '/';
+    t = t.replace(/\/{2,}/g, '/');
+    if (t.length > 1) t = t.replace(/\/+$/, '');
+    return t;
+  };
+
+  // 跳转到输入/粘贴的完整路径。
+  // 注意从 ref 读当前值:点"跳转"按钮会先让输入框 blur,若读 state 会被
+  // blur 里的回填覆盖,表现为"粘贴路径后点跳转没反应"。
+  const jumpToPath = useCallback(async () => {
+    if (!connected) return;
+    const raw = pathInputRef.current ? pathInputRef.current.value : pathInput;
+    const t = normalizeRemotePath(raw);
+    if (!t) { setPathInput(cwd); return; }
+    setPathInput(t);
+    const actual = await navigateTo(t);
+    if (actual) setPathInput(actual);
+  }, [pathInput, connected, navigateTo, cwd]);
 
   const goBack = useCallback(async () => {
     if (history.length <= 1) return;
@@ -293,7 +324,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const fieldLabel: React.CSSProperties = { fontSize: 11, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 };
 
   return (
-    <div style={{ display: 'flex', height: '100%', background: colors.bg, color: colors.text, flexDirection: 'column' }}>
+    <div style={{ display: 'flex', height: '100%', width: '100%', minWidth: 0, background: colors.bg, color: colors.text, flexDirection: 'column' }}>
       {/* ── Connection bar ── */}
       <div style={{ padding: '10px 16px', borderBottom: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Globe size={14} style={{ color: colors.primary, flexShrink: 0 }} />
@@ -370,12 +401,16 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                 onChange={e => setPathInput(e.target.value)}
                 onFocus={() => { pathFocusedRef.current = true; }}
                 onBlur={() => { pathFocusedRef.current = false; setPathInput(cwd); }}
-                onKeyDown={e => { if (e.key === 'Enter') jumpToPath(); }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') { e.preventDefault(); jumpToPath(); }
+                  else if (e.key === 'Escape') { setPathInput(cwd); pathInputRef.current?.blur(); }
+                }}
                 placeholder="当前路径,可粘贴完整路径后回车跳转"
                 title="当前目录;输入或粘贴路径后回车直接跳转"
                 style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }}
               />
-              <button onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
+              {/* mousedown preventDefault:避免点按钮时输入框先 blur 把粘贴的路径回填掉 */}
+              <button onMouseDown={e => e.preventDefault()} onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
             </span>
             <button
               onClick={() => fileInputRef.current?.click()}

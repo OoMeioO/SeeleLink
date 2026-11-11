@@ -48,6 +48,9 @@ class FtpClient {
     this.connected = false;
     this.lastCode = 0;
     this._c = null;
+    this._auth = null;   // { user, password } — 断线自动重连用
+    this._busy = 0;      // 正在执行的命令数(basic-ftp 不允许并发任务)
+    this._chain = Promise.resolve(); // 命令串行队列(防并发把客户端踢关)
   }
 
   _client() {
@@ -69,9 +72,10 @@ class FtpClient {
   }
 
   async login(user, password) {
+    this._auth = { user: user || 'anonymous', password: password || '' };
     const c = this._client();
     try {
-      await c.access({ host: this.host, port: this.port, user: user || 'anonymous', password: password || '', secure: false });
+      await c.access({ host: this.host, port: this.port, user: this._auth.user, password: this._auth.password, secure: false });
       // 部分服务器(如本内网 Serv-U v15)的 MLSD 只返回文件名、不含 type/size
       // 事实(basic-ftp 全解析成 Unknown → 前端把目录显示成文件,无法进入/下载)。
       // LIST 输出是标准 Unix/DOS 格式,类型解析可靠,因此强制走 LIST。
@@ -86,6 +90,38 @@ class FtpClient {
         : msg;
       throw new FtpError(friendly, (e && e.code) || 0);
     }
+  }
+
+  /** 连接是否还活着(控制 socket 未被服务器/超时关闭) */
+  get alive() {
+    return !!(this.connected && this._c && !this._c.closed);
+  }
+
+  /** 是否有命令正在执行(basic-ftp 同一时刻只允许一个任务) */
+  get busy() { return this._busy > 0; }
+
+  /** 串行执行一条命令并标记 busy。
+   *  basic-ftp 同一时刻只允许一个任务,并发会直接关闭客户端;这里用 promise
+   *  链把命令排队(连点文件夹 / keepalive 撞上业务命令都不会断线)。 */
+  run(fn) {
+    this._busy++;
+    const exec = this._chain.then(fn);
+    this._chain = exec.then(() => undefined, () => undefined);
+    return exec.finally(() => { this._busy--; });
+  }
+
+  /** 断线后按登录凭据自动重连,并尽量回到断线前目录(失败则留在登录目录) */
+  async reconnect() {
+    if (!this._auth) throw new FtpError('Not connected (no credentials)', 0);
+    const prevCwd = this.cwd;
+    try { if (this._c) this._c.close(); } catch (e) { /* ignore */ }
+    this._c = null;
+    this.connected = false;
+    await this.login(this._auth.user, this._auth.password);
+    if (prevCwd && prevCwd !== '/' && prevCwd !== this.cwd) {
+      try { await this.cd(prevCwd); } catch (e) { /* 原目录可能已被删除 */ }
+    }
+    return this.cwd;
   }
 
   async pwd() {
@@ -233,10 +269,19 @@ function createFtpOps(deps) {
     return { ok: true, code: client.lastCode, cwd: client.cwd };
   }
 
-  function getClient(connId) {
+  async function getClient(connId) {
     const s = ftpSessions.get(connId);
-    if (!s || !s.client || !s.client.connected) throw new FtpError('Not connected (connId ' + connId + ')', 0);
-    return s.client;
+    if (!s || !s.client) throw new FtpError('Not connected (connId ' + connId + ')', 0);
+    const client = s.client;
+    // 空闲被服务器踢掉 / 控制连接超时关闭后,下一次操作自动重连(用户无感)
+    if (!client.alive) {
+      await client.run(async () => {
+        if (client.alive) return; // 排队期间已被别的操作重连好
+        log('[FTP] reconnect ' + connId);
+        await client.reconnect();
+      });
+    }
+    return client;
   }
 
   function emitProgress(connId, evt) {
@@ -247,68 +292,70 @@ function createFtpOps(deps) {
   }
 
   async function list(connId, dir) {
-    const client = getClient(connId);
-    const items = await client.list(dir || '');
+    const client = await getClient(connId);
+    const items = await client.run(() => client.list(dir || ''));
     return { ok: true, cwd: client.cwd, items };
   }
 
   async function pwd(connId) {
-    const client = getClient(connId);
-    await client.pwd();
+    const client = await getClient(connId);
+    await client.run(() => client.pwd());
     return { ok: true, cwd: client.cwd };
   }
 
   async function cwd(connId, dir) {
-    const client = getClient(connId);
-    await client.cd(dir);
+    const client = await getClient(connId);
+    await client.run(() => client.cd(dir));
     return { ok: true, cwd: client.cwd };
   }
 
   async function mkdir(connId, dir) {
-    const client = getClient(connId);
-    await client.mkdir(dir);
+    const client = await getClient(connId);
+    await client.run(() => client.mkdir(dir));
     return { ok: true };
   }
 
   async function del(connId, remotePathStr) {
-    const client = getClient(connId);
-    const parent = path.posix.dirname(remotePathStr);
-    const base = path.posix.basename(remotePathStr);
-    let items = [];
-    try { items = await client.list(parent || '/'); } catch (e) { items = []; }
-    const found = items.find((i) => i.name === base);
-    if (found && found.type === 'dir') {
-      await client.rmdir(remotePathStr);
-      return { ok: true, kind: 'dir' };
-    }
-    try {
-      await client.delFile(remotePathStr);
-      return { ok: true, kind: 'file' };
-    } catch (e) {
-      try { await client.rmdir(remotePathStr); return { ok: true, kind: 'dir' }; } catch (e2) { throw e; }
-    }
+    const client = await getClient(connId);
+    return client.run(async () => {
+      const parent = path.posix.dirname(remotePathStr);
+      const base = path.posix.basename(remotePathStr);
+      let items = [];
+      try { items = await client.list(parent || '/'); } catch (e) { items = []; }
+      const found = items.find((i) => i.name === base);
+      if (found && found.type === 'dir') {
+        await client.rmdir(remotePathStr);
+        return { ok: true, kind: 'dir' };
+      }
+      try {
+        await client.delFile(remotePathStr);
+        return { ok: true, kind: 'file' };
+      } catch (e) {
+        try { await client.rmdir(remotePathStr); return { ok: true, kind: 'dir' }; } catch (e2) { throw e; }
+      }
+    });
   }
 
   async function upload(connId, localPath, remoteDir) {
-    const client = getClient(connId);
+    const client = await getClient(connId);
     const base = path.basename(localPath);
     const targetDir = resolveRemoteDir(client, remoteDir);
     const remotePath = (targetDir === '/' ? '/' : targetDir + '/') + base;
-    const res = await client.upload(localPath, remotePath, (sent, total) => {
+    const res = await client.run(() => client.upload(localPath, remotePath, (sent, total) => {
       emitProgress(connId, { op: 'upload', file: base, sent, total, size: sizeStr(total || sent), pct: total ? Math.round((sent / total) * 100) : 0 });
-    });
+    }));
     return { ok: res.ok, error: res.error || undefined, file: base, remotePath };
   }
 
   async function download(connId, remotePath, localDir, expectedSize) {
-    const client = getClient(connId);
+    const client = await getClient(connId);
     const base = path.posix.basename(remotePath);
     if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
     const localPath = path.join(localDir, base.replace(/[/\\]/g, '_'));
-    const res = await client.download(remotePath, localPath, (received, total) => {
+    const res = await client.run(() => client.download(remotePath, localPath, (received, total) => {
       const t = total || expectedSize || received;
       emitProgress(connId, { op: 'download', file: base, sent: received, total: t, size: sizeStr(t), pct: t ? Math.min(100, Math.round((received / t) * 100)) : 0 });
-    }, expectedSize);
+    }, expectedSize));
     return { ok: res.ok, error: res.error || undefined, file: base, localPath };
   }
 
@@ -318,7 +365,27 @@ function createFtpOps(deps) {
     return { ok: true };
   }
 
-  function cleanupAll() {
+  // 空闲保活:每 30s 发一次 PWD(等效 NOOP),避免服务器把长时间无命令的
+// 控制连接踢掉(内网 Serv-U 常见 5~10 分钟空闲超时)。basic-ftp 同一时刻
+// 只允许一个任务,所以只在没有业务命令执行时发;失败则标记断线,下一次
+// 操作由 getClient() 自动重连。
+const KEEPALIVE_MS = 30000;
+const keepaliveTimer = setInterval(async () => {
+  for (const [connId, s] of ftpSessions) {
+    const c = s.client;
+    if (!c || !c.connected || c.busy) continue;
+    try {
+      await c.run(() => c.pwd());
+    } catch (e) {
+      c.connected = false;
+      log('[FTP] keepalive failed (' + connId + '): ' + ((e && e.message) || e));
+    }
+  }
+}, KEEPALIVE_MS);
+if (typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref();
+
+function cleanupAll() {
+    clearInterval(keepaliveTimer);
     for (const [, s] of ftpSessions) { try { s.client.disconnect(); } catch (e) {} }
     ftpSessions.clear();
   }

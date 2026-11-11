@@ -140,9 +140,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // ADB realtime status (device list snapshot + push events)
   adbGetStatus: () => ipcRenderer.invoke('adb:getStatus'),
   onAdbStatusChanged: (callback) => {
+    // 允许多个订阅者(标题栏 ADB 徽标 + Android 侧栏设备列表),返回取消函数。
+    // 之前用 removeAllListeners,后订阅的会把先订阅的顶掉。
     const ch = 'adb:status-changed';
-    ipcRenderer.removeAllListeners(ch);
-    ipcRenderer.on(ch, (_, devices) => callback(devices));
+    const handler = (_e, devices) => callback(devices);
+    ipcRenderer.on(ch, handler);
+    return () => ipcRenderer.removeListener(ch, handler);
   },
 
   // Real exit (File → Exit); differs from windowClose which hides to tray

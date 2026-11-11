@@ -51,13 +51,13 @@ export const AndroidPage: React.FC = () => {
   const [qkOpen, setQkOpen] = useState(() => localStorage.getItem('seelelink-android-qk') !== '0');
   useEffect(() => { localStorage.setItem('seelelink-android-qk', qkOpen ? '1' : '0'); }, [qkOpen]);
 
-  // 自动刷新截图(quiet:后台刷新不抖 spinner)
+  // 自动刷新截图(quiet:后台刷新不抖 spinner);设备掉线时停止刷新
   useEffect(() => {
-    if (!activeTab || refreshInterval <= 0) return;
+    if (!activeTab || activeTab.connected === false || refreshInterval <= 0) return;
 
     const timer = setInterval(() => {
       const tab = activeTabRef.current;
-      if (tab && !useAndroidStore.getState().loading) {
+      if (tab && tab.connected !== false && !useAndroidStore.getState().loading) {
         refreshPageInfo(tab, true);
       }
     }, refreshInterval);
@@ -158,14 +158,17 @@ export const AndroidPage: React.FC = () => {
   };
 
   // 侧栏小方块按钮(方向键 / 滑动 / 快捷)
+  const offline = activeTab?.connected === false;
   const padBtn = (onClick: () => void, title: string, node: React.ReactNode, bg?: string): React.ReactElement => (
     <button
       type="button"
       onClick={onClick}
       title={title}
+      disabled={offline}
       style={{
         ...btnStyle, padding: 0, width: PAD, height: PAD,
         display: 'flex', alignItems: 'center', justifyContent: 'center',
+        opacity: offline ? 0.4 : 1, cursor: offline ? 'not-allowed' : 'pointer',
         ...(bg ? { background: bg, color: whiteTxt(bg), border: 'none' } : null),
       }}
     >{node}</button>
@@ -186,10 +189,11 @@ export const AndroidPage: React.FC = () => {
           }}>
             <button
               onClick={() => refreshPageInfo(activeTab, false)}
-              disabled={loading}
+              disabled={loading || activeTab.connected === false}
               style={{
                 padding: '6px 12px', background: colors.primary, color: whiteTxt(colors.primary),
-                border: 'none', borderRadius: 4, cursor: loading ? 'not-allowed' : 'pointer',
+                border: 'none', borderRadius: 4, cursor: (loading || activeTab.connected === false) ? 'not-allowed' : 'pointer',
+                opacity: activeTab.connected === false ? 0.5 : 1,
               }}
             >
               {loading ? '...' : <><RefreshCw size={13} style={{ verticalAlign: 'middle' }} /> Refresh</>}
@@ -216,8 +220,13 @@ export const AndroidPage: React.FC = () => {
               <option value={5000}>5s</option>
               <option value={10000}>10s</option>
             </select>
-            <span style={{ color: colors.textTertiary, fontSize: 12, marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ color: colors.textTertiary, fontSize: 12, marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
               {activeTab.device.type === 'usb' ? <Cable size={13} style={{ verticalAlign: 'middle' }} /> : <Wifi size={13} style={{ verticalAlign: 'middle' }} />} {activeTab.deviceId}
+              {activeTab.connected === false ? (
+                <span style={{ fontSize: 11, color: colors.error, background: colors.error + '18', border: `1px solid ${colors.error}55`, borderRadius: 10, padding: '1px 8px' }}>已断开</span>
+              ) : (
+                <span style={{ fontSize: 11, color: colors.success, background: colors.success + '18', border: `1px solid ${colors.success}55`, borderRadius: 10, padding: '1px 8px' }}>已连接</span>
+              )}
             </span>
           </div>
 
@@ -230,7 +239,16 @@ export const AndroidPage: React.FC = () => {
                 justifyContent: 'center', padding: 12, background: '#000000',
               }}
             >
-              {activeTab.screenshot ? (
+              {activeTab.connected === false ? (
+                <div style={{ color: colors.textSecondary, textAlign: 'center', fontSize: 13, lineHeight: 2 }}>
+                  <div style={{ fontSize: 28, marginBottom: 6, opacity: 0.5 }}>⚡</div>
+                  设备已断开
+                  <div style={{ fontSize: 11, color: colors.textTertiary }}>
+                    {activeTab.deviceId}
+                    <br />重新连接设备后会自动恢复
+                  </div>
+                </div>
+              ) : activeTab.screenshot ? (
                 <img
                   ref={imageRef}
                   src={`data:image/png;base64,${activeTab.screenshot}`}

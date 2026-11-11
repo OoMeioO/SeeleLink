@@ -8,12 +8,15 @@
  */
 import { create } from 'zustand';
 import type { AndroidDevice } from '../types';
+import { syncTabsWithDevices } from './androidTabs';
 
 export interface AndroidConnTab {
   id: string;
   deviceId: string;
   device: AndroidDevice;
   screenshot?: string;
+  /** 设备是否仍在线(adb devices 里有且 state=device);掉线置 false,重新插上自动恢复 */
+  connected?: boolean;
 }
 
 export interface NetworkInterface {
@@ -88,7 +91,7 @@ interface AndroidState {
   setManualIp: (v: string) => void;
   setRefreshInterval: (v: number) => void;
   toggleAutoScan: (on: boolean) => void;
-  scanDevices: () => Promise<void>;
+  scanDevices: (quiet?: boolean) => Promise<void>;
   handleLanDiscovery: () => Promise<void>;
   backgroundScan: () => Promise<void>;
   manualConnect: () => Promise<void>;
@@ -96,6 +99,8 @@ interface AndroidState {
   refreshPageInfo: (tab: AndroidConnTab | null, quiet?: boolean) => Promise<void>;
   activateTab: (tabId: string | null) => void;
   disconnectTab: (tabId: string) => void;
+  /** main 进程 adb 设备列表推送 → 同步已打开会话的在线状态(掉线断开/回插恢复) */
+  syncAdbDevices: (devices: Array<{ id: string; state: string }>) => void;
   execAdb: (args: string[]) => Promise<string>;
 }
 
@@ -128,6 +133,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   // 截图刷新(quiet=true 用于后台自动刷新,避免 spinner 抖动)
   async function refreshPageInfo(tab: AndroidConnTab | null, quiet = false) {
     if (!tab) return;
+    if (tab.connected === false) return; // 设备已掉线,不再发截图请求
     if (!quiet) set({ loading: true });
     try {
       const result = await window.electronAPI.execAdbScreenshot(tab.deviceId);
@@ -141,8 +147,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   }
 
   // 扫描 USB + WiFi 已配对设备
-  async function scanDevices() {
-    set({ scanning: true, error: '' });
+  // quiet=true:后台静默刷新(不点亮"扫描中"spinner),用于 adb 设备增删事件
+  async function scanDevices(quiet = false) {
+    if (!quiet) set({ scanning: true, error: '' });
     try {
       const output = await execAdb(['devices', '-l']);
       const usbList: AndroidDevice[] = [];
@@ -190,9 +197,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       set({ usbDevices: usbList, networkDevices: networkList });
     } catch (e: any) {
       console.error('Scan error:', e);
-      set({ error: '扫描失败: ' + e.message });
+      if (!quiet) set({ error: '扫描失败: ' + e.message });
     } finally {
-      set({ scanning: false });
+      if (!quiet) set({ scanning: false });
     }
   }
 
@@ -328,7 +335,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       // 从发现列表移除已连接的设备
       set(s => ({ lanDiscoveredDevices: s.lanDiscoveredDevices.filter(d => d.id !== deviceId) }));
 
-      const newTab: AndroidConnTab = { id: `android_${Date.now()}`, deviceId: deviceFull.id, device: deviceFull };
+      const newTab: AndroidConnTab = { id: `android_${Date.now()}`, deviceId: deviceFull.id, device: deviceFull, connected: true };
       set(s => ({ tabs: [...s.tabs, newTab], activeTabId: newTab.id }));
 
       await refreshPageInfo(newTab);
@@ -368,6 +375,17 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     set({ tabs, activeTabId });
   }
 
+  /** main 进程 1s 轮询 adb 设备(变化才推送) → 会话在线状态跟随:
+   *  - 设备从列表消失 / offline / unauthorized:tab 标记 connected=false、清截图
+   *  - 设备重新出现且 state=device:自动恢复 connected=true(继续自动刷新)
+   *  注意:不删除 tab,用户正在看的会话保留,只是明确显示"已断开"。 */
+  function syncAdbDevices(devices: Array<{ id: string; state: string }>) {
+    set(s => {
+      const tabs = syncTabsWithDevices(s.tabs, devices);
+      return tabs === s.tabs ? {} : { tabs };
+    });
+  }
+
   return {
     // 发现区初始
     usbDevices: [],
@@ -387,7 +405,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     tabs: [],
     activeTabId: null,
     loading: false,
-    refreshInterval: 3000,
+    refreshInterval: 1000,
 
     setManualIp: (v) => set({ manualIp: v }),
     setRefreshInterval: (v) => set({ refreshInterval: v }),
@@ -405,6 +423,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     refreshPageInfo,
     activateTab: (tabId) => set({ activeTabId: tabId }),
     disconnectTab,
+    syncAdbDevices,
     execAdb,
   };
 });

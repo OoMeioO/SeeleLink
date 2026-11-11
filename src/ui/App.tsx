@@ -416,6 +416,17 @@ export default function App() {
     wsOpen({ kind: conn.type as SessionKind, connId, title: conn.name, conn });
   }, [ftpSessions, wsOpen, wsActivate]);
 
+  // Serial 页"可用串口"列表点击 → 直接用 115200 打开会话(不落库,和 Android 设备列表一致)
+  const openSerialPort = useCallback((portPath: string) => {
+    // 同一串口已打开则直接聚焦,避免重复开标签
+    const existing = sessions.find(s => s.kind === 'serial' && s.conn?.serialPort === portPath);
+    if (existing) { wsActivate(existing.key); return; }
+    openConnection({
+      id: 'serial-' + portPath, name: portPath, type: 'serial',
+      serialPort: portPath, baudRate: '115200',
+    });
+  }, [sessions, wsActivate, openConnection]);
+
   // FTP 页 "+":开一个空白 FTP 标签(用页内表单填写并保存)
   const openBlankFtpTab = useCallback(() => {
     const connId = 'ftpsess-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
@@ -443,6 +454,20 @@ export default function App() {
     if (androidActiveTabId) wsActivate('android-' + androidActiveTabId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [androidActiveTabId, wsActivate]);
+
+  // Serial 页:进入后后台刷新可用 COM 口(插拔 USB 串口自动出现,不用重开弹窗)
+  useEffect(() => {
+    if (activeTab !== 'serial') return;
+    let cancelled = false;
+    const load = () => {
+      window.electronAPI?.serialList?.().then(ports => {
+        if (!cancelled) setAvailableComPorts(ports || []);
+      }).catch(() => { /* ignore */ });
+    };
+    load();
+    const timer = setInterval(load, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [activeTab]);
 
   // 全局标签栏:点击会话 → 切到对应页并激活
   const activateSession = useCallback((sess: { key: string; kind: SessionKind }) => {
@@ -1191,6 +1216,34 @@ export default function App() {
               <button style={styles.buttonAdd} onClick={() => setShowModal(true)} title="New Connection"><Plus size={14} /></button>
             </div>
 
+            {/* Serial:后台检测到的可用 COM 口,点击直接用 115200 打开 */}
+            {activeTab === 'serial' && (
+              <div style={{ borderBottom: `1px solid ${colors.border}`, padding: '4px 0 6px' }}>
+                <div style={{ padding: '4px 16px', fontSize: 10, color: colors.textTertiary, letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Cable size={11} style={{ verticalAlign: 'middle' }} /> 可用串口 ({availableComPorts.length})
+                </div>
+                {availableComPorts.length === 0 ? (
+                  <div style={{ padding: '2px 16px 4px', fontSize: 11, color: colors.textTertiary }}>未检测到串口设备</div>
+                ) : availableComPorts.map(p => {
+                  const opened = sessions.some(s => s.kind === 'serial' && s.conn?.serialPort === p.path);
+                  return (
+                    <div
+                      key={p.path}
+                      onClick={() => openSerialPort(p.path)}
+                      title={`${p.path}${p.manufacturer ? ' — ' + p.manufacturer : ''} · 115200`}
+                      style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '2px 8px', padding: '6px 10px', cursor: 'pointer', borderRadius: theme.radius.md }}
+                      onMouseEnter={e => { e.currentTarget.style.backgroundColor = colors.bgHover; }}
+                      onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                    >
+                      <Cable size={13} style={{ color: opened ? colors.success : colors.primary, flexShrink: 0 }} />
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: colors.text }}>{p.path}</span>
+                      <span style={{ fontSize: 10, color: colors.textTertiary, flexShrink: 0 }}>{p.manufacturer || '115200'}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <div style={{ padding: '8px 12px', borderBottom: `1px solid ${colors.border}` }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '4px 8px' }}>
                 <Search size={14} style={{ color: colors.textTertiary }} />
@@ -1340,7 +1393,10 @@ export default function App() {
             ) : (
               <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
                 {ftpSessions.map(tab => (
-                  <div key={tab.key} style={{ position: 'absolute', inset: 0, display: tab.key === activeFtpTabId ? 'flex' : 'none' }}>
+                  // display 用 block 而不是 flex:FtpPage 根节点是 flex 容器,若父级也是 flex,
+                  // 它会变成 flex item 按 max-content 收缩,不撑满主区域(缩放后布局视口变宽时
+                  // 右侧会空出一大块)。block 下根节点 width:auto = 100%,与其它页面一致。
+                  <div key={tab.key} style={{ position: 'absolute', inset: 0, display: tab.key === activeFtpTabId ? 'block' : 'none' }}>
                     <FtpPage key={tab.key} connId={tab.connId} prefill={tab.conn} autoConnect />
                   </div>
                 ))}
@@ -1803,11 +1859,15 @@ function AdbStatus() {
 
   React.useEffect(() => {
     let mounted = true;
-    const apply = (d: AdbDeviceStatus[]) => { if (mounted) setDevices(d); };
+    const apply = (d: AdbDeviceStatus[]) => {
+      if (mounted) setDevices(d);
+      // ADB 设备列表是全局权威来源:同步给 Android 会话(掉线立即断开、回插自动恢复)
+      useAndroidStore.getState().syncAdbDevices(d || []);
+    };
     // Electron: subscribe to main-process push; browser: webAPI polls internally.
     (window.electronAPI as any)?.adbGetStatus?.().then(apply).catch(() => {});
-    (window.electronAPI as any)?.onAdbStatusChanged?.(apply);
-    return () => { mounted = false; };
+    const unsubscribe = (window.electronAPI as any)?.onAdbStatusChanged?.(apply);
+    return () => { mounted = false; if (typeof unsubscribe === 'function') unsubscribe(); };
   }, []);
 
   const connected = devices.filter(d => d.state === 'device');
