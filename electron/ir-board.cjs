@@ -26,6 +26,8 @@ const ACK_TIMEOUT = 300;
 
 const sessions = new Map(); // connId -> { sp, port }
 const knownBoards = new Set(); // 曾探测到 ACK 的串口(被占用时仍能识别为小板)
+const leakedPorts = new Map(); // portPath -> SerialPort(close 出错,句柄可能仍在)
+let busyPortsProvider = null; // 由 main 注入:返回 Serial 页正在使用的端口路径
 let lastProbe = { at: 0, result: null };
 
 function SerialPortCtor() {
@@ -73,8 +75,17 @@ function probePort(portPath) {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      try { sp.close(); } catch (e) { /* ignore */ }
-      resolve({ ok, reason });
+      // 必须等 close 真正完成再 resolve;close 出错说明句柄可能没释放,记录下来
+      let settled = false;
+      const complete = (err) => {
+        if (settled) return;
+        settled = true;
+        if (err && !/not open/i.test(err.message || '')) leakedPorts.set(portPath, sp);
+        else leakedPorts.delete(portPath);
+        resolve({ ok, reason });
+      };
+      try { sp.close(complete); } catch (e) { complete(e); }
+      setTimeout(() => complete(null), 1000);
     };
     const timer = setTimeout(() => finish(false, 'no ack'), PROBE_TIMEOUT);
     sp.on('data', (d) => {
@@ -95,12 +106,18 @@ async function list(opts = {}) {
   if (!opts.force && lastProbe.result && now - lastProbe.at < 5000) return lastProbe.result;
   const ports = await listSerialPorts();
   const openPorts = new Set(Array.from(sessions.values()).map(s => s.port));
+  // Serial 页正在使用的端口不要探测(探测会短暂独占端口,造成误判/打断会话)
+  const busyPorts = new Set(typeof busyPortsProvider === 'function' ? (busyPortsProvider() || []) : []);
   const out = [];
   for (const p of ports) {
     // 已被本模块打开(遥控器正在用)→ 直接判定为小板,不再抢端口
     if (openPorts.has(p.path)) {
       knownBoards.add(p.path);
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: true, reason: 'connected' });
+      continue;
+    }
+    if (busyPorts.has(p.path)) {
+      out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: knownBoards.has(p.path), reason: 'busy' });
       continue;
     }
     const desc = `${p.manufacturer || ''} ${p.pnpId || ''}`;
@@ -185,14 +202,32 @@ function disconnect(connId) {
   return { ok: true };
 }
 
+/** 尝试回收探测时 close 失败留下的句柄 */
+function releaseLeaked() {
+  const released = [];
+  for (const [portPath, sp] of leakedPorts) {
+    try {
+      sp.close((err) => {
+        if (!err) leakedPorts.delete(portPath);
+      });
+      released.push(portPath);
+    } catch (e) {
+      leakedPorts.delete(portPath);
+    }
+  }
+  return released;
+}
+
 function cleanupAll() {
   for (const [, s] of sessions) { try { s.sp.close(); } catch (e) { /* ignore */ } }
   sessions.clear();
+  releaseLeaked();
 }
 
 /** 注册 irboard:* IPC,返回 ops 供 Control API/测试复用 */
 function registerIrBoard(deps = {}) {
   const { ipcMain, log } = deps;
+  if (typeof deps.getBusyPorts === 'function') busyPortsProvider = deps.getBusyPorts;
   if (ipcMain) {
     ipcMain.handle('irboard:list', (event, opts) => list(opts || {}));
     ipcMain.handle('irboard:connect', (event, params) => connect(params && params.connId, params && params.port));
@@ -201,7 +236,7 @@ function registerIrBoard(deps = {}) {
     ipcMain.handle('irboard:disconnect', (event, params) => disconnect(params && params.connId));
   }
   if (log) log('[IRBoard] registered');
-  return { list, connect, send, sendRaw, disconnect, cleanupAll, sessions, buildFrame, parseHex };
+  return { list, connect, send, sendRaw, disconnect, cleanupAll, releaseLeaked, sessions, leakedPorts, buildFrame, parseHex };
 }
 
 module.exports = { registerIrBoard, buildFrame, parseHex, probePort };

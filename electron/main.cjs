@@ -252,7 +252,11 @@ const { AdbTracker, parseDeviceLines: parseAdbDeviceLines, parseServerSocket } =
 
 // USB IR board (PL2303/CH340 + NEC) — detection + raw NEC frame sending.
 const { registerIrBoard } = require('./ir-board.cjs');
-const irBoardOps = registerIrBoard({ ipcMain, log });
+// getBusyPorts: Serial 页正在用的端口,红外探测要避开(探测会短暂独占端口)
+const irBoardOps = registerIrBoard({
+  ipcMain, log,
+  getBusyPorts: () => Array.from(serialPortRefCount.keys()),
+});
 
 // ADB Bridge — expose the local adb server to a remote Linux host via SSH
 // reverse tunnel (adb devices / Android Studio on Linux see the Windows ADB).
@@ -1743,6 +1747,43 @@ function friendlySerialError(port, err) {
   return msg;
 }
 
+// close 时报错、OS 句柄可能仍被占用的串口对象(portPath -> SerialPort)。
+// serialport 的 close 出错时不会真正释放句柄;若这时丢掉引用,就只能重启进程才能解开
+// (2026-11-12 COM10 的 SetCommTimeouts error 22 就是这样把端口永久锁死的)。
+const suspectSerialPorts = new Map();
+// 每个路径最近一次创建的串口对象,供手动/自动回收僵尸句柄时使用
+const lastSerialPortByPath = new Map();
+
+/** 尝试把端口彻底关闭;resolve(true) 表示已关闭/无需关闭 */
+function tryForceCloseSerialPort(sp, portPath) {
+  return new Promise((resolve) => {
+    if (!sp) return resolve(true);
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (ok) suspectSerialPorts.delete(portPath);
+      else suspectSerialPorts.set(portPath, sp);
+      resolve(ok);
+    };
+    const isNotOpen = (e) => /not open/i.test((e && e.message) || '');
+    try {
+      sp.close((err) => {
+        // "Port is not open":对象层面已关闭,句柄是否释放无从得知,按已释放处理
+        if (!err || isNotOpen(err)) return done(true);
+        log('Force close failed for', portPath, ':', err.message);
+        done(false);
+      });
+    } catch (e) {
+      if (isNotOpen(e)) return done(true);
+      log('Force close threw for', portPath, ':', e.message);
+      done(false);
+    }
+    // close 卡住时不能无限等
+    setTimeout(() => done(false), 1500);
+  });
+}
+
 function connectSerial(connId, port, baudRate = 115200) {
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
@@ -1753,88 +1794,132 @@ function connectSerial(connId, port, baudRate = 115200) {
 
   // P1-17: refCount allows multiple tabs to share the same port path
   const existingCount = serialPortRefCount.get(port) || 0;
+  const isNewPort = existingCount === 0;
 
-  return new Promise((resolve, reject) => {
-    try {
-      const { SerialPort } = require('serialport');
-      const isNewPort = existingCount === 0;
-      let sp;
-      if (isNewPort) {
-        sp = new SerialPort({
-          path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
-        });
-        serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
-        serialPortRefCount.set(port, 1);
-
-        sp.on('open', () => {
-          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
-          resolve('connected');
-        });
-        // Fail the caller fast when the port cannot be opened instead of hanging.
-        sp.once('error', (e) => reject(new Error(e.message)));
-        // Physical port lifecycle: notify ALL connIds sharing this port and clear.
-        sp.on('close', (hadError) => {
-          log('Serial close event for', port, 'hadError:', hadError);
-          for (const [cid, info] of serialConnections) {
-            if (info.portPath === port) {
-              if (mainWindow) {
-                if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
-                else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
-              }
-              if (info.logId) closeSessionLog(info.logId);
-              serialConnections.delete(cid);
-              utf8Decoders.delete(cid);
-              clearOutputBuffer(cid);
-            }
-          }
-          serialPortRefCount.delete(port);
-        });
+  // Per-tab data + error forwarding (attached for both fresh and shared handles)
+  const attachForwarders = (sp) => {
+    sp.on('data', (data) => {
+      const text = decodeTermData(connId, data);
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
+      if (logId) writeSessionLog(logId, 'receive', text);
+      recordOutput(connId, text);
+    });
+    sp.on('error', (e) => {
+      log('Serial error on', port, ':', e.message);
+      if (e.disconnected) {
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Device disconnected (hot unplug)]\r\n');
       } else {
-        // Port already open by another tab: reuse the shared handle instead of
-        // opening it again (Windows denies a second no-share handle with
-        // ERROR_ACCESS_DENIED -> "Opening <port>: Access denied").
-        const existing = [...serialConnections.values()].find(e => e.portPath === port && e.port);
-        if (!existing || !existing.port) {
-          if (logId) closeSessionLog(logId);
-          serialPortRefCount.delete(port);
-          reject(new Error('serial refcount mismatch for ' + port));
-          return;
-        }
-        sp = existing.port;
-        serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true });
-        serialPortRefCount.set(port, existingCount + 1);
-        if (sp.isOpen) {
-          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
-          resolve('connected');
-        } else {
-          sp.once('open', () => {
-            if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
-            resolve('connected');
-          });
-          sp.once('error', (e) => reject(new Error(e.message)));
-        }
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Error] ' + e.message + '\r\n');
       }
+    });
+  };
 
-      // Per-tab data + error forwarding (attached for both fresh and shared handles)
-      sp.on('data', (data) => {
-        const text = decodeTermData(connId, data);
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
-        if (logId) writeSessionLog(logId, 'receive', text);
-        recordOutput(connId, text);
+  if (!isNewPort) {
+    // Port already open by another tab: reuse the shared handle instead of
+    // opening it again (Windows denies a second no-share handle with
+    // ERROR_ACCESS_DENIED -> "Opening <port>: Access denied").
+    const existing = [...serialConnections.values()].find(e => e.portPath === port && e.port);
+    if (!existing || !existing.port) {
+      if (logId) closeSessionLog(logId);
+      serialPortRefCount.delete(port);
+      return Promise.reject(new Error('serial refcount mismatch for ' + port));
+    }
+    const sp = existing.port;
+    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true });
+    serialPortRefCount.set(port, existingCount + 1);
+    attachForwarders(sp);
+    if (sp.isOpen) {
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
+      return Promise.resolve('connected');
+    }
+    // 共享句柄已经死了时不能让调用方无限等待
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('serial port ' + port + ' is not open (shared handle)'));
+      }, 3000);
+      sp.once('open', () => {
+        clearTimeout(timer);
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
+        resolve('connected');
       });
-      sp.on('error', (e) => {
-        log('Serial error on', port, ':', e.message);
-        if (e.disconnected) {
-          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Device disconnected (hot unplug)]\r\n');
-        } else {
-          if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Error] ' + e.message + '\r\n');
-        }
+      sp.once('error', (e) => { clearTimeout(timer); reject(new Error(e.message)); });
+    });
+  }
+
+  return (async () => {
+    const { SerialPort } = require('serialport');
+
+    // 上一次 close 报错可能留下僵尸句柄:先强关再开,否则必然 Access denied
+    const stale = suspectSerialPorts.get(port);
+    if (stale) {
+      const released = await tryForceCloseSerialPort(stale, port);
+      if (!released) {
+        if (logId) closeSessionLog(logId);
+        throw new Error('serial port ' + port + ' is in a broken state (previous close failed); replug the USB adapter or restart SeeleLink');
+      }
+    }
+
+    let sp;
+    try {
+      sp = new SerialPort({
+        path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
       });
     } catch (e) {
       if (logId) closeSessionLog(logId);
-      reject(e);
+      throw e;
     }
-  });
+    lastSerialPortByPath.set(port, sp);
+    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
+    serialPortRefCount.set(port, 1);
+
+    // Physical port lifecycle: notify ALL connIds sharing this port and clear.
+    sp.on('close', (hadError) => {
+      log('Serial close event for', port, 'hadError:', hadError);
+      // close 报错时 OS 句柄可能没有真正释放(如 PL2303 SetCommTimeouts error 22),
+      // 必须保留引用,否则就只能重启进程才能解开。
+      if (hadError) {
+        suspectSerialPorts.set(port, sp);
+        log('Serial close reported error; keeping handle for release:', port);
+      } else {
+        suspectSerialPorts.delete(port);
+      }
+      for (const [cid, info] of serialConnections) {
+        if (info.portPath === port) {
+          if (mainWindow) {
+            if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
+            else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
+          }
+          if (info.logId) closeSessionLog(info.logId);
+          serialConnections.delete(cid);
+          utf8Decoders.delete(cid);
+          clearOutputBuffer(cid);
+        }
+      }
+      serialPortRefCount.delete(port);
+    });
+    attachForwarders(sp);
+
+    try {
+      await new Promise((resolve, reject) => {
+        let opened = false;
+        sp.once('open', () => { opened = true; resolve(); });
+        // Fail the caller fast when the port cannot be opened instead of hanging.
+        sp.once('error', (e) => { if (!opened) reject(new Error(e.message)); });
+      });
+    } catch (e) {
+      // 打开失败必须回滚占位,否则 refCount 虚高,后续连接会被带进"共享死句柄"分支
+      const cur = serialConnections.get(connId);
+      if (cur && cur.port === sp) {
+        serialConnections.delete(connId);
+        if (serialPortRefCount.get(port) === 1) serialPortRefCount.delete(port);
+      }
+      if (logId) closeSessionLog(logId);
+      throw e;
+    }
+
+    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
+    return 'connected';
+  })();
 }
 
 function disconnectSerialByConnId(connId) {
@@ -1850,16 +1935,19 @@ function disconnectSerialByConnId(connId) {
   const remaining = (serialPortRefCount.get(portPath) || 1) - 1;
   if (remaining <= 0) {
     serialPortRefCount.delete(portPath);
-    // Only close if port is not already closed/in closing state
-    // sp.on('close') will also clean up, so check if port is still open
+    // 不再用 isOpen 短路:close 出错后 isOpen 可能已是 false,但句柄还占着
     try {
-      if (info.port && !info.port.isOpen) {
-        // Port already closed by sp.on('close') handler
-      } else if (info.port) {
-        info.port.close();
+      if (info.port) {
+        info.port.close((err) => {
+          if (err) {
+            log('Serial close failed for', portPath, ':', err.message);
+            suspectSerialPorts.set(portPath, info.port);
+          }
+        });
       }
     } catch (e) {
-      // Port may already be closed, ignore error
+      log('Serial close threw for', portPath, ':', e.message);
+      suspectSerialPorts.set(portPath, info.port);
     }
   } else {
     serialPortRefCount.set(portPath, remaining);
@@ -5297,6 +5385,28 @@ async function handleControlCommand(req) {
           })).filter(p => p.path && p.path.startsWith('COM')));
         }).catch(() => resolve([]));
       });
+    }
+
+    // 串口状态:当前连接 + 可能仍持有句柄的"僵尸"端口
+    case 'serial:state': {
+      return {
+        connections: Array.from(serialConnections.values()).map(i => ({
+          connId: i.connId, port: i.portPath, isOpen: !!(i.port && i.port.isOpen), shared: !!i.shared,
+        })),
+        refCounts: Object.fromEntries(serialPortRefCount),
+        suspects: Array.from(suspectSerialPorts.keys()),
+      };
+    }
+
+    // 强制释放某个端口上残留的句柄(close 报错后的补救;失败则提示重启)
+    case 'serial:release': {
+      const portPath = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
+      if (!portPath) return { ok: false, error: 'port required' };
+      const sp = suspectSerialPorts.get(portPath) || lastSerialPortByPath.get(portPath);
+      if (!sp) return { ok: true, released: false, reason: 'no tracked handle for ' + portPath };
+      const released = await tryForceCloseSerialPort(sp, portPath);
+      if (released) return { ok: true, released: true, port: portPath };
+      return { ok: false, error: 'handle still held for ' + portPath + '; replug the USB adapter or restart SeeleLink' };
     }
 
     case 'ps:connect': {
