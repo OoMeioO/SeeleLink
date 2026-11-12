@@ -1246,6 +1246,7 @@ export default function App() {
             <button
               role="tab"
               key={tab.id}
+              data-nav-tab={tab.id}
               aria-selected={isActive ? "true" : "false"}
               onClick={() => setActiveTab(tab.id)}
               style={{
@@ -1390,6 +1391,7 @@ export default function App() {
                 return (
                   <div
                     key={sess.key}
+                    data-session-key={sess.key}
                     onClick={() => activateSession(sess)}
                     onMouseEnter={e => { if (!isActive) e.currentTarget.style.backgroundColor = colors.bgHover; }}
                     onMouseLeave={e => { if (!isActive) e.currentTarget.style.backgroundColor = 'transparent'; }}
