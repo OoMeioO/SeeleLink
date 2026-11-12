@@ -26,7 +26,12 @@ import { QuickKeys } from './QuickKeys';
 /** 侧栏方向键格子的边长 */
 const PAD = 44;
 
-export const AndroidPage: React.FC = () => {
+interface AndroidPageProps {
+  /** 页面是否处于可见页签。false 时暂停截图轮询(组件仍挂载,状态保留) */
+  visible?: boolean;
+}
+
+export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
   const whiteTxt = (bg: string) => textColorForBg(bg);
@@ -52,8 +57,9 @@ export const AndroidPage: React.FC = () => {
   useEffect(() => { localStorage.setItem('seelelink-android-qk', qkOpen ? '1' : '0'); }, [qkOpen]);
 
   // 自动刷新截图(quiet:后台刷新不抖 spinner);设备掉线时停止刷新
+  // 页面切走后(visible=false)暂停轮询:状态和画面都保留,但不空耗 adb screencap
   useEffect(() => {
-    if (!activeTab || activeTab.connected === false || refreshInterval <= 0) return;
+    if (!visible || !activeTab || activeTab.connected === false || refreshInterval <= 0) return;
 
     const timer = setInterval(() => {
       const tab = activeTabRef.current;
@@ -63,7 +69,7 @@ export const AndroidPage: React.FC = () => {
     }, refreshInterval);
 
     return () => clearInterval(timer);
-  }, [activeTab, refreshInterval, refreshPageInfo]);
+  }, [activeTab, refreshInterval, refreshPageInfo, visible]);
 
   // ── 触控 ──
   const handleTap = async (x: number, y: number) => {

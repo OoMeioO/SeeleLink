@@ -29,8 +29,9 @@ import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
   ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash, HardDrive,
-  Palette, Wrench, Power, Wifi,
+  Palette, Wrench, Power, Wifi, Download,
 } from 'lucide-react';
+import { useTransferStore } from './store/transferStore';
 
 // Tab type
 export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
@@ -66,6 +67,15 @@ const SESSION_ICON: Record<SessionKind, React.ComponentType<{ size?: number | st
 // 显示"左侧配置区 + 会话标签栏"的页面(会话型);其余为全屏页(设置/日志/预设)
 const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir'];
 
+// 会话型页面的 keep-alive 容器样式:页面组件常驻挂载,切走只 display:none。
+// 这样切页不会卸载 FtpPage / AndroidPage 等,后端连接与页面状态(目录、传输
+// 进度、设备画面)都保留,和 TerminalPanel 的处理方式一致。
+const keepAliveStyle = (visible: boolean): React.CSSProperties => ({
+  flex: 1, minHeight: 0, minWidth: 0,
+  display: visible ? 'flex' : 'none',
+  flexDirection: 'column',
+});
+
 // UI 缩放走哪条路:
 //   Electron 外壳 → 主进程 webContents.setZoomFactor()(原生页面缩放:100vh、fixed 弹层
 //                   都跟着一起缩,不会像 CSS zoom 那样把底部顶出窗口或底部留空);
@@ -85,6 +95,34 @@ const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ s
   { id: 'logs', label: '日志', IconComponent: FileText },
   { id: 'settings', label: 'Settings', IconComponent: Settings },
 ];
+
+// 底部状态栏的「传输中」指示器:FTP 页切走后下载仍在后台跑,这里显示进度,
+// 点一下跳回 FTP 页。单独成组件,只有它会随进度事件重渲染,不拖累 App 树。
+function TransferIndicator({ onOpen }: { onOpen: () => void }) {
+  const { theme, styles } = useTheme();
+  const colors = theme.colors;
+  const active = useTransferStore(s => s.active);
+  if (active.length === 0) return null;
+  const first = active[0];
+  const pct = first.total ? Math.round((first.sent / first.total) * 100) : 0;
+  const title = active
+    .map(t => `${t.op === 'download' ? '下载' : '上传'} ${t.file} ${t.total ? Math.round((t.sent / t.total) * 100) + '%' : ''}`)
+    .join('\n') + '\n(点击回到 FTP 页)';
+  return (
+    <>
+      <span
+        onClick={onOpen}
+        title={title}
+        style={{ ...styles.statusItem, color: colors.primary, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+      >
+        <Download size={11} style={{ verticalAlign: 'middle' }} />
+        {first.op === 'download' ? '下载中' : '上传中'} {pct}%
+        {active.length > 1 ? ` +${active.length - 1}` : ''}
+      </span>
+      <span>•</span>
+    </>
+  );
+}
 
 // ============================================================
 // Main App Component
@@ -456,6 +494,19 @@ export default function App() {
     if (androidActiveTabId) wsActivate('android-' + androidActiveTabId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [androidActiveTabId, wsActivate]);
+
+// 进入会话型导航页时,若当前激活会话不属于该页类型,自动聚焦最近一个同类会话。
+  // 否则该页所有会话标签都是 display:none,看起来像"页面没了"(FTP 尤其明显)。
+  useEffect(() => {
+    if (!SESSION_PAGES.includes(activeTab)) return;
+    const kind = activeTab as SessionKind;
+    if (!['ssh', 'serial', 'powershell', 'cmd', 'ftp'].includes(kind)) return;
+    const sameKind = sessions.filter(s => s.kind === kind);
+    if (sameKind.length === 0) return;
+    if (sameKind.some(s => s.key === activeKey)) return;
+    wsActivate(sameKind[sameKind.length - 1].key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeKey, sessions, wsActivate]);
 
   // Serial 页:进入后后台刷新可用 COM 口(插拔 USB 串口自动出现,不用重开弹窗)
   useEffect(() => {
@@ -1407,11 +1458,17 @@ export default function App() {
             </div>
           )}
 
-          {/* Settings / Android / FTP / IR rendered in same space as terminal */}
+          {/* Settings 按需渲染(状态都在 App 层,卸载不丢东西) */}
           {activeTab === 'settings' && renderSettings()}
-          {activeTab === 'android' && <AndroidPage />}
-          {activeTab === 'ftp' && (
-            ftpSessions.length === 0 ? (
+
+          {/* 会话型页面 keep-alive:常驻挂载,只切 display,与终端面板一致。
+              切页不卸载组件 → FTP 不会在切走时断开(下载继续跑、目录/历史/
+              传输进度保留),Android/IR/预设/日志的页面状态也原样保留。 */}
+          <div style={keepAliveStyle(activeTab === 'android')}>
+            <AndroidPage visible={activeTab === 'android'} />
+          </div>
+          <div style={keepAliveStyle(activeTab === 'ftp')}>
+            {ftpSessions.length === 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 10, color: colors.textTertiary }}>
                 <Folder size={40} style={{ opacity: 0.3 }} />
                 <div style={{ fontSize: 13 }}>左侧选择已保存的 FTP 连接打开,或点左侧"+"新建 FTP 会话</div>
@@ -1428,18 +1485,20 @@ export default function App() {
                   </div>
                 ))}
               </div>
-            )
-          )}
-          {activeTab === 'ir' && (
+            )}
+          </div>
+          <div style={keepAliveStyle(activeTab === 'ir')}>
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
               window.electronAPI?.irSave(data);
             }} view={irView} />
-          )}
-          {activeTab === 'presets' && (
+          </div>
+          <div style={keepAliveStyle(activeTab === 'presets')}>
             <PresetPage onOpenLogs={() => setActiveTab('logs')} />
-          )}
-          {activeTab === 'logs' && <LogSessionsPage key="logs-page" />}
+          </div>
+          <div style={keepAliveStyle(activeTab === 'logs')}>
+            <LogSessionsPage key="logs-page" />
+          </div>
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
           {!['settings', 'android', 'ftp', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
         </div>
@@ -1454,6 +1513,7 @@ export default function App() {
         <span style={styles.statusItem}>{activeTab.toUpperCase()}</span>
         <span>•</span>
         <span style={{ ...styles.statusItem, color: connTabs.length > 0 ? colors.success : colors.textTertiary }}>● {connTabs.length > 0 ? 'Connected' : 'Disconnected'}</span>
+        <TransferIndicator onOpen={() => setActiveTab('ftp')} />
         <div style={{ flex: 1 }} />
         <span style={styles.statusItem}>{designTheme?.name || 'Default'}</span>
         <span>•</span>

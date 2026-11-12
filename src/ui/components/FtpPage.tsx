@@ -14,6 +14,7 @@ import {
   ChevronRight, ChevronDown,
 } from 'lucide-react';
 import type { FtpFileEntry, FtpProgressEvent } from '../types';
+import { useTransferStore } from '../store/transferStore';
 
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
@@ -37,6 +38,10 @@ interface TransferItem {
 }
 
 const whiteTxt = (bg: string) => textColorForBg(bg);
+
+// 每个 FTP 会话最后浏览到的目录。存在模块级(不在组件 state 里),
+// 页面组件因任何原因重挂载/重连后,仍能回到用户离开时的路径。
+const lastDirByConn = new Map<string, string>();
 
 export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, autoConnect }) => {
   const { theme } = useTheme();
@@ -119,8 +124,20 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       ));
     };
     window.electronAPI.onFtpProgress(connId, (evt) => progressCbRef.current?.(evt));
-    return () => { if (window.electronAPI?.ftpDisconnect) window.electronAPI.ftpDisconnect(connId); };
+    return () => {
+      // 组件卸载 = 该 FTP 标签被关闭(切页走 keep-alive,不会卸载),此时才断开
+      if (window.electronAPI?.ftpDisconnect) window.electronAPI.ftpDisconnect(connId);
+      useTransferStore.getState().clear(connId);
+    };
   }, [connId]);
+
+  // 进行中的传输同步到全局状态栏(页面被切走/隐藏时也能看到进度)
+  const syncTransfers = useTransferStore(s => s.sync);
+  useEffect(() => {
+    syncTransfers(connId, transfers.filter(t => !t.done).map(t => ({
+      connId, id: t.id, file: t.file, op: t.op, sent: t.sent, total: t.total,
+    })));
+  }, [connId, transfers, syncTransfers]);
 
   // ── Connect ─────────────────────────────────────────────────────────
   const handleConnect = useCallback(async () => {
@@ -131,8 +148,12 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password });
       if (res.ok) {
         setConnected(true);
-        setHistory([res.cwd || '/']);
-        await refreshDir(res.cwd || '/');
+        // 重连/重挂载后回到该会话最后浏览的目录(登录目录 → 历史路径)
+        const loginDir = res.cwd || '/';
+        const last = lastDirByConn.get(connId);
+        const startDir = last && last !== loginDir ? last : loginDir;
+        setHistory(startDir === loginDir ? [loginDir] : [loginDir, startDir]);
+        await refreshDir(startDir);
       } else {
         setError(res.error || '连接失败');
       }
@@ -173,6 +194,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         const actual = res.cwd || dir || '/';
         setCwd(actual);
         setPathInput(actual);
+        lastDirByConn.set(connId, actual);
         return actual;
       }
       setError(res.error || '列出目录失败');
