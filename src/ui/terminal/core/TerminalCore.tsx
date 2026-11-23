@@ -80,12 +80,29 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
       // 注册"tab → 终端操作"桥,供应用菜单(Edit→Copy/Paste/SelectAll)与快捷键调用
       const termActions = {
         copy: () => { const s = term.getSelection(); if (s) { navigator.clipboard.writeText(s); term.clearSelection(); } },
-        paste: () => { navigator.clipboard.readText().then(t => { if (t) term.paste(t); }).catch(() => {}); },
+        paste: () => {
+          navigator.clipboard.readText().then(t => {
+            if (t) term.paste(t);
+          }).catch(() => {}).finally(() => {
+            // 粘贴后把焦点还给 xterm:从 Edit 菜单/右键菜单粘贴时焦点在菜单上,
+            // 不重新聚焦的话用户必须再点一下终端才能继续输入。
+            try { term.focus(); term.scrollToBottom(); } catch { /* ignore */ }
+          });
+        },
         selectAll: () => term.selectAll(),
         focus: () => term.focus(),
       };
       (window as any).__seelelinkTerminals = (window as any).__seelelinkTerminals || new Map<string, typeof termActions>();
       (window as any).__seelelinkTerminals.set(tabId, termActions);
+
+      // 任何 paste(原生 Ctrl+V / 浏览器默认粘贴 / 菜单粘贴)结束后都把焦点留在终端。
+      // 部分场景下粘贴事件会让焦点落回 body,导致用户必须再点一下交互区。
+      const onPaste = () => {
+        setTimeout(() => { try { term.focus(); } catch { /* ignore */ } }, 0);
+      };
+      // 用捕获阶段: xterm 自己的 paste handler 可能会 stopPropagation,
+      // 冒泡阶段监听不到,捕获阶段才能保证粘贴结束后重新聚焦。
+      containerRef.current.addEventListener('paste', onPaste, true);
 
       // Right-click context menu: copy / paste / select all
       containerRef.current.addEventListener('contextmenu', (e: MouseEvent) => {
@@ -120,7 +137,10 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
             label: 'Paste',
             enabled: true,
             action: () => {
-              navigator.clipboard.readText().then(text => { if (text) term.paste(text); });
+              navigator.clipboard.readText().then(text => { if (text) term.paste(text); }).catch(() => {}).finally(() => {
+                // 菜单关闭后焦点回到终端,粘贴完可以直接继续输入
+                requestAnimationFrame(() => { try { term.focus(); term.scrollToBottom(); } catch { /* ignore */ } });
+              });
             },
           },
           { label: '', divider: true },
@@ -238,7 +258,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         hasSelection:   ()    => { try { return term?.hasSelection() ?? false; } catch { return false; } },
         getSelection:  ()    => { try { return term?.getSelection() ?? ''; } catch { return ''; } },
         copySelection: ()    => { try { term?.copySelection(); } catch { /* ignore */ } },
-        paste:         (text) => { try { term?.paste(text); } catch { /* ignore */ } },
+        paste:         (text) => { try { term?.paste(text); term?.focus(); } catch { /* ignore */ } },
         selectAll:     ()    => { try { term?.selectAll(); } catch { /* ignore */ } },
         clearSelection:()    => { try { term?.clearSelection(); } catch { /* ignore */ } },
         getSize:       ()    => ({ cols: term?.cols ?? 80, rows: term?.rows ?? 24 }),
@@ -249,6 +269,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
 
       return () => {
         ro.disconnect();
+        containerRef.current?.removeEventListener('paste', onPaste, true);
         // P3-8: clean up any open context menu resources
         if (menuCleanupRef.current.timeoutId) clearTimeout(menuCleanupRef.current.timeoutId);
         if (menuCleanupRef.current.outsideListener) document.removeEventListener('mousedown', menuCleanupRef.current.outsideListener);
@@ -284,7 +305,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         hasSelection:  ()    => term?.hasSelection() ?? false,
         getSelection:  ()    => term?.getSelection() ?? '',
         copySelection: ()    => term?.copySelection?.(),
-        paste:         (text) => term?.paste(text),
+        paste:         (text) => { term?.paste(text); term?.focus(); },
         selectAll:     ()    => term?.selectAll(),
         clearSelection:()    => term?.clearSelection(),
         getSize:       ()    => ({ cols: term?.cols ?? 80, rows: term?.rows ?? 24 }),

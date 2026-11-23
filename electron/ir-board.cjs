@@ -22,13 +22,44 @@
 const BAUD = 9600;
 const ACK = 0xF1;
 const PROBE_TIMEOUT = 500;
+const OPEN_TIMEOUT = 800;
 const ACK_TIMEOUT = 300;
+const KNOWN_TTL = 10 * 60 * 1000; // 曾确认是小板的记忆时间,过期后重新探测
 
 const sessions = new Map(); // connId -> { sp, port }
-const knownBoards = new Set(); // 曾探测到 ACK 的串口(被占用时仍能识别为小板)
+const knownBoards = new Map(); // portPath -> 最近一次确认是小板的时间戳
 const leakedPorts = new Map(); // portPath -> SerialPort(close 出错,句柄可能仍在)
 let busyPortsProvider = null; // 由 main 注入:返回 Serial 页正在使用的端口路径
+let leakHandler = null; // 由 main 注入:close 失败时把句柄交给 main 的 suspect 表
+let onCreate = null; // 由 main 注入:记录每个实例,便于统一强关遗留句柄
 let lastProbe = { at: 0, result: null };
+let listInFlight = null; // 并发调用 irboard:list 时共享同一次探测,避免同一端口被重复打开
+
+function isKnownBoard(portPath) {
+  const at = knownBoards.get(portPath);
+  if (!at) return false;
+  if (Date.now() - at > KNOWN_TTL) { knownBoards.delete(portPath); return false; }
+  return true;
+}
+
+function rememberBoard(portPath) { knownBoards.set(portPath, Date.now()); }
+function forgetBoard(portPath) { knownBoards.delete(portPath); }
+
+/**
+ * 判断收到的数据是否是红外小板 ACK。
+ *
+ * 关键:只认"以 0xF1 开头、长度 ≤ 2"的短响应。
+ * 旧实现用 rx.includes(0xF1),会把设备回显的探测帧(A1 F1 00 FF 00)
+ * 也当成 ACK——帧里第 2 个字节就是 F1,这是 Serial 口被误判成 IR 的根因。
+ */
+function classifyAck(buf) {
+  if (!buf || buf.length < 1 || buf.length > 2) return false;
+  return buf[0] === ACK;
+}
+
+function isBusyError(message) {
+  return /access denied|busy|in use|占用|error 5\b/i.test(String(message || ''));
+}
 
 function SerialPortCtor() {
   // 延迟加载原生模块(启动时不占时间)
@@ -59,7 +90,7 @@ function listSerialPorts() {
   return SerialPort.list().catch(() => []);
 }
 
-/** 探测单个串口:打开 9600 → 写 A1F1 00FF 00 → 等 F1 */
+/** 探测单个串口:打开 9600 → 写 A1F1 00FF 00 → 等 F1(严格短 ACK) */
 function probePort(portPath) {
   return new Promise((resolve) => {
     const SerialPort = SerialPortCtor();
@@ -67,36 +98,91 @@ function probePort(portPath) {
     try {
       sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false });
     } catch (e) {
-      return resolve({ ok: false, reason: e.message });
+      return resolve({ ok: false, reason: e.message, busy: isBusyError(e.message) });
     }
     let done = false;
+    let openPending = true;
+    let pendingResult = null;
+    let resolved = false;
+    const settle = (result) => {
+      if (resolved) return;
+      resolved = true;
+      resolve(result);
+    };
     let rx = Buffer.alloc(0);
-    const finish = (ok, reason) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      // 必须等 close 真正完成再 resolve;close 出错说明句柄可能没释放,记录下来
+    let timer = null;
+    let openTimer = null;
+    // 交给 main 的实例表:open 超时竞态万一漏了句柄,下次连接还能强关
+    if (typeof onCreate === 'function') {
+      try { onCreate(portPath, sp); } catch (e) { /* ignore */ }
+    }
+    const cleanupListeners = () => {
+      try { sp.removeAllListeners('data'); } catch (e) { /* ignore */ }
+      try { sp.removeAllListeners('error'); } catch (e) { /* ignore */ }
+    };
+    // 必须等 close 真正完成再 resolve;close 出错说明句柄可能没释放,记录下来
+    const closeAndSettle = (result) => {
       let settled = false;
-      const complete = (err) => {
+      const complete = (err, timedOut = false) => {
         if (settled) return;
         settled = true;
-        if (err && !/not open/i.test(err.message || '')) leakedPorts.set(portPath, sp);
-        else leakedPorts.delete(portPath);
-        resolve({ ok, reason });
+        // close 超时也按句柄未释放处理:否则探测后端口会一直 Access denied
+        if (timedOut || (err && !/not open/i.test(err.message || ''))) {
+          leakedPorts.set(portPath, sp);
+          if (typeof leakHandler === 'function') {
+            try { leakHandler(portPath, sp); } catch (e) { /* ignore */ }
+          }
+        } else {
+          leakedPorts.delete(portPath);
+        }
+        settle(result);
       };
       try { sp.close(complete); } catch (e) { complete(e); }
-      setTimeout(() => complete(null), 1000);
+      setTimeout(() => complete(null, true), 1000);
     };
-    const timer = setTimeout(() => finish(false, 'no ack'), PROBE_TIMEOUT);
+    const finish = (ok, reason, extra = {}) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (openTimer) clearTimeout(openTimer);
+      cleanupListeners();
+      const result = { ok, reason, busy: isBusyError(reason), ...extra };
+      if (openPending) {
+        // open 还没落定:现在 close 会报 "not open",而后台 open 稍后仍会成功,
+        // 句柄就没人引用了。等 open 回调里再关闭。
+        pendingResult = result;
+        return;
+      }
+      closeAndSettle(result);
+    };
+    openTimer = setTimeout(() => finish(false, 'open timeout'), OPEN_TIMEOUT);
     sp.on('data', (d) => {
       rx = Buffer.concat([rx, d]);
-      if (rx.includes(ACK)) finish(true, 'ack');
+      // 严格判定:回显帧(A1 F1 00 FF 00)不以 F1 开头,不会被误认为 ACK
+      if (classifyAck(rx)) finish(true, 'ack');
     });
     sp.on('error', (e) => finish(false, e.message));
     sp.open((err) => {
+      openPending = false;
+      if (openTimer) { clearTimeout(openTimer); openTimer = null; }
+      if (done) {
+        // 超时之后 open 才落定:成功则必须真正关闭
+        if (!err) closeAndSettle(pendingResult);
+        else settle(pendingResult);
+        return;
+      }
       if (err) return finish(false, err.message);
-      try { sp.write(buildFrame(0xA1, 0x00FF, 0x00)); } catch (e) { finish(false, e.message); }
+      try { sp.write(buildFrame(0xA1, 0x00FF, 0x00)); } catch (e) { return finish(false, e.message); }
+      timer = setTimeout(() => finish(false, 'no ack'), PROBE_TIMEOUT);
     });
+    // 兜底:open 回调始终不来时不要挂死;实例留给 main 的实例表处理
+    setTimeout(() => {
+      if (resolved) return;
+      if (typeof leakHandler === 'function') {
+        try { leakHandler(portPath, sp); } catch (e) { /* ignore */ }
+      }
+      settle(pendingResult || { ok: false, reason: 'open callback timeout', busy: false });
+    }, OPEN_TIMEOUT + 2500);
   });
 }
 
@@ -104,6 +190,16 @@ function probePort(portPath) {
 async function list(opts = {}) {
   const now = Date.now();
   if (!opts.force && lastProbe.result && now - lastProbe.at < 5000) return lastProbe.result;
+  // 并发调用(IR 页自动探测 + 手动点检测)共享同一次扫描:
+  // 否则同一个端口会被两个 probe 同时打开,既误判又容易留下僵尸句柄。
+  if (listInFlight) return listInFlight;
+  listInFlight = doList(now).finally(() => { listInFlight = null; });
+  return listInFlight;
+}
+
+async function doList(now) {
+  // 上一轮探测如果有 close 失败留下的句柄,先尝试回收,避免这次探测全被判 busy
+  if (leakedPorts.size) releaseLeaked();
   const ports = await listSerialPorts();
   const openPorts = new Set(Array.from(sessions.values()).map(s => s.port));
   // Serial 页正在使用的端口不要探测(探测会短暂独占端口,造成误判/打断会话)
@@ -112,12 +208,12 @@ async function list(opts = {}) {
   for (const p of ports) {
     // 已被本模块打开(遥控器正在用)→ 直接判定为小板,不再抢端口
     if (openPorts.has(p.path)) {
-      knownBoards.add(p.path);
+      rememberBoard(p.path);
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: true, reason: 'connected' });
       continue;
     }
     if (busyPorts.has(p.path)) {
-      out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: knownBoards.has(p.path), reason: 'busy' });
+      out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: isKnownBoard(p.path), reason: 'busy' });
       continue;
     }
     const desc = `${p.manufacturer || ''} ${p.pnpId || ''}`;
@@ -127,16 +223,20 @@ async function list(opts = {}) {
       continue;
     }
     const r = await probePort(p.path);
-    if (r.ok) knownBoards.add(p.path);
+    if (r.ok) {
+      rememberBoard(p.path);
+    } else if (!r.busy) {
+      // 明确探测过且没有 ACK → 清掉旧记忆,避免一次误判永久生效
+      forgetBoard(p.path);
+    }
     // 曾经确认过是小板、当前又被别的程序占用 → 仍标记为小板(UI 可提示"被占用")
-    const busy = /access denied|busy|in use|占用/i.test(r.reason || '');
-    const isBoard = r.ok || (busy && knownBoards.has(p.path));
+    const isBoard = r.ok || (r.busy && isKnownBoard(p.path));
     out.push({
       path: p.path,
       manufacturer: p.manufacturer,
       isBoard,
       // 被占用统一标成 busy(即使还没确认过是小板,侧栏也能提示"被占用")
-      reason: r.ok ? 'ack' : busy ? 'busy' : r.reason,
+      reason: r.ok ? 'ack' : r.busy ? 'busy' : r.reason,
     });
   }
   lastProbe = { at: now, result: out };
@@ -147,9 +247,25 @@ function connect(connId, portPath) {
   return new Promise((resolve) => {
     if (!connId || !portPath) return resolve({ ok: false, error: 'connId/port required' });
     const old = sessions.get(connId);
-    if (old) { try { old.sp.close(); } catch (e) { /* ignore */ } sessions.delete(connId); }
+    if (old) {
+      // close 失败也要记账,否则旧句柄会变成没人引用的僵尸
+      try {
+        old.sp.close((err) => {
+          if (err && !/not open/i.test(err.message || '')) {
+            leakedPorts.set(old.port, old.sp);
+            if (typeof leakHandler === 'function') {
+              try { leakHandler(old.port, old.sp); } catch (e) { /* ignore */ }
+            }
+          }
+        });
+      } catch (e) { /* ignore */ }
+      sessions.delete(connId);
+    }
     const SerialPort = SerialPortCtor();
     const sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false });
+    if (typeof onCreate === 'function') {
+      try { onCreate(portPath, sp); } catch (e) { /* ignore */ }
+    }
     sp.open((err) => {
       if (err) return resolve({ ok: false, error: err.message });
       sessions.set(connId, { sp, port: portPath });
@@ -198,7 +314,19 @@ function sendRaw(connId, hex) {
 
 function disconnect(connId) {
   const s = sessions.get(connId);
-  if (s) { try { s.sp.close(); } catch (e) { /* ignore */ } sessions.delete(connId); }
+  if (s) {
+    try {
+      s.sp.close((err) => {
+        if (err && !/not open/i.test(err.message || '')) {
+          leakedPorts.set(s.port, s.sp);
+          if (typeof leakHandler === 'function') {
+            try { leakHandler(s.port, s.sp); } catch (e) { /* ignore */ }
+          }
+        }
+      });
+    } catch (e) { /* ignore */ }
+    sessions.delete(connId);
+  }
   return { ok: true };
 }
 
@@ -228,6 +356,8 @@ function cleanupAll() {
 function registerIrBoard(deps = {}) {
   const { ipcMain, log } = deps;
   if (typeof deps.getBusyPorts === 'function') busyPortsProvider = deps.getBusyPorts;
+  if (typeof deps.onLeak === 'function') leakHandler = deps.onLeak;
+  if (typeof deps.onCreate === 'function') onCreate = deps.onCreate;
   if (ipcMain) {
     ipcMain.handle('irboard:list', (event, opts) => list(opts || {}));
     ipcMain.handle('irboard:connect', (event, params) => connect(params && params.connId, params && params.port));
@@ -239,4 +369,4 @@ function registerIrBoard(deps = {}) {
   return { list, connect, send, sendRaw, disconnect, cleanupAll, releaseLeaked, sessions, leakedPorts, buildFrame, parseHex };
 }
 
-module.exports = { registerIrBoard, buildFrame, parseHex, probePort };
+module.exports = { registerIrBoard, buildFrame, parseHex, probePort, classifyAck };

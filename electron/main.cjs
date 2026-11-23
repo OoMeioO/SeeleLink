@@ -252,10 +252,16 @@ const { AdbTracker, parseDeviceLines: parseAdbDeviceLines, parseServerSocket } =
 
 // USB IR board (PL2303/CH340 + NEC) — detection + raw NEC frame sending.
 const { registerIrBoard } = require('./ir-board.cjs');
+// Serial baud auto-detection — 115200 first, then common console baud rates.
+const { detectBaud: detectSerialBaud } = require('./serial-baud.cjs');
 // getBusyPorts: Serial 页正在用的端口,红外探测要避开(探测会短暂独占端口)
 const irBoardOps = registerIrBoard({
   ipcMain, log,
   getBusyPorts: () => Array.from(serialPortRefCount.keys()),
+  // 红外探测 close 失败/超时 → 交给串口模块的僵尸句柄表,下次连接先强关
+  onLeak: (port, sp) => suspectSerialPorts.set(port, sp),
+  // 记录每个探测/遥控器实例,connect 前可统一强关遗留句柄
+  onCreate: (port, sp) => trackSerialPort(port, sp),
 });
 
 // ADB Bridge — expose the local adb server to a remote Linux host via SSH
@@ -1753,6 +1759,67 @@ function friendlySerialError(port, err) {
 const suspectSerialPorts = new Map();
 // 每个路径最近一次创建的串口对象,供手动/自动回收僵尸句柄时使用
 const lastSerialPortByPath = new Map();
+// 所有创建过的串口对象(portPath -> Set<SerialPort>)。
+// 只保留"最近一个"是不够的:探测/重连会反复 new SerialPort,某个旧实例 close 没真正
+// 释放时,丢掉引用就再也没法强关 → 端口永久 Access denied(只能重启进程)。
+const serialPortInstances = new Map();
+
+/** 记录一个串口对象,供后续强关僵尸句柄使用 */
+function trackSerialPort(portPath, sp) {
+  if (!sp) return;
+  let set = serialPortInstances.get(portPath);
+  if (!set) { set = new Set(); serialPortInstances.set(portPath, set); }
+  set.add(sp);
+}
+
+/** 当前仍被活跃会话(Serial 页 / IR 遥控器)占用的对象,强关时必须跳过 */
+function activeSerialPortObjects(portPath) {
+  const active = new Set();
+  for (const info of serialConnections.values()) {
+    if (info.portPath === portPath && info.port) active.add(info.port);
+  }
+  for (const s of irBoardOps.sessions.values()) {
+    if (s.port === portPath && s.sp) active.add(s.sp);
+  }
+  return active;
+}
+
+/**
+ * 强关某个端口上所有不再被活跃会话使用的历史实例。
+ * resolve(true) 表示该端口没有遗留的打开实例(或全部关闭成功)。
+ */
+function releaseSerialPortInstances(portPath, opts = {}) {
+  const set = serialPortInstances.get(portPath);
+  if (!set || set.size === 0) return Promise.resolve(true);
+  const skip = opts.skipActive === false ? new Set() : activeSerialPortObjects(portPath);
+  const targets = Array.from(set).filter((sp) => !skip.has(sp));
+  if (targets.length === 0) return Promise.resolve(true);
+
+  const tasks = targets.map((sp) => new Promise((resolve) => {
+    let settled = false;
+    const done = (err) => {
+      if (settled) return;
+      settled = true;
+      const msg = (err && err.message) || '';
+      if (!err || /not open/i.test(msg)) {
+        // JS 层已关闭,句柄通常已释放;从表里移除
+        set.delete(sp);
+        resolve(true);
+      } else {
+        // close 报错说明句柄可能还在:保留引用,交给 suspect 表下次强关
+        suspectSerialPorts.set(portPath, sp);
+        log('Force close failed for', portPath, ':', msg);
+        resolve(false);
+      }
+    };
+    try { sp.close(done); } catch (e) { done(e); }
+    setTimeout(() => done(new Error('close timeout')), 1200);
+  }));
+  return Promise.all(tasks).then((results) => {
+    if (set.size === 0) serialPortInstances.delete(portPath);
+    return results.every(Boolean);
+  });
+}
 
 /** 尝试把端口彻底关闭;resolve(true) 表示已关闭/无需关闭 */
 function tryForceCloseSerialPort(sp, portPath) {
@@ -1859,67 +1926,187 @@ function connectSerial(connId, port, baudRate = 115200) {
       }
     }
 
-    let sp;
-    try {
-      sp = new SerialPort({
-        path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
-      });
-    } catch (e) {
-      if (logId) closeSessionLog(logId);
-      throw e;
-    }
-    lastSerialPortByPath.set(port, sp);
-    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
-    serialPortRefCount.set(port, 1);
+    let sp = null;
+    let attempt = 0;
+    for (;;) {
+      // 该端口上可能有探测/旧连接遗留的实例(close 报错后被丢掉的僵尸句柄),
+      // 先全部强关再打开,否则必然 Access denied。
+      await releaseSerialPortInstances(port);
 
-    // Physical port lifecycle: notify ALL connIds sharing this port and clear.
-    sp.on('close', (hadError) => {
-      log('Serial close event for', port, 'hadError:', hadError);
-      // close 报错时 OS 句柄可能没有真正释放(如 PL2303 SetCommTimeouts error 22),
-      // 必须保留引用,否则就只能重启进程才能解开。
-      if (hadError) {
-        suspectSerialPorts.set(port, sp);
-        log('Serial close reported error; keeping handle for release:', port);
-      } else {
-        suspectSerialPorts.delete(port);
+      try {
+        sp = new SerialPort({
+          path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
+        });
+      } catch (e) {
+        if (logId) closeSessionLog(logId);
+        throw e;
       }
-      for (const [cid, info] of serialConnections) {
-        if (info.portPath === port) {
-          if (mainWindow) {
-            if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
-            else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
-          }
-          if (info.logId) closeSessionLog(info.logId);
-          serialConnections.delete(cid);
-          utf8Decoders.delete(cid);
-          clearOutputBuffer(cid);
+      trackSerialPort(port, sp);
+      lastSerialPortByPath.set(port, sp);
+      serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
+      serialPortRefCount.set(port, 1);
+
+      // Physical port lifecycle: notify ALL connIds sharing this port and clear.
+      sp.on('close', (hadError) => {
+        log('Serial close event for', port, 'hadError:', hadError);
+        // close 报错时 OS 句柄可能没有真正释放(如 PL2303 SetCommTimeouts error 22),
+        // 必须保留引用,否则就只能重启进程才能解开。
+        if (hadError) {
+          suspectSerialPorts.set(port, sp);
+          log('Serial close reported error; keeping handle for release:', port);
+        } else {
+          suspectSerialPorts.delete(port);
         }
-      }
-      serialPortRefCount.delete(port);
-    });
-    attachForwarders(sp);
-
-    try {
-      await new Promise((resolve, reject) => {
-        let opened = false;
-        sp.once('open', () => { opened = true; resolve(); });
-        // Fail the caller fast when the port cannot be opened instead of hanging.
-        sp.once('error', (e) => { if (!opened) reject(new Error(e.message)); });
+        for (const [cid, info] of serialConnections) {
+          // 只清理属于这个 sp 的会话:重试时旧对象的 close 事件可能迟到,
+          // 不能把新连接的记录/refCount 一起删掉。
+          if (info.portPath === port && info.port === sp) {
+            if (mainWindow) {
+              if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
+              else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
+            }
+            if (info.logId) closeSessionLog(info.logId);
+            serialConnections.delete(cid);
+            utf8Decoders.delete(cid);
+            clearOutputBuffer(cid);
+          }
+        }
+        if (![...serialConnections.values()].some((i) => i.portPath === port)) serialPortRefCount.delete(port);
       });
-    } catch (e) {
-      // 打开失败必须回滚占位,否则 refCount 虚高,后续连接会被带进"共享死句柄"分支
-      const cur = serialConnections.get(connId);
-      if (cur && cur.port === sp) {
-        serialConnections.delete(connId);
-        if (serialPortRefCount.get(port) === 1) serialPortRefCount.delete(port);
+      attachForwarders(sp);
+
+      try {
+        await new Promise((resolve, reject) => {
+          let opened = false;
+          sp.once('open', () => { opened = true; resolve(); });
+          // Fail the caller fast when the port cannot be opened instead of hanging.
+          sp.once('error', (e) => { if (!opened) reject(new Error(e.message)); });
+        });
+        break;
+      } catch (e) {
+        // 打开失败必须回滚占位,否则 refCount 虚高,后续连接会被带进"共享死句柄"分支
+        const cur = serialConnections.get(connId);
+        if (cur && cur.port === sp) {
+          serialConnections.delete(connId);
+          if (serialPortRefCount.get(port) === 1) serialPortRefCount.delete(port);
+        }
+        // 半开对象也要尝试关闭,避免留下新句柄
+        try { sp.close(() => {}); } catch (err) { /* ignore */ }
+
+        const busy = /access denied|busy|in use|占用|error 5\b|error 16\b|error 32\b/i.test(e.message || '');
+        if (attempt === 0 && busy) {
+          attempt++;
+          log('Serial open failed (busy); force-releasing stale handles and retrying:', port, e.message);
+          const released = await releaseSerialPortInstances(port);
+          if (released) {
+            await new Promise((r) => setTimeout(r, 150));
+            continue;
+          }
+        }
+        if (logId) closeSessionLog(logId);
+        throw e;
       }
-      if (logId) closeSessionLog(logId);
-      throw e;
     }
 
     if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
     return 'connected';
   })();
+}
+
+/**
+ * 解析串口波特率:显式数字直接使用;'auto' 时先探测。
+ * 探测顺序 115200 → 921600/460800/... → 9600,全不通兜底 115200。
+ * notify 用于把探测进度写进终端(IPC 路径),WebBridge/Control API 可不传。
+ */
+async function resolveSerialBaud(port, baudRate, notify) {
+  const raw = typeof baudRate === 'string' ? baudRate.trim() : baudRate;
+  const auto = raw === undefined || raw === null || raw === ''
+    || /^auto$/i.test(String(raw)) || String(raw) === '自动';
+  if (!auto) {
+    const n = parseInt(raw, 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+
+  // 同一端口已有会话(共享句柄)时沿用现有波特率,避免重新探测打断数据流
+  const existing = [...serialConnections.values()].find(e => e.portPath === port && e.baudRate);
+  if (existing) {
+    const n = parseInt(existing.baudRate, 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+
+  // 上一次探测/连接 close 失败可能留下僵尸句柄:先强关,否则探测必然 Access denied
+  const stale = suspectSerialPorts.get(port);
+  if (stale) {
+    const released = await tryForceCloseSerialPort(stale, port);
+    if (!released) {
+      if (notify) notify('[Port handle is stuck; trying 115200]\r\n');
+      return 115200;
+    }
+  }
+
+  if (notify) notify('[Auto-detecting baud rate...]\r\n');
+  const r = await detectSerialBaud(port, {
+    log,
+    // 探测 close 失败时把句柄交给已有的僵尸句柄表,下次连接会先强关
+    onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+    // 记录探测创建的实例,连接前统一强关,避免 open 超时竞态留下僵尸句柄
+    onCreate: (p, sp) => trackSerialPort(p, sp),
+  });
+  if (notify) {
+    if (r.reason === 'detected') notify(`[Baud rate ${r.baud} detected]\r\n`);
+    else if (r.reason === 'busy') notify('[Port is busy; falling back to 115200]\r\n');
+    else if (r.reason === 'open-failed') notify('[Port open failed; falling back to 115200]\r\n');
+    else notify('[No response at common baud rates; using 115200]\r\n');
+  }
+  log('Serial baud detect:', port, '->', r.baud, r.reason);
+  // 探测刚 close 过端口,给驱动一点时间释放句柄再正式打开
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  return r.baud;
+}
+
+// SerialPort.list() 在个别驱动/坏设备上会卡住;加超时并回退到上次成功的结果,
+// 避免 Serial 页每 2s 的刷新被一个坏端口拖死(旧版本表现为"串口列表刷不出来,只能重启")。
+let lastGoodSerialList = [];
+async function listSerialPortsSafe() {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      log('Serial list timeout; returning last known ports');
+      resolve(lastGoodSerialList);
+    }, 2500);
+    try {
+      const { SerialPort } = require('serialport');
+      SerialPort.list().then((ports) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        const mapped = ports.map(p => ({
+          path: p.path,
+          manufacturer: p.manufacturer || '',
+          serialNumber: p.serialNumber || '',
+          pnpId: p.pnpId || '',
+          vendorId: p.vendorId || '',
+          productId: p.productId || '',
+        })).filter(p => p.path && p.path.startsWith('COM'));
+        lastGoodSerialList = mapped;
+        resolve(mapped);
+      }).catch((e) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        log('Serial list error:', e.message);
+        resolve(lastGoodSerialList);
+      });
+    } catch (e) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      log('Serial list error:', e.message);
+      resolve(lastGoodSerialList);
+    }
+  });
 }
 
 function disconnectSerialByConnId(connId) {
@@ -2859,8 +3046,10 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // 复用 handleControlCommand 的实现;此前直接调用不存在的 listSerialPorts 导致
         // 浏览器模式拉串口列表必抛 ReferenceError
         return handleControlCommand({ cmd: 'serial:list', args: [] });
-      case 'serial:connect':
-        return await connectSerial(connId, rest.port, rest.baudRate);
+      case 'serial:connect': {
+        const resolvedBaud = await resolveSerialBaud(rest.port, rest.baudRate, null);
+        return await connectSerial(connId, rest.port, resolvedBaud);
+      }
       case 'serial:disconnect':
         return disconnectSerial(connId);
       case 'serial:execute':
@@ -4319,13 +4508,7 @@ async function startMcpServer(cfg) {
 
           case 'serial_list': {
             try {
-              const { SerialPort } = require('serialport');
-              const ports = await SerialPort.list();
-              const comPorts = ports.map(p => ({
-                path: p.path,
-                manufacturer: p.manufacturer || '',
-                serialNumber: p.serialNumber || '',
-              })).filter(p => p.path && p.path.startsWith('COM'));
+              const comPorts = await listSerialPortsSafe();
               return { content: [{ type: 'text', text: JSON.stringify(comPorts) }] };
             } catch (e) {
               return { content: [{ type: 'text', text: 'Error: ' + e.message }], isError: true };
@@ -4335,8 +4518,9 @@ async function startMcpServer(cfg) {
           case 'serial_connect': {
             if (serialConnections.has(args.id)) return { content: [{ type: 'text', text: 'connection exists' }], isError: true };
             try {
-              await connectSerial(args.id, args.port, args.baudRate || 115200);
-              return { content: [{ type: 'text', text: 'Serial ' + args.port + ' connected [' + args.id + ']' }] };
+              const resolvedBaud = await resolveSerialBaud(args.port, args.baudRate || 'auto', null);
+              await connectSerial(args.id, args.port, resolvedBaud);
+              return { content: [{ type: 'text', text: 'Serial ' + args.port + ' connected [' + args.id + '] at ' + resolvedBaud }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
             }
@@ -5374,17 +5558,24 @@ async function handleControlCommand(req) {
     }
 
     case 'serial:list': {
-      return new Promise((resolve) => {
-        const { SerialPort } = require('serialport');
-        SerialPort.list().then(ports => {
-          resolve(ports.map(p => ({
-            path: p.path,
-            manufacturer: p.manufacturer || '',
-            serialNumber: p.serialNumber || '',
-            pnpId: p.pnpId || '',
-          })).filter(p => p.path && p.path.startsWith('COM')));
-        }).catch(() => resolve([]));
-      });
+      return listSerialPortsSafe();
+    }
+
+    // 单独探测波特率(不建立会话)
+    case 'serial:detectBaud': {
+      const port = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
+      const force = typeof args[0] === 'object' ? !!(args[0] && args[0].force) : false;
+      if (!port) return { ok: false, error: 'port required' };
+      try {
+        const r = await detectSerialBaud(port, {
+          force,
+          log,
+          onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+        });
+        return { ok: true, ...r };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
     }
 
     // 串口状态:当前连接 + 可能仍持有句柄的"僵尸"端口
@@ -5395,6 +5586,8 @@ async function handleControlCommand(req) {
         })),
         refCounts: Object.fromEntries(serialPortRefCount),
         suspects: Array.from(suspectSerialPorts.keys()),
+        // 每个端口还保留着多少个历史实例(>0 且无 connections 说明可能有僵尸句柄)
+        tracked: Object.fromEntries(Array.from(serialPortInstances.entries()).map(([p, set]) => [p, set.size])),
       };
     }
 
@@ -5403,9 +5596,14 @@ async function handleControlCommand(req) {
       const portPath = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
       if (!portPath) return { ok: false, error: 'port required' };
       const sp = suspectSerialPorts.get(portPath) || lastSerialPortByPath.get(portPath);
-      if (!sp) return { ok: true, released: false, reason: 'no tracked handle for ' + portPath };
-      const released = await tryForceCloseSerialPort(sp, portPath);
-      if (released) return { ok: true, released: true, port: portPath };
+      let released = false;
+      if (sp) released = await tryForceCloseSerialPort(sp, portPath);
+      // 不再只关 suspect/last 一个对象:该端口上所有历史实例都尝试关一遍,
+      // 否则关到的是已经关闭的旧对象,真正的僵尸句柄还在。
+      const allReleased = await releaseSerialPortInstances(portPath, { skipActive: false });
+      const remaining = (serialPortInstances.get(portPath) || new Set()).size;
+      if (released || allReleased) return { ok: true, released: true, port: portPath, remaining };
+      if (remaining === 0) return { ok: true, released: false, reason: 'no tracked handle for ' + portPath };
       return { ok: false, error: 'handle still held for ' + portPath + '; replug the USB adapter or restart SeeleLink' };
     }
 
@@ -5492,12 +5690,13 @@ async function handleControlCommand(req) {
     }
 
     case 'serial:connect': {
-      let [connId, port, baudRate = 115200] = args;
-      if (typeof connId === 'object') { port = connId.port; baudRate = connId.baudRate || 115200; connId = connId.connId; }
+      let [connId, port, baudRate = 'auto'] = args;
+      if (typeof connId === 'object') { port = connId.port; baudRate = connId.baudRate || 'auto'; connId = connId.connId; }
       if (!connId) connId = 'serial-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
       try {
-        const r = await connectSerial(connId, port, baudRate);
-        return { connected: true, connId, port, message: r };
+        const resolvedBaud = await resolveSerialBaud(port, baudRate, null);
+        const r = await connectSerial(connId, port, resolvedBaud);
+        return { connected: true, connId, port, baudRate: resolvedBaud, message: r };
       } catch (e) {
         return { connected: false, error: e.message };
       }
@@ -6696,12 +6895,38 @@ ipcMain.handle('serial:connect', async (event, params) => {
   if (validationError) return 'error: ' + validationError;
   const { connId, port, baudRate } = params;
   log('Serial connect requested:', connId, port, baudRate);
+  // 同一实例里 IR 遥控器仍占着这个口时给出明确提示,而不是裸的 Access denied
+  const irHolder = [...irBoardOps.sessions.values()].find(s => s.port === port);
+  if (irHolder) {
+    const msg = `[Port ${port} is in use by the IR remote; close the IR tab first]\r\n`;
+    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+    return 'error: ' + msg.trim();
+  }
   try {
-    return await connectSerial(connId, port, baudRate);
+    const resolvedBaud = await resolveSerialBaud(port, baudRate, (msg) => {
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+    });
+    return await connectSerial(connId, port, resolvedBaud);
   } catch (e) {
     const friendly = friendlySerialError(port, e);
     log('Serial connect error:', e.message);
     return 'error: ' + friendly;
+  }
+});
+
+// 单独探测波特率(UI/测试/Control API 可复用);不打开正式会话
+ipcMain.handle('serial:detectBaud', async (event, params) => {
+  const port = params && params.port;
+  if (!port) return { ok: false, error: 'port required' };
+  try {
+    const r = await detectSerialBaud(port, {
+      force: !!(params && params.force),
+      log,
+      onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+    });
+    return { ok: true, ...r };
+  } catch (e) {
+    return { ok: false, error: e.message };
   }
 });
 
@@ -6734,19 +6959,7 @@ ipcMain.handle('serial:presets:save', async (event, connId, presets) => {
 
 ipcMain.handle('serial:list', async () => {
   log('Serial list requested');
-  try {
-    const { SerialPort } = require('serialport');
-    const ports = await SerialPort.list();
-    // Return full port info for display
-    return ports.map(p => ({
-      path: p.path,
-      manufacturer: p.manufacturer || '',
-      serialNumber: p.serialNumber || '',
-      pnpId: p.pnpId || '',
-      vendorId: p.vendorId || '',
-      productId: p.productId || '',
-    })).filter(p => p.path && p.path.startsWith('COM'));
-  } catch (e) { log('Serial list error:', e.message); return []; }
+  return listSerialPortsSafe();
 });
 
 // SSH

@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
-const { buildFrame, parseHex } = require('../../electron/ir-board.cjs');
+const { buildFrame, parseHex, classifyAck } = require('../../electron/ir-board.cjs');
 
 describe('buildFrame', () => {
   it('通用电视 上键 (A1 / 00BF / 16)', () => {
@@ -28,6 +28,31 @@ describe('buildFrame', () => {
 
   it('超范围值按 8/16 位截断', () => {
     expect(buildFrame(0x1A1, 0x100BF, 0x116).toString('hex')).toBe('a1f100bf16');
+  });
+});
+
+describe('classifyAck', () => {
+  it('单字节 0xF1 是 ACK', () => {
+    expect(classifyAck(Buffer.from([0xF1]))).toBe(true);
+  });
+
+  it('0xF1 + 1 字节尾随噪声仍算 ACK', () => {
+    expect(classifyAck(Buffer.from([0xF1, 0x00]))).toBe(true);
+  });
+
+  it('设备回显探测帧不能被误判为 ACK(关键回归)', () => {
+    // 探测帧 A1 F1 00 FF 00 中间含 F1,旧实现 rx.includes(0xF1) 会误判成红外小板
+    expect(classifyAck(buildFrame(0xA1, 0x00FF, 0x00))).toBe(false);
+    expect(classifyAck(Buffer.from('A1F100FF00', 'hex'))).toBe(false);
+  });
+
+  it('连续数据流即使以 F1 开头也不算 ACK', () => {
+    expect(classifyAck(Buffer.from([0xF1, 0x00, 0x01, 0x02, 0x03]))).toBe(false);
+  });
+
+  it('空数据不算 ACK', () => {
+    expect(classifyAck(Buffer.alloc(0))).toBe(false);
+    expect(classifyAck(null)).toBe(false);
   });
 });
 

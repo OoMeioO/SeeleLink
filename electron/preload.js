@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on(channel, (_, data) => callback(data));
   },
   serialList: () => ipcRenderer.invoke('serial:list'),
+  serialDetectBaud: (port, opts) => ipcRenderer.invoke('serial:detectBaud', { port, ...(opts || {}) }),
   // Serial 预设指令按钮(按连接配置,存 config.yaml data.serialPresets)
   serialPresetsGet: (connId) => ipcRenderer.invoke('serial:presets:get', connId),
   serialPresetsSave: (connId, presets) => ipcRenderer.invoke('serial:presets:save', connId, presets),

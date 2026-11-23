@@ -92,6 +92,7 @@ export interface ElectronAPI {
 
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
+  serialDetectBaud: (port: string, opts?: { force?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
   serialConnect:   (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<void>;

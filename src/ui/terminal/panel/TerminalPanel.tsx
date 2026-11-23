@@ -66,6 +66,20 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
     }
   }, [connTabs]);
 
+  // 切换/新开终端标签后把焦点交给 xterm:否则焦点可能停在 body,
+  // 用户必须点一下交互区才能输入或粘贴(串口页尤其明显)。
+  // 50ms 处理已就绪的标签,300ms 兜底新标签(等 onReady 注册 handle)。
+  useEffect(() => {
+    if (!activeConnTabId) return;
+    const focus = () => {
+      const handle = handleMapRef.current.get(activeConnTabId);
+      if (handle) { try { handle.focus(); } catch (e) { /* ignore */ } }
+    };
+    const t1 = setTimeout(focus, 50);
+    const t2 = setTimeout(focus, 300);
+    return () => { clearTimeout(t1); clearTimeout(t2); };
+  }, [activeConnTabId]);
+
   // Register IPC listeners for new tabs (once per unique connId)
   useEffect(() => {
     // Wait for electronAPI to be ready in browser mode
