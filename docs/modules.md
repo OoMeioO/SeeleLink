@@ -69,6 +69,10 @@ androidTap / androidSwipe / androidText / androidKey
 androidGetLocalIp / androidScanNetwork
 execAdb / execAdbScreenshot
 
+// Android 实时投屏(scrcpy 4.1)
+androidStreamStart / androidStreamStop / androidStreamStatus / androidStreamBootstrap / androidStreamControl
+onAndroidVideo(deviceId, cb)   // H.264 config/data 帧(Uint8Array)
+
 // 窗口自动化 (send — fire-and-forget)
 windowCapture / windowClick / windowMoveMouse / windowSendKeys
 windowSwitchTab / windowMinimize / windowMaximize / windowClose
@@ -153,6 +157,12 @@ terminal/
 - `forwardRef` + `useImperativeHandle` 暴露完整 `TerminalHandle`
 - ConPTY 焦点转义序列过滤（避免 Alt+Tab 切换后光标显示异常）
 - 键盘输入通过 `window.__terminalPanelInput` 路由到 Panel
+- **Ctrl+C / Ctrl+V**（`attachCustomKeyEventHandler`）：
+  - 有选中文本 → Ctrl+C 复制并清选区（不发 SIGINT）；无选中 → 保持 SIGINT
+  - Ctrl+V → 读剪贴板后直接发后端（绕过 xterm bracketed paste，避免部分 shell 打印 `ESC[200~`）
+  - Ctrl+Shift+C / Ctrl+Shift+V 为强制复制/粘贴别名
+  - xterm 6 会对同一次按键调用两次 handler，用 150ms 去重防止粘贴两遍
+- **拖放文件**：拖到终端 → 把路径粘贴到当前终端（`pasteText`）；拖到输入框/文本域 → 插入本地路径（全局 drop handler，见 App.tsx）
 
 ### TerminalPanel (`panel/TerminalPanel.tsx`)
 
@@ -160,6 +170,7 @@ terminal/
 - 为每个 tab 注册 typed IPC 监听器（`onSshData`、`onSerialData` 等）
 - 维护 `handleMapRef`（tabId → handle）、`adapterMapRef`（tabId → send/disconnect）
 - `handleOnReady` 中调用 `electronAPI.*Connect` 建立连接
+- **连接建立后再同步一次 PTY 尺寸**（`adapter.resize`）：首次 fit 可能早于连接，`sshResize` 会被丢掉，导致远端 PTY 停在 80x24，长命令/粘贴时 readline 按 80 列换行覆盖提示符
 - `connTabsRef` 避免 stale closure
 
 ### TerminalHandle 接口
@@ -245,10 +256,11 @@ border: '#3C3C3C', borderLight: '#2D2D2D'
 |------|------|
 | 设备扫描 | adb server `host:track-devices` 推送(即时);不可用时 1s 轮询兜底;左栏收到变化后静默重扫 |
 | LAN 设备发现 | 扫描 5555 端口,自动扫描无设备 5s / 有设备 30s |
-| 设备截图 | 自动刷新(默认 1s,可选 0/1s/3s/5s/10s);设备掉线自动暂停 |
-| 掉线处理 | 设备消失 / offline / unauthorized → 会话标记「已断开」、清截图、停刷新、按钮置灰;回插自动恢复 |
-| 触摸控制 | 点击、滑动、按键 |
-| D-pad 控制 | 上/下/左/右/确认 |
+| 实时投屏 | scrcpy 4.1 视频流(WebCodecs → canvas)+ 控制 socket;默认开启,失败自动回退截图轮询。详见 `docs/scrcpy-streaming.md` |
+| 设备截图 | 兜底/Agent 用:自动刷新(默认 1s,可选 0/1s/3s/5s/10s);投屏中暂停轮询,「保存截图」现取一张 |
+| 掉线处理 | 设备消失 / offline / unauthorized → 会话标记「已断开」、清截图、停刷新/停投屏、按钮置灰;回插自动恢复 |
+| 触摸控制 | 投屏中:鼠标/触摸 → INJECT_TOUCH;截图模式:点击、滑动、按键 |
+| D-pad 控制 | 上/下/左/右/确认(投屏中走控制 socket,否则 adb input) |
 | 保存截图 | 写入统一工作区 screenshots 目录 |
 
 ### 设备状态

@@ -282,6 +282,9 @@ const presetOps = registerPresetIpc({ ipcMain, log });
 const { registerLogSessionIpc } = require('./log-session.cjs');
 const logSessionOps = registerLogSessionIpc({ ipcMain, log, findAdbPath });
 
+// scrcpy 投屏 — 视频流 + 控制走 adb(见 electron/scrcpy/*)
+const { ScrcpyManager } = require('./scrcpy/session.cjs');
+
 // Use node-pty for proper PTY support (required for interactive PowerShell)
 // Lazy-loaded on first use to avoid startup overhead
 let nodePty = null;
@@ -3090,6 +3093,15 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // Delegate to IPC handler's logic by calling scanAndroidNetwork function
         return scanAndroidNetwork(options);
       }
+      case 'android:stream:start':
+      case 'android:stream:stop':
+      case 'android:stream:status':
+      case 'android:stream:bootstrap':
+        return await handleControlCommand({ cmd: action, args: [data || {}] });
+      case 'android:stream:control':
+        // 高频输入事件: 立即返回, 不阻塞 invoke 响应
+        handleControlCommand({ cmd: action, args: [data || {}] }).catch(() => {});
+        return { ok: true };
 
       // App info
       case 'app:getInfo': {
@@ -5486,6 +5498,70 @@ function findAdbPath() {
   return 'adb'; // fallback to PATH lookup (will likely fail)
 }
 
+// ============================================================
+// scrcpy 投屏 — server jar 路径 / 视频帧广播 / 会话管理
+// ============================================================
+function getScrcpyServerPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, 'scrcpy', 'scrcpy-server');
+  }
+  return path.join(__dirname, '..', 'vendor', 'scrcpy', 'scrcpy-server');
+}
+
+/**
+ * 视频事件分发:
+ *  - Electron 渲染进程: IPC 直接传 Buffer(结构化克隆, 不走 base64)
+ *  - WebBridge 浏览器: 先发 JSON 头, 再发二进制帧(客户端按序配对)
+ */
+function broadcastAndroidVideo(deviceId, ev) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('android:video:' + deviceId, {
+      type: ev.type,
+      keyframe: ev.keyframe,
+      pts: ev.pts,
+      width: ev.width,
+      height: ev.height,
+      codec: ev.codec,
+      data: ev.data,
+      error: ev.error,
+    });
+  }
+
+  const header = (ev.type === 'data' || ev.type === 'config')
+    ? {
+        type: 'android:video',
+        deviceId,
+        kind: ev.type,
+        keyframe: !!ev.keyframe,
+        pts: ev.pts || 0,
+        codec: ev.codec,
+        size: ev.data ? ev.data.length : 0,
+      }
+    : {
+        type: 'android:video',
+        deviceId,
+        kind: ev.type,
+        width: ev.width,
+        height: ev.height,
+        error: ev.error,
+      };
+
+  for (const [, client] of webBridgeClients) {
+    if (!client.authenticated || client.ws.readyState !== 1) continue;
+    try {
+      client.ws.send(JSON.stringify(header));
+      if (ev.type === 'data' || ev.type === 'config') client.ws.send(ev.data);
+    } catch (e) { /* client gone */ }
+  }
+}
+
+const scrcpyManager = new ScrcpyManager({
+  getAdbPath: () => cachedFindAdbPath(),
+  getServerPath: () => getScrcpyServerPath(),
+  log,
+  onEvent: (deviceId, ev) => broadcastAndroidVideo(deviceId, ev),
+});
+
 async function handleControlCommand(req) {
   if (!req || typeof req !== 'object') return { error: 'invalid request' };
   const { cmd, args = [] } = req;
@@ -6619,6 +6695,28 @@ async function handleControlCommand(req) {
       } catch (e) { return { ok: false, error: e.message }; }
     }
 
+    // ── scrcpy 实时投屏(视频 + 控制) ───────────────────────────
+    case 'android:stream:start': {
+      const p = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+      return await scrcpyManager.start(p.deviceId, p.options || {});
+    }
+    case 'android:stream:stop': {
+      const p = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+      return await scrcpyManager.stop(p.deviceId);
+    }
+    case 'android:stream:control': {
+      const p = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+      return scrcpyManager.sendControl(p.deviceId, p.event);
+    }
+    case 'android:stream:status': {
+      const p = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+      return scrcpyManager.status(p.deviceId);
+    }
+    case 'android:stream:bootstrap': {
+      const p = (args[0] && typeof args[0] === 'object') ? args[0] : {};
+      return scrcpyManager.getBootstrap(p.deviceId);
+    }
+
     // ── App Info ────────────────────────────────────────────────
     case 'app:getInfo': {
       return { ok: true, result: { name: 'SeeleLink', version: app.getVersion(), platform: process.platform, arch: process.arch, electron: process.versions.electron, node: process.versions.node } };
@@ -6775,6 +6873,7 @@ app.on('before-quit', () => {
 
 app.on('will-quit', async () => {
   log('App will-quit — cleaning up');
+  try { scrcpyManager.stopAll(); } catch (e) { /* ignore */ }
   if (psProcess) { try { psProcess.kill(); } catch (e) {} }
   for (const [id, conn] of sshConnections) { try { conn.client.end(); } catch (e) {} }
   sshConnections.clear();
@@ -7300,6 +7399,24 @@ ipcMain.handle('exec:adb', async (_, args) => {
 // Execute adb screenshot via IPC
 ipcMain.handle('exec:adb:screenshot', async (_, deviceId) => {
   return await handleControlCommand({ cmd: 'exec:adb:screenshot', args: [deviceId] });
+});
+
+// scrcpy 实时投屏 — 启动/停止/状态/控制
+ipcMain.handle('android:stream:start', async (_, params) => {
+  return await handleControlCommand({ cmd: 'android:stream:start', args: [params] });
+});
+ipcMain.handle('android:stream:stop', async (_, params) => {
+  return await handleControlCommand({ cmd: 'android:stream:stop', args: [params] });
+});
+ipcMain.handle('android:stream:status', async (_, params) => {
+  return await handleControlCommand({ cmd: 'android:stream:status', args: [params] });
+});
+ipcMain.handle('android:stream:bootstrap', async (_, params) => {
+  return await handleControlCommand({ cmd: 'android:stream:bootstrap', args: [params] });
+});
+// 高频输入: 用 send 而不是 invoke, 不等待响应
+ipcMain.on('android:stream:control', (_, params) => {
+  handleControlCommand({ cmd: 'android:stream:control', args: [params] }).catch(() => {});
 });
 
 // Get window bounds on screen

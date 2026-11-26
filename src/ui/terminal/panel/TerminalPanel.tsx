@@ -174,6 +174,20 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
       }
     }
 
+    // 连接建立后同步一次 PTY 尺寸: TerminalCore 的首次 fit 可能发生在连接之前,
+    // 那次 resize 会被丢掉, 远端 PTY 会停在 80x24; readline 按 80 列换行,
+    // 长命令/粘贴时就会把提示符覆盖掉(表现为 (base) 变成 /713e) 之类)。
+    try {
+      const adapter = adapterMapRef.current.get(tabId);
+      const h = handleMapRef.current.get(tabId);
+      if (adapter && typeof adapter.resize === 'function' && h) {
+        const before = h.getSize();
+        h.resize(before.cols, before.rows); // 触发一次 fit
+        const { cols, rows } = h.getSize();
+        adapter.resize(cols, rows);
+      }
+    } catch (e) { /* ignore */ }
+
     onTerminalReady?.(tabId, tab.connId, tab.conn.type);
   }, [onTerminalReady]);
 

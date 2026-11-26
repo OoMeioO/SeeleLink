@@ -26,6 +26,23 @@
 
 ## 已完成
 
+### 2026-11 终端复制粘贴 / 文件拖放
+
+- [x] 修复 SSH/PTY 尺寸不同步：首次 fit 早于连接建立，`sshResize` 被丢掉，远端 PTY 停在 80x24；长命令/粘贴时 readline 按 80 列换行会把 `(base)` 提示符覆盖成 `/713e)`。现在连接建立后会再同步一次尺寸（实测 `stty size` 从 `24 80` → `50 176`）
+
+- [x] 终端 Ctrl+C / Ctrl+V：有选中时 Ctrl+C 复制（无选中保持 SIGINT）；Ctrl+V 粘贴（绕过 bracketed paste，兼容 MINGW64 bash）；Ctrl+Shift+C/V 为强制别名；150ms 去重防止 xterm 6 双调用粘贴两遍
+- [x] Edit 菜单按焦点上下文工作：聚焦输入框/文本域时复制/粘贴到输入框，焦点在终端时作用于终端
+- [x] 文件拖放：拖到输入框/文本域 → 在光标处插入本地绝对路径（支持多文件）；拖到终端 → 粘贴路径；数字/密码/文件选择框自动跳过
+- [x] `webUtils.getPathForFile` 通过 preload 暴露，Electron 30+ 稳定取路径
+
+### 2026-11 scrcpy 实时投屏
+
+- [x] Android 页实时投屏：scrcpy 4.1 server（733KB，打进 `resources/scrcpy/`）+ WebCodecs 解码 + canvas；点击/拖拽/滚轮/键盘返控；失败自动回退截图轮询；Web UI（浏览器）同样支持
+- [x] `android:stream:start/stop/status/bootstrap/control` 接入 IPC、Control API、WebBridge；退出时同步清理 `adb forward`
+- [x] 单测 `tests/unit/scrcpyProtocol.test.ts`（15 项：包头/控制消息/SPS codec string）
+- [x] 真机验证：海信 HISIV670（Android 12）1080p 视频 + 点击/方向键；Edge Web UI 同样出画面
+- [x] 文档 `docs/scrcpy-streaming.md`（架构/协议/排障/限制）
+
 ### 2026-11 稳定性 / 体验修复
 
 - [x] UI 缩放改用 Electron 原生页面缩放（`webContents.setZoomFactor`），修复 80% 底部留空 / 120% 底部被裁

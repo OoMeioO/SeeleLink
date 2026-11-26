@@ -17,6 +17,13 @@ export interface AndroidConnTab {
   screenshot?: string;
   /** 设备是否仍在线(adb devices 里有且 state=device);掉线置 false,重新插上自动恢复 */
   connected?: boolean;
+  /** scrcpy 实时投屏是否已启动 */
+  streaming?: boolean;
+  streamError?: string;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoFps?: number;
+  streamDeviceName?: string;
 }
 
 export interface NetworkInterface {
@@ -96,7 +103,13 @@ interface AndroidState {
   backgroundScan: () => Promise<void>;
   manualConnect: () => Promise<void>;
   connect: (device: AndroidDevice) => Promise<void>;
-  refreshPageInfo: (tab: AndroidConnTab | null, quiet?: boolean) => Promise<void>;
+  refreshPageInfo: (tab: AndroidConnTab | null, quiet?: boolean, force?: boolean) => Promise<void>;
+  /** 启动 scrcpy 实时投屏(失败时保留截图轮询兜底) */
+  startStream: (tabId: string) => Promise<void>;
+  /** 停止实时投屏 */
+  stopStream: (tabId: string) => Promise<void>;
+  /** 更新投屏统计(fps/分辨率) */
+  setStreamStats: (tabId: string, stats: { fps: number; width: number; height: number }) => void;
   activateTab: (tabId: string | null) => void;
   disconnectTab: (tabId: string) => void;
   /** main 进程 adb 设备列表推送 → 同步已打开会话的在线状态(掉线断开/回插恢复) */
@@ -131,9 +144,11 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   }
 
   // 截图刷新(quiet=true 用于后台自动刷新,避免 spinner 抖动)
-  async function refreshPageInfo(tab: AndroidConnTab | null, quiet = false) {
+  // force=true: 即使用户正在实时投屏,也强制取一张(「保存截图」/手动 Refresh)
+  async function refreshPageInfo(tab: AndroidConnTab | null, quiet = false, force = false) {
     if (!tab) return;
     if (tab.connected === false) return; // 设备已掉线,不再发截图请求
+    if (tab.streaming && !force) return; // 实时投屏期间不做 1s 截图轮询
     if (!quiet) set({ loading: true });
     try {
       const result = await window.electronAPI.execAdbScreenshot(tab.deviceId);
@@ -144,6 +159,58 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     } finally {
       if (!quiet) set({ loading: false });
     }
+  }
+
+  // ── scrcpy 实时投屏 ─────────────────────────────────────────
+  async function startStream(tabId: string) {
+    const tab = get().tabs.find(t => t.id === tabId);
+    if (!tab || tab.connected === false || tab.streaming) return;
+    const api = window.electronAPI;
+    if (!api?.androidStreamStart) return;
+
+    try {
+      const r = await api.androidStreamStart(tab.deviceId, {
+        maxSize: 1920,
+        maxFps: 60,
+        videoBitRate: 8000000,
+      });
+      if (r.ok) {
+        set(s => ({
+          tabs: s.tabs.map(t => (t.id === tabId
+            ? { ...t, streaming: true, streamError: undefined, videoWidth: r.width, videoHeight: r.height, streamDeviceName: r.deviceName }
+            : t)),
+        }));
+      } else {
+        set(s => ({
+          tabs: s.tabs.map(t => (t.id === tabId
+            ? { ...t, streaming: false, streamError: r.error || '投屏启动失败' }
+            : t)),
+        }));
+      }
+    } catch (e: any) {
+      set(s => ({
+        tabs: s.tabs.map(t => (t.id === tabId
+          ? { ...t, streaming: false, streamError: e.message || '投屏启动失败' }
+          : t)),
+      }));
+    }
+  }
+
+  async function stopStream(tabId: string) {
+    const tab = get().tabs.find(t => t.id === tabId);
+    if (!tab) return;
+    set(s => ({ tabs: s.tabs.map(t => (t.id === tabId ? { ...t, streaming: false } : t)) }));
+    try {
+      await window.electronAPI?.androidStreamStop?.(tab.deviceId);
+    } catch { /* ignore */ }
+  }
+
+  function setStreamStats(tabId: string, stats: { fps: number; width: number; height: number }) {
+    set(s => ({
+      tabs: s.tabs.map(t => (t.id === tabId
+        ? { ...t, videoFps: stats.fps, videoWidth: stats.width || t.videoWidth, videoHeight: stats.height || t.videoHeight }
+        : t)),
+    }));
   }
 
   // 扫描 USB + WiFi 已配对设备
@@ -366,6 +433,8 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   function disconnectTab(tabId: string) {
     const s = get();
     const tab = s.tabs.find(t => t.id === tabId);
+    // 停掉实时投屏(先停流再删 tab)
+    if (tab?.streaming) stopStream(tabId);
     // 后端会话注册断开(WebBridge 同步),本地 execAdb 连接不在后端跟踪
     try {
       if (tab && window.electronAPI?.androidDisconnect) window.electronAPI.androidDisconnect(tab.id);
@@ -381,9 +450,21 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
    *  注意:不删除 tab,用户正在看的会话保留,只是明确显示"已断开"。 */
   function syncAdbDevices(devices: Array<{ id: string; state: string }>) {
     set(s => {
-      const tabs = syncTabsWithDevices(s.tabs, devices);
+      const prevConnected = new Map(s.tabs.map(t => [t.id, t.connected]));
+      const next = syncTabsWithDevices(s.tabs, devices);
+      // 设备从掉线恢复 → 清掉上次的投屏错误, 允许自动重连
+      const tabs = next.map(t => {
+        if (prevConnected.get(t.id) === false && t.connected !== false && t.streamError) {
+          return { ...t, streamError: undefined };
+        }
+        return t;
+      });
       return tabs === s.tabs ? {} : { tabs };
     });
+    // 掉线的会话停掉投屏(设备端 encoder / adb forward 释放)
+    for (const tab of get().tabs) {
+      if (tab.connected === false && tab.streaming) stopStream(tab.id);
+    }
   }
 
   return {
@@ -421,6 +502,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     manualConnect,
     connect,
     refreshPageInfo,
+    startStream,
+    stopStream,
+    setStreamStats,
     activateTab: (tabId) => set({ activeTabId: tabId }),
     disconnectTab,
     syncAdbDevices,

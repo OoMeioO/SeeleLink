@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAndroidStore } from '../store/androidStore';
 import { QuickKeys } from './QuickKeys';
+import { AndroidVideo } from './AndroidVideo';
 
 /** 侧栏方向键格子的边长 */
 const PAD = 44;
@@ -43,14 +44,41 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   const refreshInterval = useAndroidStore(s => s.refreshInterval);
   const setRefreshInterval = useAndroidStore(s => s.setRefreshInterval);
   const refreshPageInfo = useAndroidStore(s => s.refreshPageInfo);
+  const startStream = useAndroidStore(s => s.startStream);
+  const stopStream = useAndroidStore(s => s.stopStream);
+  const setStreamStats = useAndroidStore(s => s.setStreamStats);
   const execAdb = useAndroidStore(s => s.execAdb);
 
   const activeTab = tabs.find(t => t.id === activeTabId) || null;
+
+  // 实时投屏开关(记住上次选择);关掉后回到 1s 截图轮询
+  const [liveEnabled, setLiveEnabled] = useState(() => localStorage.getItem('seelelink-android-live') !== '0');
+  useEffect(() => { localStorage.setItem('seelelink-android-live', liveEnabled ? '1' : '0'); }, [liveEnabled]);
 
   const imageRef = useRef<HTMLImageElement>(null);
   // 避免 setInterval / 异步回调里读到旧 tab 的 stale closure
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+
+  // 切 tab 时停掉上一个 tab 的投屏
+  const prevTabIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevTabIdRef.current;
+    if (prev && prev !== activeTabId) stopStream(prev);
+    prevTabIdRef.current = activeTabId;
+  }, [activeTabId, stopStream]);
+
+  // 实时投屏生命周期:可见 + 开关打开 + 设备在线 → 启动;否则停止
+  // streamError 时不再自动重试(避免失败循环),用户点「重试」再启动
+  useEffect(() => {
+    if (!activeTab) return;
+    const shouldStream = visible && liveEnabled && activeTab.connected !== false;
+    if (shouldStream && !activeTab.streaming && !activeTab.streamError) {
+      startStream(activeTab.id);
+    } else if (!shouldStream && activeTab.streaming) {
+      stopStream(activeTab.id);
+    }
+  }, [activeTab?.id, activeTab?.connected, activeTab?.streaming, activeTab?.streamError, visible, liveEnabled, startStream, stopStream]);
 
   // QuickKeys 折叠状态(记住上次选择)
   const [qkOpen, setQkOpen] = useState(() => localStorage.getItem('seelelink-android-qk') !== '0');
@@ -59,7 +87,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   // 自动刷新截图(quiet:后台刷新不抖 spinner);设备掉线时停止刷新
   // 页面切走后(visible=false)暂停轮询:状态和画面都保留,但不空耗 adb screencap
   useEffect(() => {
-    if (!visible || !activeTab || activeTab.connected === false || refreshInterval <= 0) return;
+    if (!visible || !activeTab || activeTab.connected === false || activeTab.streaming || refreshInterval <= 0) return;
 
     const timer = setInterval(() => {
       const tab = activeTabRef.current;
@@ -147,6 +175,14 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   const sendKey = async (code: number | string) => {
     const tab = activeTabRef.current;
     if (!tab) return;
+    const keycode = Number(code);
+    // 投屏中走控制 socket(延迟更低);否则回退 adb input keyevent
+    if (tab.streaming && Number.isFinite(keycode)) {
+      const api = window.electronAPI;
+      api?.androidStreamControl?.(tab.deviceId, { type: 'key', action: 0, keycode, repeat: 0, metaState: 0 });
+      api?.androidStreamControl?.(tab.deviceId, { type: 'key', action: 1, keycode, repeat: 0, metaState: 0 });
+      return;
+    }
     try {
       await execAdb(['-s', tab.deviceId, 'shell', 'input', 'keyevent', String(code)]);
       refreshPageInfo(tab, false);
@@ -194,7 +230,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
             display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0,
           }}>
             <button
-              onClick={() => refreshPageInfo(activeTab, false)}
+              onClick={() => refreshPageInfo(activeTab, false, true)}
               disabled={loading || activeTab.connected === false}
               style={{
                 padding: '6px 12px', background: colors.primary, color: whiteTxt(colors.primary),
@@ -204,21 +240,57 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
             >
               {loading ? '...' : <><RefreshCw size={13} style={{ verticalAlign: 'middle' }} /> Refresh</>}
             </button>
-            {activeTab.screenshot && (
-              <button
-                onClick={async () => {
-                  const r = await window.electronAPI?.workspaceSaveScreenshot?.(activeTab.screenshot);
-                  useAndroidStore.setState({ error: r && r.ok && r.file ? '截图已保存: ' + r.file : (r?.error || '保存失败') });
-                }}
-                style={{ padding: '6px 12px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}
-              >
-                <Download size={13} style={{ verticalAlign: 'middle' }} /> 保存截图
-              </button>
+            <button
+              onClick={async () => {
+                // 投屏中截图不走轮询, 现取一张再保存
+                const r = await window.electronAPI?.execAdbScreenshot?.(activeTab.deviceId);
+                if (!r || !r.ok || !r.screenshot) {
+                  useAndroidStore.setState({ error: r?.error || '截图失败' });
+                  return;
+                }
+                const saved = await window.electronAPI?.workspaceSaveScreenshot?.(r.screenshot);
+                useAndroidStore.setState({ error: saved && saved.ok && saved.file ? '截图已保存: ' + saved.file : (saved?.error || '保存失败') });
+              }}
+              style={{ padding: '6px 12px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}
+            >
+              <Download size={13} style={{ verticalAlign: 'middle' }} /> 保存截图
+            </button>
+            <button
+              onClick={() => setLiveEnabled(v => !v)}
+              title={liveEnabled ? '关闭实时投屏, 回到 1s 截图轮询' : '开启实时投屏(scrcpy)'}
+              style={{
+                padding: '6px 12px',
+                background: liveEnabled ? colors.success : colors.bgTertiary,
+                color: liveEnabled ? whiteTxt(colors.success) : colors.text,
+                border: liveEnabled ? 'none' : `1px solid ${colors.border}`,
+                borderRadius: 4, cursor: 'pointer', fontSize: 12,
+              }}
+            >
+              {liveEnabled ? '实时: 开' : '实时: 关'}
+            </button>
+            {activeTab.streaming && (
+              <span style={{ fontSize: 11, color: colors.success }}>
+                {activeTab.videoWidth && activeTab.videoHeight ? `${activeTab.videoWidth}×${activeTab.videoHeight}` : ''}
+                {activeTab.videoFps ? ` · ${activeTab.videoFps}fps` : ''}
+              </span>
+            )}
+            {activeTab.streamError && (
+              <span style={{ fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 4, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                投屏失败: {activeTab.streamError}
+                <button
+                  onClick={() => useAndroidStore.setState(s => ({
+                    tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, streamError: undefined } : t)),
+                  }))}
+                  style={{ padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', fontSize: 11 }}
+                >重试</button>
+              </span>
             )}
             <select
               value={refreshInterval}
               onChange={e => setRefreshInterval(Number(e.target.value))}
-              style={{ padding: 6, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4 }}
+              disabled={activeTab.streaming}
+              title={activeTab.streaming ? '实时投屏中, 截图轮询已暂停' : '截图轮询间隔'}
+              style={{ padding: 6, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, opacity: activeTab.streaming ? 0.5 : 1 }}
             >
               <option value={0}>不自动刷新</option>
               <option value={1000}>1s</option>
@@ -254,6 +326,23 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
                     <br />重新连接设备后会自动恢复
                   </div>
                 </div>
+              ) : activeTab.streaming ? (
+                <AndroidVideo
+                  deviceId={activeTab.deviceId}
+                  onSession={(w, h) => {
+                    useAndroidStore.setState(s => ({
+                      tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, videoWidth: w, videoHeight: h } : t)),
+                    }));
+                  }}
+                  onStats={(stats) => setStreamStats(activeTab.id, stats)}
+                  onError={(msg) => {
+                    // 解码/连接失败: 停流并回退到截图模式; 用户点「重试」再启动
+                    useAndroidStore.setState(s => ({
+                      tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, streaming: false, streamError: msg } : t)),
+                    }));
+                    window.electronAPI?.androidStreamStop?.(activeTab.deviceId);
+                  }}
+                />
               ) : activeTab.screenshot ? (
                 <img
                   ref={imageRef}

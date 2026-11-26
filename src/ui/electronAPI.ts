@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -106,6 +106,9 @@ export interface ElectronAPI {
   wsSend:        (connId: string, data: string) => Promise<void>;
   onWsData:      (connId: string, cb: (data: string) => void) => void;
 
+  /** 拖文件到输入框时取本地绝对路径(Electron webUtils) */
+  getPathForFile?: (file: File) => string;
+
   // --- Android ---
   androidDevices:       () => Promise<AndroidDevice[]>;
   androidConnect:        (connId: string, deviceId: string) => Promise<void>;
@@ -126,6 +129,14 @@ export interface ElectronAPI {
     error?: string;
   }>;
   onAndroidData:        (connId: string, cb: (data: string) => void) => void;
+
+  // scrcpy 实时投屏(视频 + 控制)
+  androidStreamStart:   (deviceId: string, options?: { maxSize?: number; maxFps?: number; videoBitRate?: number; videoCodec?: string }) => Promise<AndroidStreamInfo>;
+  androidStreamStop:    (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  androidStreamStatus:  (deviceId: string) => Promise<{ ok: boolean; streaming: boolean; deviceName?: string; codec?: string; width?: number; height?: number }>;
+  androidStreamBootstrap: (deviceId: string) => Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string }>;
+  androidStreamControl: (deviceId: string, event: AndroidControlEvent) => void;
+  onAndroidVideo:       (deviceId: string, cb: (ev: AndroidVideoEvent) => void) => () => void;
 
   // --- Window ---
   windowMinimize:    () => void;

@@ -1,6 +1,10 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  // 拖文件到输入框时取本地绝对路径(Electron 30 仍可用 file.path, 但 webUtils 是官方方式)
+  getPathForFile: (file) => {
+    try { return webUtils.getPathForFile(file); } catch (e) { return ''; }
+  },
   psConnect: (connId) => ipcRenderer.invoke('ps:connect', { connId }),
   psExecute: (connId, cmd) => ipcRenderer.invoke('ps:execute', { connId, cmd }),
   psDisconnect: (connId) => ipcRenderer.invoke('ps:disconnect', connId),
@@ -94,6 +98,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const channel = 'android:data:' + connId;
     ipcRenderer.removeAllListeners(channel);
     ipcRenderer.on(channel, (_, data) => callback(data));
+  },
+
+  // scrcpy 实时投屏(视频帧 + 控制)
+  androidStreamStart: (deviceId, options) => ipcRenderer.invoke('android:stream:start', { deviceId, options }),
+  androidStreamStop: (deviceId) => ipcRenderer.invoke('android:stream:stop', { deviceId }),
+  androidStreamStatus: (deviceId) => ipcRenderer.invoke('android:stream:status', { deviceId }),
+  androidStreamBootstrap: (deviceId) => ipcRenderer.invoke('android:stream:bootstrap', { deviceId }),
+  androidStreamControl: (deviceId, event) => ipcRenderer.send('android:stream:control', { deviceId, event }),
+  onAndroidVideo: (deviceId, callback) => {
+    const channel = 'android:video:' + deviceId;
+    const handler = (_, data) => callback(data);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
   },
 
   // WebSocket

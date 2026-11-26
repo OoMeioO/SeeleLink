@@ -419,6 +419,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
             <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
               <input
                 ref={pathInputRef}
+                data-no-file-drop="1"
                 value={pathInput}
                 onChange={e => setPathInput(e.target.value)}
                 onFocus={() => { pathFocusedRef.current = true; }}

@@ -321,9 +321,79 @@ export default function App() {
   // Edit 菜单作用于当前活动终端(xterm 注册到 window.__seelelinkTerminals)
   const activeTerminalActions = () => {
     try {
-      const map = (window as any).__seelelinkTerminals as Map<string, { copy: () => void; paste: () => void; selectAll: () => void }> | undefined;
+      const map = (window as any).__seelelinkTerminals as Map<string, { copy: () => void; paste: () => void; pasteText?: (text: string) => void; selectAll: () => void }> | undefined;
       return (map && activeConnTabId ? map.get(activeConnTabId) : null) || null;
     } catch { return null; }
+  };
+
+  // Edit 菜单: 优先作用于当前聚焦的输入框/文本域, 否则作用于活动终端。
+  // 菜单按钮点击会让输入框失焦, 所以用 focusin 记住最后一个可编辑元素。
+  const lastEditableRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement) {
+        // 焦点在终端内 → 清掉上次输入框, Edit 菜单回落到终端
+        lastEditableRef.current = t.closest('.xterm') ? null : t;
+      }
+    };
+    document.addEventListener('focusin', onFocusIn);
+    return () => document.removeEventListener('focusin', onFocusIn);
+  }, []);
+
+  const focusedEditable = (): HTMLInputElement | HTMLTextAreaElement | null => {
+    const active = document.activeElement;
+    if ((active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) && !active.closest('.xterm')) {
+      return active;
+    }
+    const last = lastEditableRef.current;
+    return last && last.isConnected ? last : null;
+  };
+
+  const insertIntoFocusedEditable = (text: string): boolean => {
+    const el = focusedEditable();
+    if (!el) return false;
+    const start = el.selectionStart ?? el.value.length;
+    const end = el.selectionEnd ?? start;
+    const next = el.value.slice(0, start) + text + el.value.slice(end);
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(el, next); else el.value = next;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    const pos = start + text.length;
+    try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+    el.focus();
+    return true;
+  };
+
+  const editCopy = () => {
+    const el = focusedEditable();
+    if (el) {
+      try { el.focus(); document.execCommand('copy'); } catch { /* ignore */ }
+      return;
+    }
+    const a = activeTerminalActions();
+    if (a) a.copy(); else showToast('没有活动的终端标签');
+  };
+
+  const editPaste = async () => {
+    const el = focusedEditable();
+    if (el) {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) insertIntoFocusedEditable(text);
+      } catch { /* ignore */ }
+      return;
+    }
+    const a = activeTerminalActions();
+    if (a) a.paste(); else showToast('没有活动的终端标签');
+  };
+
+  const editSelectAll = () => {
+    const el = focusedEditable();
+    if (el) { el.select(); return; }
+    const a = activeTerminalActions();
+    if (a) a.selectAll();
   };
 
   const exportConnections = () => {
@@ -646,6 +716,80 @@ export default function App() {
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
   }, [activeConnTabId, connTabs, closeTab]);
+
+  // ── 文件拖放: 拖到输入框/文本域 → 插入本地路径;拖到终端 → 粘贴路径 ──
+  useEffect(() => {
+    const isFileDrag = (e: DragEvent) => {
+      const types = e.dataTransfer?.types;
+      return !!types && Array.from(types).includes('Files');
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const insertIntoEditable = (el: HTMLInputElement | HTMLTextAreaElement, text: string) => {
+      const start = el.selectionStart ?? el.value.length;
+      const end = el.selectionEnd ?? start;
+      const next = el.value.slice(0, start) + text + el.value.slice(end);
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, next); else el.value = next;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      const pos = start + text.length;
+      try { el.setSelectionRange(pos, pos); } catch { /* ignore */ }
+      el.focus();
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      // 阻止 Electron 把拖入的文件当页面导航打开
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (!files.length) return;
+      const api = window.electronAPI as any;
+      const paths = files.map((f: any) => {
+        const p = api?.getPathForFile?.(f);
+        return p || f.path || f.name || '';
+      }).filter(Boolean);
+      if (!paths.length) return;
+
+      const target = e.target as HTMLElement | null;
+
+      // 终端: 粘贴路径(直接发后端, 不走 bracketed paste)
+      const termEl = target?.closest?.('[data-terminal-tab]') as HTMLElement | null;
+      if (termEl) {
+        const tabId = termEl.getAttribute('data-terminal-tab');
+        const map = (window as any).__seelelinkTerminals as Map<string, { pasteText?: (text: string) => void }> | undefined;
+        const actions = tabId ? map?.get(tabId) : null;
+        if (actions?.pasteText) {
+          actions.pasteText(paths.join(' '));
+          return;
+        }
+      }
+
+      // 输入框 / 文本域
+      const el = target?.closest?.('input, textarea') as HTMLInputElement | HTMLTextAreaElement | null;
+      if (!el || el.disabled || el.readOnly) return;
+      if (el.dataset && el.dataset.noFileDrop !== undefined) return;
+      if (el instanceof HTMLInputElement) {
+        const skipTypes = ['checkbox', 'radio', 'file', 'number', 'range', 'color', 'date', 'time', 'password'];
+        if (skipTypes.includes(el.type)) return;
+        if (el.inputMode === 'numeric') return;
+      }
+      const text = paths.join(el instanceof HTMLTextAreaElement ? '\n' : ' ');
+      insertIntoEditable(el, text);
+    };
+
+    window.addEventListener('dragover', onDragOver, true);
+    window.addEventListener('drop', onDrop, true);
+    return () => {
+      window.removeEventListener('dragover', onDragOver, true);
+      window.removeEventListener('drop', onDrop, true);
+    };
+  }, []);
 
   // ── SSH 路径跟随(文件面板)───────────────────────────────────────────
   const [followEnabled, setFollowEnabled] = useState(false);
@@ -1157,10 +1301,10 @@ export default function App() {
             <button role="menuitem" aria-haspopup="true" aria-expanded={editMenuOpen ? "true" : "false"} style={{ ...styles.menuItem, backgroundColor: editMenuOpen ? colors.bgHover : 'transparent' }} onClick={(e) => { e.stopPropagation(); setEditMenuOpen(!editMenuOpen); setFileMenuOpen(false); setViewMenuOpen(false); setHelpMenuOpen(false); }}>Edit</button>
             {editMenuOpen && (
               <div role="menu" style={{ position: 'absolute', top: '100%', left: 0, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4, minWidth: 180, zIndex: 1000, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
-                <MenuButton label="Copy" shortcut="Ctrl+C" onClick={() => { const a = activeTerminalActions(); if (a) a.copy(); else showToast('没有活动的终端标签'); setEditMenuOpen(false); }} />
-                <MenuButton label="Paste" shortcut="Ctrl+V" onClick={() => { const a = activeTerminalActions(); if (a) a.paste(); else showToast('没有活动的终端标签'); setEditMenuOpen(false); }} />
+                <MenuButton label="Copy" shortcut="Ctrl+C" onClick={() => { editCopy(); setEditMenuOpen(false); }} />
+                <MenuButton label="Paste" shortcut="Ctrl+V" onClick={() => { editPaste(); setEditMenuOpen(false); }} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
-                <MenuButton label="Select All" shortcut="Ctrl+A" onClick={() => { const a = activeTerminalActions(); if (a) a.selectAll(); setEditMenuOpen(false); }} />
+                <MenuButton label="Select All" shortcut="Ctrl+A" onClick={() => { editSelectAll(); setEditMenuOpen(false); }} />
               </div>
             )}
           </div>

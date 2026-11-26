@@ -77,12 +77,77 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
       term.loadAddon(fit);
       term.open(containerRef.current);
 
+      // Ctrl+C / Ctrl+V(终端默认 Ctrl+C=SIGINT、Ctrl+V=0x16, 都不是复制/粘贴):
+      //  - 有选中文本: Ctrl+C 复制并清选区, 不发送 SIGINT
+      //  - 无选中: Ctrl+C 保持原行为(SIGINT)
+      //  - Ctrl+V: 读剪贴板后直接发后端(绕过 bracketed paste)
+      //  - Ctrl+Shift+C / Ctrl+Shift+V: 强制复制/粘贴(传统终端习惯)
+      // 注意: xterm 6 会对同一次按键调用两次 handler(keydown + keypress),
+      //       用 150ms 时间去重, 否则 Ctrl+V 会粘贴两遍。
+      let lastShortcutAt = 0;
+      term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
+        const ctrl = e.ctrlKey || e.metaKey;
+        if (!ctrl || e.altKey) return true;
+        const key = (e.key || '').toLowerCase();
+        if (key !== 'c' && key !== 'v') return true;
+
+        const now = Date.now();
+        if (now - lastShortcutAt < 150) return false;
+        lastShortcutAt = now;
+
+        if (e.shiftKey && key === 'c') {
+          e.preventDefault();
+          const sel = term.getSelection();
+          if (sel) { navigator.clipboard.writeText(sel).catch(() => {}); term.clearSelection(); }
+          return false;
+        }
+        if (e.shiftKey && key === 'v') {
+          e.preventDefault();
+          navigator.clipboard.readText().then(t => { if (t) sendPaste(t); }).catch(() => {})
+            .finally(() => { try { term.focus(); } catch { /* ignore */ } });
+          return false;
+        }
+        if (key === 'c') {
+          if (term.hasSelection()) {
+            e.preventDefault();
+            const sel = term.getSelection();
+            if (sel) navigator.clipboard.writeText(sel).catch(() => {});
+            term.clearSelection();
+            return false;
+          }
+          return true; // 无选中 → 让 xterm 发送 SIGINT
+        }
+        // key === 'v'
+        e.preventDefault();
+        navigator.clipboard.readText().then(t => { if (t) sendPaste(t); }).catch(() => {})
+          .finally(() => { try { term.focus(); } catch { /* ignore */ } });
+        return false;
+      });
+
+      // 粘贴直接发给后端, 绕过 xterm 的 bracketed paste 包装
+      // (部分 shell 如 MINGW64 bash 会把 ESC[200~ / ESC[201~ 原样打印出来)
+      const sendPaste = (text: string) => {
+        if (!text) return;
+        const sendInput = (window as any).__terminalPanelInput;
+        if (typeof sendInput === 'function') {
+          sendInput(tabId, text);
+        } else {
+          try { term.paste(text); } catch { /* ignore */ }
+        }
+        try { term.focus(); } catch { /* ignore */ }
+      };
+
       // 注册"tab → 终端操作"桥,供应用菜单(Edit→Copy/Paste/SelectAll)与快捷键调用
+      let lastMenuPasteAt = 0;
       const termActions = {
         copy: () => { const s = term.getSelection(); if (s) { navigator.clipboard.writeText(s); term.clearSelection(); } },
         paste: () => {
+          // 同一次点击可能被菜单/右键触发两遍, 150ms 内只粘贴一次
+          const now = Date.now();
+          if (now - lastMenuPasteAt < 150) return;
+          lastMenuPasteAt = now;
           navigator.clipboard.readText().then(t => {
-            if (t) term.paste(t);
+            if (t) sendPaste(t);
           }).catch(() => {}).finally(() => {
             // 粘贴后把焦点还给 xterm:从 Edit 菜单/右键菜单粘贴时焦点在菜单上,
             // 不重新聚焦的话用户必须再点一下终端才能继续输入。
@@ -90,6 +155,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
           });
         },
         selectAll: () => term.selectAll(),
+        pasteText: (text: string) => sendPaste(text),
         focus: () => term.focus(),
       };
       (window as any).__seelelinkTerminals = (window as any).__seelelinkTerminals || new Map<string, typeof termActions>();
@@ -137,7 +203,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
             label: 'Paste',
             enabled: true,
             action: () => {
-              navigator.clipboard.readText().then(text => { if (text) term.paste(text); }).catch(() => {}).finally(() => {
+              navigator.clipboard.readText().then(text => { if (text) sendPaste(text); }).catch(() => {}).finally(() => {
                 // 菜单关闭后焦点回到终端,粘贴完可以直接继续输入
                 requestAnimationFrame(() => { try { term.focus(); term.scrollToBottom(); } catch { /* ignore */ } });
               });
@@ -216,6 +282,10 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
 
       // Handle user keyboard input — route to panel
       term.onData((data: string) => {
+        // xterm 在 bracketed paste 模式下会给 term.paste 的内容加 ESC[200~/ESC[201~;
+        // 部分 shell(MINGW64 bash 等)不识别, 会原样打印, 这里统一剥掉。
+        data = data.replace(/\x1b\[200~/g, '').replace(/\x1b\[201~/g, '');
+        if (!data) return;
         // Strip ALL ConPTY/VT100 focus tracking sequences.
         // CSI sequences starting with ESC[ that end in I (focus-in) or O (focus-out)
         // must NOT be sent to the shell backend — they are terminal-local events.
@@ -316,6 +386,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
     return (
       <div
         ref={containerRef}
+        data-terminal-tab={tabId}
         style={{
           display: visible ? 'block' : 'none',
           width:   '100%',

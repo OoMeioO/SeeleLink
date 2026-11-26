@@ -37,6 +37,12 @@
       "node_modules/**/*",
       "SEELINK_CONTROL.md"
     ],
+    "extraResources": [
+      {
+        "from": "vendor/scrcpy/scrcpy-server",
+        "to": "scrcpy/scrcpy-server"
+      }
+    ],
     "win": {
       "target": "portable"
     },

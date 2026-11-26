@@ -9,9 +9,9 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
 interface WebAPI {
   // --- Connection management ---
@@ -69,6 +69,14 @@ interface WebAPI {
   androidGetLocalIp: () => Promise<{ name: string; ip: string; netmask: string; mac: string }[]>;
   androidScanNetwork: (options: { timeout?: number }) => Promise<{ ok: boolean; devices: AndroidDevice[]; scanned?: number; error?: string }>;
   onAndroidData: (connId: string, cb: (data: string) => void) => void;
+
+  // scrcpy 实时投屏
+  androidStreamStart: (deviceId: string, options?: { maxSize?: number; maxFps?: number; videoBitRate?: number; videoCodec?: string }) => Promise<AndroidStreamInfo>;
+  androidStreamStop: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  androidStreamStatus: (deviceId: string) => Promise<{ ok: boolean; streaming: boolean; deviceName?: string; codec?: string; width?: number; height?: number }>;
+  androidStreamBootstrap: (deviceId: string) => Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string }>;
+  androidStreamControl: (deviceId: string, event: AndroidControlEvent) => void;
+  onAndroidVideo: (deviceId: string, cb: (ev: AndroidVideoEvent) => void) => () => void;
 
   // --- Window ---
   windowMinimize: () => void;
@@ -220,6 +228,7 @@ class WebAPIClient {
   private pendingRequests: Map<string, ResponseHandler> = new Map();
   private dataHandlers: Map<string, MessageHandler[]> = new Map();
   private messageIdCounter: number = 1;
+  private pendingVideoHeader: any = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private adbPollTimer: ReturnType<typeof setInterval> | null = null;
   private shouldReconnect: boolean = true;
@@ -245,6 +254,8 @@ class WebAPIClient {
 
       try {
         this.ws = new WebSocket(url);
+        // 视频帧走二进制: 先收 JSON 头, 紧接着收二进制负载
+        this.ws.binaryType = 'arraybuffer';
 
         this.ws.onopen = () => {
           console.log('[WebAPI] Connected to WebBridge, sending token...');
@@ -253,6 +264,10 @@ class WebAPIClient {
         };
 
         this.ws.onmessage = (event) => {
+          if (typeof event.data !== 'string') {
+            this.handleVideoBinary(event.data as ArrayBuffer);
+            return;
+          }
           try {
             const msg = JSON.parse(event.data);
             this.handleMessage(msg);
@@ -372,6 +387,22 @@ class WebAPIClient {
       return;
     }
 
+    // scrcpy 视频: data/config 帧先记头, 等紧随其后的二进制负载;
+    // session/error/closed 直接分发
+    if (msg.type === 'android:video') {
+      if (msg.kind === 'data' || msg.kind === 'config') {
+        this.pendingVideoHeader = msg;
+      } else {
+        const handlers = this.dataHandlers.get(`android:video:${msg.deviceId}`);
+        if (handlers) {
+          for (const h of handlers) {
+            h({ type: msg.kind, width: msg.width, height: msg.height, error: msg.error });
+          }
+        }
+      }
+      return;
+    }
+
     // Handle data events - try multiple key formats
     if (msg.type === 'data' || msg.type === 'session:data') {
       const connId = msg.connId || msg.sessionId || '';
@@ -394,6 +425,19 @@ class WebAPIClient {
         }
       }
     }
+  }
+
+  /** 二进制帧: 与上一条 android:video 头配对 */
+  private handleVideoBinary(data: ArrayBuffer): void {
+    const header = this.pendingVideoHeader;
+    this.pendingVideoHeader = null;
+    if (!header) return;
+    const handlers = this.dataHandlers.get(`android:video:${header.deviceId}`);
+    if (!handlers || handlers.length === 0) return;
+    const ev = header.kind === 'config'
+      ? { type: 'config', data: new Uint8Array(data), codec: header.codec }
+      : { type: 'data', keyframe: !!header.keyframe, pts: header.pts || 0, data: new Uint8Array(data), codec: header.codec };
+    for (const h of handlers) h(ev);
   }
 
   private sendMessage(type: string, action: string, data: any = {}): Promise<any> {
@@ -617,6 +661,44 @@ class WebAPIClient {
 
   onAndroidData(connId: string, cb: (data: string) => void): void {
     this.onDataKey(`android:${connId}`, cb);
+  }
+
+  // --- scrcpy 实时投屏 ---
+  async androidStreamStart(deviceId: string, options?: { maxSize?: number; maxFps?: number; videoBitRate?: number; videoCodec?: string }): Promise<AndroidStreamInfo> {
+    return this.sendMessage('invoke', 'android:stream:start', { deviceId, options });
+  }
+
+  async androidStreamStop(deviceId: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'android:stream:stop', { deviceId });
+  }
+
+  async androidStreamStatus(deviceId: string): Promise<{ ok: boolean; streaming: boolean; deviceName?: string; codec?: string; width?: number; height?: number }> {
+    return this.sendMessage('invoke', 'android:stream:status', { deviceId });
+  }
+
+  async androidStreamBootstrap(deviceId: string): Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string }> {
+    return this.sendMessage('invoke', 'android:stream:bootstrap', { deviceId });
+  }
+
+  androidStreamControl(deviceId: string, event: AndroidControlEvent): void {
+    // 高频输入事件: 直接发, 不等响应
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected) return;
+    try {
+      this.ws.send(JSON.stringify({
+        type: 'invoke',
+        action: 'android:stream:control',
+        id: `req-${this.messageIdCounter++}`,
+        data: { deviceId, event },
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  onAndroidVideo(deviceId: string, cb: (ev: AndroidVideoEvent) => void): () => void {
+    const key = `android:video:${deviceId}`;
+    this.dataHandlers.set(key, [cb]);
+    return () => {
+      if (this.dataHandlers.get(key)?.[0] === cb) this.dataHandlers.delete(key);
+    };
   }
 
   // --- Window ---

@@ -142,6 +142,32 @@ export interface AndroidPageInfo {
   [key: string]: any;
 }
 
+// ── scrcpy 实时投屏 ────────────────────────────────────────────
+export interface AndroidStreamInfo {
+  ok: boolean;
+  deviceName?: string;
+  codec?: string;
+  width?: number;
+  height?: number;
+  error?: string;
+}
+
+export type AndroidVideoEvent =
+  | { type: 'session'; width: number; height: number; clientResize?: boolean }
+  | { type: 'config'; data: Uint8Array; codec?: string }
+  | { type: 'data'; keyframe: boolean; pts: number; data: Uint8Array; codec?: string }
+  | { type: 'error'; error: string }
+  | { type: 'closed' };
+
+export type AndroidControlEvent =
+  | { type: 'touch'; action: 0 | 1 | 2; pointerId?: number; x: number; y: number; width: number; height: number; pressure?: number; actionButton?: number; buttons?: number }
+  | { type: 'key'; action: 0 | 1; keycode: number; repeat?: number; metaState?: number }
+  | { type: 'scroll'; x: number; y: number; width: number; height: number; scrollX?: number; scrollY?: number; buttons?: number }
+  | { type: 'backOrScreenOn'; action?: 0 | 1 }
+  | { type: 'power'; on: boolean }
+  | { type: 'rotate' }
+  | { type: 'text'; text: string };
+
 // Config types (P2-2)
 export interface ControlApiConfig {
   enabled: boolean;
@@ -430,9 +456,20 @@ export interface WindowAPI {
     error?: string;
   }>;
 
+  /** 拖文件到输入框时取本地绝对路径(Electron webUtils) */
+  getPathForFile?: (file: File) => string;
+
   // ADB
   execAdb: (args: string[]) => Promise<{ ok: boolean; stdout?: string; stderr?: string; code?: number; error?: string }>;
   execAdbScreenshot: (deviceId: string) => Promise<{ ok: boolean; screenshot?: string; error?: string }>;
+
+  // scrcpy 实时投屏(视频 + 控制)
+  androidStreamStart: (deviceId: string, options?: { maxSize?: number; maxFps?: number; videoBitRate?: number; videoCodec?: string }) => Promise<AndroidStreamInfo>;
+  androidStreamStop: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
+  androidStreamStatus: (deviceId: string) => Promise<{ ok: boolean; streaming: boolean; deviceName?: string; codec?: string; width?: number; height?: number }>;
+  androidStreamBootstrap: (deviceId: string) => Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string }>;
+  androidStreamControl: (deviceId: string, event: AndroidControlEvent) => void;
+  onAndroidVideo: (deviceId: string, cb: (ev: AndroidVideoEvent) => void) => () => void;
 
   // ADB Bridge — expose local adb server to remote Linux via SSH reverse tunnel
   adbBridgeStatus: () => Promise<AdbBridgeStatus>;
