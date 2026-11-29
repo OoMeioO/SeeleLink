@@ -12,7 +12,11 @@
     "electron:dev": "npm run build && node electron/start.cjs",
     "package": "npm run build && electron-builder",
     "package:dir": "npm run build && electron-builder --dir",
-
+    "dist:win": "npm run build && electron-builder --win nsis",
+    "dist:mac": "npm run build && electron-builder --mac pkg dmg",
+    "release": "npm run build && electron-builder --publish always",
+    "check:public": "node scripts/check-public.cjs",
+    "render:icon": "electron scripts/render-icon.cjs",
     "postinstall": "node scripts/patch-node-pty.cjs",
     "test": "npm run test:unit && node tests/run-all.cjs",
     "test:ui": "node tests/ui-smoke.cjs",
@@ -26,16 +30,18 @@
   "build": {
     "appId": "com.seelelink.app",
     "productName": "SeeleLink",
+    "copyright": "Copyright © 2026 SeeleLink",
+    "icon": "build/icon.png",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
-      "dist/**/*",
       "dist-electron/**/*",
       "electron/**/*",
       "assets/**/*",
-      "node_modules/**/*",
-      "SEELINK_CONTROL.md"
+      "SEELINK_CONTROL.md",
+      "package.json"
     ],
     "extraResources": [
       {
@@ -43,8 +49,64 @@
         "to": "scrcpy/scrcpy-server"
       }
     ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/node-pty/**",
+      "node_modules/@serialport/**"
+    ],
+    "npmRebuild": false,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "OoMeioO",
+        "repo": "SeeleLink"
+      }
+    ],
     "win": {
-      "target": "portable"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "SeeleLink-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "SeeleLink",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "SeeleLink-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "pkg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "artifactName": "SeeleLink-${version}-mac-${arch}.${ext}"
+    },
+    "pkg": {
+      "installLocation": "/Applications",
+      "scripts": "build/pkg-scripts"
     },
     "linux": {
       "target": [
@@ -52,16 +114,7 @@
         "dir"
       ],
       "category": "Network"
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "dir"
-      ],
-      "category": "public.app-category.network"
-    },
-    "asar": true,
-    "npmRebuild": true
+    }
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
@@ -69,6 +122,7 @@
     "@xterm/xterm": "^6.0.0",
     "basic-ftp": "^5.3.1",
     "commander": "^12.0.0",
+    "electron-updater": "^6.6.2",
     "iconv-lite": "^0.7.2",
     "js-yaml": "^4.3.2",
     "lucide-react": "^1.7.0",
@@ -87,7 +141,7 @@
     "@types/ws": "^8.5.0",
     "@vitejs/plugin-react": "^4.2.0",
     "electron": "^30.5.1",
-    "electron-builder": "^24.13.0",
+    "electron-builder": "^26.18.0",
     "patch-package": "^8.0.1",
     "playwright": "^1.59.1",
     "react": "^18.3.0",

@@ -275,15 +275,15 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 130 }}>
               <span style={fieldLabel}><Network size={10} /> 名称</span>
-              <input type="text" value={tunnel.name} onChange={e => onTunnelChange({ ...tunnel, name: e.target.value })} placeholder="如: 106 开发机" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input type="text" value={tunnel.name} onChange={e => onTunnelChange({ ...tunnel, name: e.target.value })} placeholder="如: 开发机" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 140, flex: 1 }}>
               <span style={fieldLabel}><Network size={10} /> Linux 主机</span>
-              <input type="text" value={tunnel.host} onChange={e => onTunnelChange({ ...tunnel, host: e.target.value })} placeholder="192.168.x.x 或 106" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input type="text" value={tunnel.host} onChange={e => onTunnelChange({ ...tunnel, host: e.target.value })} placeholder="192.168.x.x 或主机名" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 120 }}>
               <span style={fieldLabel}><Users size={10} /> 用户名</span>
-              <input type="text" value={tunnel.user} onChange={e => onTunnelChange({ ...tunnel, user: e.target.value })} placeholder="gaowei15" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input type="text" value={tunnel.user} onChange={e => onTunnelChange({ ...tunnel, user: e.target.value })} placeholder="username" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 72 }}>
               <span style={fieldLabel}><Hash size={10} /> SSH 端口</span>
@@ -295,7 +295,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 160, flex: 1.2 }}>
               <span style={fieldLabel}><KeyRound size={10} /> SSH 私钥 (可选)</span>
-              <input type="text" value={tunnel.keyPath || ''} onChange={e => onTunnelChange({ ...tunnel, keyPath: e.target.value })} placeholder="C:\Users\x\.ssh\id_rsa" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input type="text" value={tunnel.keyPath || ''} onChange={e => onTunnelChange({ ...tunnel, keyPath: e.target.value })} placeholder="~/.ssh/id_rsa" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             {!tunnelStatus?.running ? (
               <button onClick={handleStart} disabled={starting || !tunnel.host.trim() || !tunnel.user.trim()} style={{ padding: '6px 18px', background: colors.success, color: white(colors.success), border: 'none', borderRadius: 4, cursor: starting || !tunnel.host.trim() || !tunnel.user.trim() ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>

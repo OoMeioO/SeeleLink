@@ -58,14 +58,14 @@ function waitFor(fn: () => boolean, timeout = 4000): Promise<void> {
   });
 }
 
-const LONG = '10.0.0.1:5555   device product:TV model:XGIMI_TV device:pig transport_id:1\n';
-const LONG2 = '10.0.0.2:5555   device product:TV2 model:VIDAA_TV device:mt transport_id:2\n';
+const LONG = '192.0.2.10:5555   device product:TV model:TEST_TV_A device:pig transport_id:1\n';
+const LONG2 = '192.0.2.11:5555   device product:TV2 model:TEST_TV_B device:mt transport_id:2\n';
 
 describe('parseDeviceLines', () => {
   it('解析 adb devices -l 长格式', () => {
     const list = parseDeviceLines('List of devices attached\n' + LONG);
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ id: '10.0.0.1:5555', state: 'device', model: 'XGIMI_TV', product: 'TV' });
+    expect(list[0]).toMatchObject({ id: '192.0.2.10:5555', state: 'device', model: 'TEST_TV_A', product: 'TV' });
   });
 
   it('解析短格式(host:track-devices)', () => {
@@ -97,7 +97,7 @@ describe('AdbTracker', () => {
     const t = new AdbTracker({ port: fake.port, onDevices: (l: any[]) => got.push(l) });
     t.start();
     await waitFor(() => got.length > 0);
-    expect(got[0][0]).toMatchObject({ id: '10.0.0.1:5555', state: 'device', model: 'XGIMI_TV' });
+    expect(got[0][0]).toMatchObject({ id: '192.0.2.10:5555', state: 'device', model: 'TEST_TV_A' });
     t.stop(); fake.server.close();
   });
 
@@ -111,7 +111,7 @@ describe('AdbTracker', () => {
     const t = new AdbTracker({ port: fake.port, onDevices: (l: any[]) => got.push(l) });
     t.start();
     await waitFor(() => got.length > 0);
-    expect(got[0][0].id).toBe('10.0.0.1:5555');
+    expect(got[0][0].id).toBe('192.0.2.10:5555');
     t.stop(); fake.server.close();
   });
 
@@ -123,8 +123,8 @@ describe('AdbTracker', () => {
     const t = new AdbTracker({ port: fake.port, onDevices: (l: any[]) => got.push(l) });
     t.start();
     await waitFor(() => got.length >= 2);
-    expect(got[0][0].id).toBe('10.0.0.1:5555');
-    expect(got[1][0].id).toBe('10.0.0.2:5555');
+    expect(got[0][0].id).toBe('192.0.2.10:5555');
+    expect(got[1][0].id).toBe('192.0.2.11:5555');
     t.stop(); fake.server.close();
   });
 
@@ -136,9 +136,9 @@ describe('AdbTracker', () => {
     const got: any[] = [];
     const t = new AdbTracker({ port: fake.port, onDevices: (l: any[]) => got.push(l) });
     t.start();
-    await waitFor(() => fake.count() >= 2 && got.some((l) => l[0]?.id === '10.0.0.2:5555'), 6000);
-    expect(got[0][0].id).toBe('10.0.0.1:5555');
-    expect(got.some((l) => l[0]?.id === '10.0.0.2:5555')).toBe(true);
+    await waitFor(() => fake.count() >= 2 && got.some((l) => l[0]?.id === '192.0.2.11:5555'), 6000);
+    expect(got[0][0].id).toBe('192.0.2.10:5555');
+    expect(got.some((l) => l[0]?.id === '192.0.2.11:5555')).toBe(true);
     t.stop(); fake.server.close();
   });
 

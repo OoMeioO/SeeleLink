@@ -47,8 +47,8 @@ describe('scrcpy protocol — 视频包解析', () => {
 describe('scrcpy protocol — 设备名 / codec', () => {
   it('64 字节设备名按首个 NUL 截断', () => {
     const buf = Buffer.alloc(64);
-    buf.write('Hisense_TV', 'utf8');
-    expect(proto.parseDeviceName(buf)).toBe('Hisense_TV');
+    buf.write('Test_TV', 'utf8');
+    expect(proto.parseDeviceName(buf)).toBe('Test_TV');
   });
 
   it('从 SPS 生成 WebCodecs codec string', () => {

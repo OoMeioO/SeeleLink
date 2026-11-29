@@ -3,7 +3,7 @@
  *
  * The "log save scheme" is the core value here: when capturing device logs
  * (logcat via adb, serial logs, debug output) the amount can explode for a
- * TV under load (cortex/AIPQ spam millions of lines). This module owns the
+ * TV under load (noisy system services spam millions of lines). This module owns the
  * storage lifecycle so a debug session never grows unbounded:
  *
  *   - Per-device session dir:  <logsRoot>/<device>/<sessionId>/

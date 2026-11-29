@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  // 渲染层按平台切换窗口 chrome（darwin: 原生红绿灯/菜单栏）
+  platform: process.platform,
   // 拖文件到输入框时取本地绝对路径(Electron 30 仍可用 file.path, 但 webUtils 是官方方式)
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch (e) { return ''; }
@@ -143,6 +145,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   mcpApiRestart: () => ipcRenderer.invoke('mcpApi:restart'),
 
   appGetInfo: () => ipcRenderer.invoke('app:getInfo'),
+  appGetCapabilities: () => ipcRenderer.invoke('app:getCapabilities'),
+
+  // Software update (desktop only)
+  updateGetState: () => ipcRenderer.invoke('update:getState'),
+  updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateDownload: () => ipcRenderer.invoke('update:download'),
+  updateInstall: () => ipcRenderer.invoke('update:install'),
+  updateGetConfig: () => ipcRenderer.invoke('update:getConfig'),
+  updateSetConfig: (cfg) => ipcRenderer.invoke('update:setConfig', cfg),
+  onUpdateStatus: (callback) => {
+    const ch = 'update:status';
+    const handler = (_e, state) => callback(state);
+    ipcRenderer.on(ch, handler);
+    return () => ipcRenderer.removeListener(ch, handler);
+  },
 
   // Window controls (frameless mode)
   windowMinimize: () => ipcRenderer.send('window:minimize'),
@@ -150,6 +167,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowClose: () => ipcRenderer.send('window:close'),
   windowHide: () => ipcRenderer.send('window:hide'),
   windowIsMaximized: () => ipcRenderer.invoke('window:isMaximized'),
+  windowIsFullScreen: () => ipcRenderer.invoke('window:isFullScreen'),
+  onFullScreenChange: (callback) => {
+    const ch = 'window:fullScreen';
+    const handler = (_e, value) => callback(!!value);
+    ipcRenderer.on(ch, handler);
+    return () => ipcRenderer.removeListener(ch, handler);
+  },
 
   // Startup / background-mode (tray, auto-launch)
   startupGetConfig: () => ipcRenderer.invoke('startup:getConfig'),

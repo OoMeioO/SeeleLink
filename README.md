@@ -28,9 +28,12 @@
 npm install
 npm run electron:dev   # 开发模式（构建 + 启动）
 npm run build           # 仅构建
-npm run package         # 打包 → SeeleLink.exe
+npm run dist:win        # Windows 安装包（NSIS exe）
+npm run dist:mac        # macOS 安装包（pkg + dmg）
 ```
 
+> 发布流程、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)。
+>
 > 截图黑屏？用 `npm run electron:dev -- --debug-gpu` 禁用硬件加速，或在 Settings 配置截图模式（auto / foreground / gdi）。
 
 ---

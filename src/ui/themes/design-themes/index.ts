@@ -9,6 +9,7 @@ import { airbnbTheme, airbnbThemeLight } from './airbnb';
 import { linearTheme, linearThemeLight } from './linear';
 import { stripeTheme, stripeThemeLight } from './stripe';
 import { claudeTheme, claudeThemeLight } from './claude';
+import { appleTheme, appleThemeLight } from './apple';
 import { maceyAuroraTheme } from './macey-aurora';
 import { maceyWabiTheme } from './macey-wabi';
 import { maceyEditorialTheme } from './macey-editorial';
@@ -25,6 +26,9 @@ export const builtinDesignThemes: DesignTheme[] = [
   stripeThemeLight,
   claudeTheme,
   claudeThemeLight,
+  // Apple / macOS 系统观感
+  appleTheme,
+  appleThemeLight,
   // Macey-Home series — 6 signature visual identities
   maceyAuroraTheme,
   maceyWabiTheme,
@@ -38,6 +42,7 @@ export { airbnbTheme, airbnbThemeLight } from './airbnb';
 export { linearTheme, linearThemeLight } from './linear';
 export { stripeTheme, stripeThemeLight } from './stripe';
 export { claudeTheme, claudeThemeLight } from './claude';
+export { appleTheme, appleThemeLight } from './apple';
 export { maceyAuroraTheme } from './macey-aurora';
 export { maceyWabiTheme } from './macey-wabi';
 export { maceyEditorialTheme } from './macey-editorial';

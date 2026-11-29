@@ -29,3 +29,19 @@ try {
 } catch (e) {
   console.error('[patch-node-pty] Error:', e.message);
 }
+
+// macOS: npm 在部分版本会丢失 prebuilds 里 spawn-helper 的可执行位，
+// 导致 node-pty 抛 "posix_spawnp failed"。安装后统一补一次权限。
+if (process.platform === 'darwin') {
+  for (const arch of ['darwin-arm64', 'darwin-x64']) {
+    const helper = path.join(__dirname, '..', 'node_modules', 'node-pty', 'prebuilds', arch, 'spawn-helper');
+    try {
+      if (fs.existsSync(helper)) {
+        fs.chmodSync(helper, 0o755);
+        console.log(`[patch-node-pty] chmod +x ${arch}/spawn-helper`);
+      }
+    } catch (e) {
+      console.warn(`[patch-node-pty] chmod ${arch}/spawn-helper failed:`, e.message);
+    }
+  }
+}

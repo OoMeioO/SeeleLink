@@ -1,11 +1,11 @@
 {
   "id": "control-process",
   "name": "进程控制",
-  "description": "管理 atlas/cortex 常驻进程 (ps / 强停 / 重启)",
+  "description": "管理设备常驻进程 (ps / 强停 / 重启)",
   "category": "tvlog",
   "icon": "cpu",
   "inputs": [
-    { "key": "process", "label": "进程名", "type": "text", "default": "cortex" }
+    { "key": "process", "label": "进程名", "type": "text", "default": "com.example.app" }
   ],
   "variants": [
     {
@@ -18,8 +18,8 @@
       ]
     },
     {
-      "id": "adb-kill-cortex",
-      "label": "ADB ctl.stop cortex (防守护复活)",
+      "id": "adb-kill-process",
+      "label": "ADB ctl.stop (防守护复活)",
       "transport": "adb",
       "requires": { "device": true },
       "steps": [
@@ -27,8 +27,8 @@
       ]
     },
     {
-      "id": "adb-start-cortex",
-      "label": "ADB ctl.start cortex",
+      "id": "adb-start-process",
+      "label": "ADB ctl.start",
       "transport": "adb",
       "requires": { "device": true },
       "steps": [

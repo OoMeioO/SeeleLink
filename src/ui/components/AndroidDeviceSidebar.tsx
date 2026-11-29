@@ -281,7 +281,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
                 value={manualIp}
                 onChange={e => setManualIp(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && manualConnect()}
-                placeholder="192.168.1.100:5555"
+                placeholder="192.0.2.100:5555"
                 style={{ ...styles.input, flex: 1, minWidth: 0 }}
               />
               <button

@@ -9,7 +9,7 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
 
 export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
@@ -203,6 +203,18 @@ interface WebAPI {
 
   // --- App Info ---
   appGetInfo: () => Promise<{ version: string; webBridgeClients: number; webBridgeEnabled: boolean }>;
+
+  // --- Platform Capabilities (宿主能力；窗口 chrome 归浏览器) ---
+  appGetCapabilities: () => Promise<AppCapabilities>;
+
+  // --- Software Update (browser 模式不支持) ---
+  updateGetState: () => Promise<UpdateState>;
+  updateCheck: () => Promise<UpdateState>;
+  updateDownload: () => Promise<UpdateState>;
+  updateInstall: () => Promise<UpdateState>;
+  updateGetConfig: () => Promise<UpdateConfig>;
+  updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
+  onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
 
   // --- WebBridge specific ---
   connect: (url: string, token?: string) => Promise<void>;
@@ -1104,6 +1116,41 @@ class WebAPIClient {
   }> {
     return this.sendMessage('invoke', 'app:getInfo', {});
   }
+
+  async appGetCapabilities(): Promise<AppCapabilities> {
+    const caps: AppCapabilities = await this.sendMessage('invoke', 'app:getCapabilities', {});
+    // 浏览器没有桌面窗口 chrome，但宿主的能力（终端类型/功能）继续沿用
+    return { ...caps, window: { ...caps.window, chrome: 'web', menu: 'none' } };
+  }
+
+  // --- Software Update ---
+  // 浏览器模式下更新必须由桌面客户端执行，这里统一返回 unsupported，
+  // Settings 里的更新面板会据此显示“仅桌面客户端支持”。
+  private unsupportedUpdateState(): UpdateState {
+    return {
+      supported: false,
+      platform: 'web',
+      canAutoInstall: false,
+      installMode: 'installer',
+      currentVersion: 'web',
+      latestVersion: null,
+      status: 'idle',
+      progress: 0,
+      releaseUrl: null,
+      notes: '',
+      error: null,
+      checkedAt: null,
+      repo: '',
+    };
+  }
+
+  async updateGetState(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
+  async updateCheck(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
+  async updateDownload(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
+  async updateInstall(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
+  async updateGetConfig(): Promise<UpdateConfig> { return { autoCheck: false }; }
+  async updateSetConfig(_cfg: Partial<UpdateConfig>): Promise<UpdateConfig> { return { autoCheck: false }; }
+  onUpdateStatus(_callback: (state: UpdateState) => void): () => void { return () => {}; }
 
   // --- WebBridge (IPC bypass — these go through main process IPC, not WebBridge) ---
   // Note: These are only available in Electron mode; in browser mode they fail silently.

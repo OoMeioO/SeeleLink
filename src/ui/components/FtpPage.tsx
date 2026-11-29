@@ -352,7 +352,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         <Globe size={14} style={{ color: colors.primary, flexShrink: 0 }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 120 }}>
           <span style={fieldLabel}><Globe size={10} /> 主机</span>
-          <input type="text" value={host} onChange={e => setHost(e.target.value)} placeholder="192.168.1.100" style={inputStyle} disabled={connected} />
+          <input type="text" value={host} onChange={e => setHost(e.target.value)} placeholder="192.0.2.100" style={inputStyle} disabled={connected} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 64 }}>
           <span style={fieldLabel}>端口</span>

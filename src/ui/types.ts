@@ -238,7 +238,7 @@ export interface IRData {
 
 // ── Serial 预设指令按钮 ─────────────────────────────────────────────────
 /** Serial 预设指令按钮:点击后按 lines 逐行发送,每行末尾补回车(与手工回车一致)。
- *  例如 su ↵ logcat | grep -iE "begonia" → lines: ['su', 'logcat | grep -iE "begonia"'] */
+ *  例如 su ↵ logcat | grep -iE "myapp" → lines: ['su', 'logcat | grep -iE "myapp"'] */
 export interface SerialPresetButton {
   id: string;
   /** 按钮显示文字(如 "su" / "logcat") */
@@ -358,15 +358,63 @@ export interface StartupConfig {
   minimizeToTray: boolean;      // close button hides instead of quitting
 }
 
+/** Software update state pushed from the main process. */
+export interface UpdateState {
+  supported: boolean;
+  platform: string;
+  canAutoInstall: boolean;
+  installMode: 'silent' | 'installer';
+  currentVersion: string;
+  latestVersion: string | null;
+  status: 'idle' | 'dev' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  progress: number;
+  releaseUrl: string | null;
+  notes: string;
+  error: string | null;
+  checkedAt: number | null;
+  repo: string;
+}
+
+export interface UpdateConfig {
+  autoCheck: boolean;
+}
+
+/** 平台能力描述（由后端适配器提供，前端据此做 UI 决策） */
+export interface AppCapabilities {
+  os: 'darwin' | 'win32' | 'linux' | string;
+  window: {
+    chrome: 'native-traffic-lights' | 'custom' | 'web';
+    menu: 'native' | 'in-window' | 'none';
+    modifiers: 'cmd' | 'ctrl';
+  };
+  shells: Array<{ id: string; label: string }>;
+  features: {
+    powershell: boolean;
+    cmd: boolean;
+    gdiCapture: boolean;
+    adb: boolean;
+    serial: boolean;
+    autoLaunch: boolean;
+    adbBridge: boolean;
+    /** 是否实现了桌面自动化（鼠标/键盘/截图控制） */
+    automation: boolean;
+  };
+  serial: { pattern: string };
+  update: { install: 'nsis-silent' | 'installer' | 'external' };
+}
+
 /** A single ADB device visible to the local adb server. */
 export interface AdbDeviceStatus {
-  id: string;                   // serial (e.g. 192.168.137.162:5555)
+  id: string;                   // serial (e.g. 192.0.2.162:5555)
   state: 'device' | 'offline' | 'unauthorized' | string;
   model?: string;
   product?: string;
 }
 
 export interface WindowAPI {
+  /** 宿主平台（preload 注入；浏览器模式为 undefined） */
+  platform?: 'darwin' | 'win32' | 'linux' | string;
+
   // PowerShell
   psConnect: (connId: string) => Promise<void>;
   psExecute: (connId: string, cmd: string) => Promise<void>;
@@ -414,6 +462,8 @@ export interface WindowAPI {
   windowMaximize: () => void;
   windowClose: () => void;
   windowHide: () => void;
+  windowIsFullScreen?: () => Promise<boolean>;
+  onFullScreenChange?: (cb: (value: boolean) => void) => () => void;
   /** Control API `window:switchTab` → 渲染进程切主导航页 */
   onWindowSwitchTab?: (cb: (tab: string) => void) => void;
 
@@ -421,12 +471,37 @@ export interface WindowAPI {
   startupGetConfig: () => Promise<StartupConfig>;
   startupSetConfig: (cfg: Partial<StartupConfig>) => Promise<StartupConfig>;
 
+  // Software update (desktop only)
+  updateGetState: () => Promise<UpdateState>;
+  updateCheck: () => Promise<UpdateState>;
+  updateDownload: () => Promise<UpdateState>;
+  updateInstall: () => Promise<UpdateState>;
+  updateGetConfig: () => Promise<UpdateConfig>;
+  updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
+  onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
+
   // ADB realtime status
   adbGetStatus: () => Promise<AdbDeviceStatus[]>;
   onAdbStatusChanged: (callback: (devices: AdbDeviceStatus[]) => void) => void;
 
   // Real exit (File → Exit), distinct from windowClose (hide to tray)
   appQuit: () => void;
+
+  // App info (version / paths)
+  appGetInfo?: () => Promise<{
+    version: string;
+    exePath?: string;
+    mdPath?: string;
+    userDataPath?: string;
+    lanIp?: string;
+    webBridgeClients?: number;
+    webBridgeEnabled?: boolean;
+    webUiPort?: number;
+    webBridgePort?: number;
+  }>;
+
+  // 平台能力（窗口 chrome / 终端类型 / 功能显隐）
+  appGetCapabilities?: () => Promise<AppCapabilities>;
   
   // Settings
   controlApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number } | null>;

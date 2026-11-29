@@ -1,7 +1,7 @@
 /**
  * session.cjs — 一个设备一条 scrcpy 会话(视频 + 控制)
  *
- * 流程(已在海信 HISIV670 / Android 12 上实测):
+ * 流程(已在 Android 12 TV 上实测):
  *   adb push scrcpy-server → adb forward tcp:0 localabstract:scrcpy_<scid>
  *   → adb shell CLASSPATH=... app_process / com.genymobile.scrcpy.Server 4.1 ...
  *   → 连视频 socket(读 1 字节 dummy) → 连控制 socket

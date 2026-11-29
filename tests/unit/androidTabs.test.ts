@@ -16,15 +16,15 @@ const tab = (deviceId: string, extra: Partial<AndroidTabLike> = {}): AndroidTabL
 
 describe('syncTabsWithDevices', () => {
   it('设备消失 → 断开并清空截图', () => {
-    const tabs = [tab('10.0.0.1:5555')];
+    const tabs = [tab('192.0.2.10:5555')];
     const out = syncTabsWithDevices(tabs, []);
     expect(out[0].connected).toBe(false);
     expect(out[0].screenshot).toBe('');
   });
 
   it('设备回插(state=device) → 自动恢复连接', () => {
-    const tabs = [tab('10.0.0.1:5555', { connected: false, screenshot: '' })];
-    const out = syncTabsWithDevices(tabs, [{ id: '10.0.0.1:5555', state: 'device' }]);
+    const tabs = [tab('192.0.2.10:5555', { connected: false, screenshot: '' })];
+    const out = syncTabsWithDevices(tabs, [{ id: '192.0.2.10:5555', state: 'device' }]);
     expect(out[0].connected).toBe(true);
   });
 

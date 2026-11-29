@@ -24,7 +24,8 @@ const TESTS = [
   { name: 'FTP e2e (offline)', file: 'ftp-e2e.cjs', needsElectron: false },
   { name: 'Log Session quota/roll (offline)', file: 'log-session-quota-roll.cjs', needsElectron: false },
   { name: 'Control API (TCP)', file: 'control-api-tcp.cjs', needsElectron: true },
-  { name: 'MCP API (HTTP)', file: 'mcp-api-http.cjs', needsElectron: true },
+  { name: 'MCP API (HTTP)', file: 'mcp-api-http.cjs', needsElectron: true, needsMcp: true },
+  { name: 'Feature Coverage (Control + MCP)', file: 'integration/feature-coverage.test.cjs', needsElectron: true, needsMcp: true },
 ];
 
 const CONTROL_PORT = 9380;
@@ -92,7 +93,7 @@ async function main() {
       results.push({ name: test.name, status: 'skipped' });
       continue;
     }
-    if (test.name === 'MCP API (HTTP)' && !mcpOk) {
+    if (test.needsMcp && !mcpOk) {
       console.log(`\n⏭️  Skipping ${test.name} (MCP server not enabled)\n`);
       results.push({ name: test.name, status: 'skipped' });
       continue;

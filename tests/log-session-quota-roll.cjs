@@ -35,8 +35,8 @@ fs.rmSync(root, { recursive: true, force: true });
     // eslint-disable-next-line
     return require('child_process').spawn(process.execPath, ['-e', `
       let n = 0;
-      const keep = 'atlas_tvlogo watchdog stuff xyz |'.repeat(10);
-      const excl = 'navi cortex INFO aipq_mark job |'.repeat(10);
+      const keep = 'sample_tag watchdog stuff xyz |'.repeat(10);
+      const excl = 'noise_a noise_b INFO noise_mark job |'.repeat(10);
       const iv = setInterval(() => {
         if (++n > 4000) { clearInterval(iv); process.exit(0); }
         process.stdout.write((n % 5 === 0 ? excl : keep) + '...\\n');
@@ -47,7 +47,7 @@ fs.rmSync(root, { recursive: true, force: true });
   const ops2 = createLogSessionOps({ log: () => {}, findAdbPath: () => '', spawnAdb: fakeChild });
   ops2.getSetConfig({ logsRoot: root, maxFileMb: 1, maxTotalMb: 200 });
   const s = ops2.startLogcat('c1', {
-    device: 'dut1', tags: ['atlas_tvlogo'], excludeTags: ['cortex', 'aipq'], maxFileMb: 1, maxTotalMb: 200,
+    device: 'dut1', tags: ['sample_tag'], excludeTags: ['noise_b', 'noise_c'], maxFileMb: 1, maxTotalMb: 200,
   });
   console.log('roll: session created', s.ok, s.sessionId, s.sessionDir);
 
@@ -59,11 +59,11 @@ fs.rmSync(root, { recursive: true, force: true });
   // True single-file: under 1MB cap so NO seg-0002 yet
   console.log('roll: single-file OK?', files.length === 1);
 
-  // Verify filtering: file must contain atlas_tvlogo, must NOT contain aipq/cortex
+  // Verify filtering: file must contain sample_tag, must NOT contain noise tags
   const text = fs.readFileSync(path.join(s.sessionDir, files[0]), 'utf8');
-  const hasKeep = text.includes('atlas_tvlogo');
-  const hasExcluded = text.includes('navi cortex') || text.includes('aipq_mark');
-  console.log('filter: keeps atlas_tvlogo?', hasKeep, '| excludes cortex/aipq?', !hasExcluded, (hasKeep && !hasExcluded) ? 'OK' : 'FAIL');
+  const hasKeep = text.includes('sample_tag');
+  const hasExcluded = text.includes('noise_a noise_b') || text.includes('noise_mark');
+  console.log('filter: keeps sample_tag?', hasKeep, '| excludes noise tags?', !hasExcluded, (hasKeep && !hasExcluded) ? 'OK' : 'FAIL');
 
   const st = ops2.stopLogcat('c1');
   console.log('roll: stopped, sizeMb', (st.sizeMb || 0).toFixed(2));
@@ -71,7 +71,7 @@ fs.rmSync(root, { recursive: true, force: true });
   // 3) Rollover via tiny cap (~500B): a 320B line exceeds it in 2 lines → seg-0002+.
   const ops3 = createLogSessionOps({ log: () => {}, findAdbPath: () => '', spawnAdb: fakeChild });
   ops3.getSetConfig({ logsRoot: root, maxFileMb: 0.0005, maxTotalMb: 200 });
-  const s3 = ops3.startLogcat('c2', { device: 'dut1', tags: ['atlas_tvlogo'], excludeTags: ['cortex', 'aipq'] });
+  const s3 = ops3.startLogcat('c2', { device: 'dut1', tags: ['sample_tag'], excludeTags: ['noise_b', 'noise_c'] });
   await new Promise((res) => setTimeout(res, 1500));
   const files3 = fs.readdirSync(s3.sessionDir).filter((f) => f.endsWith('.log')).sort();
   // Stop child BEFORE asserting/cleanup so the write stream is closed and root

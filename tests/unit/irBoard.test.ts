@@ -22,7 +22,7 @@ describe('buildFrame', () => {
     expect(buildFrame(0xA1, 0x00FC, 0x47).toString('hex')).toBe('a1f100fc47');
   });
 
-  it('VIDAA Android_TV 上键 (8877 / 15)', () => {
+  it('Android TV 上键 (8877 / 15)', () => {
     expect(buildFrame(0xA1, 0x8877, 0x15).toString('hex')).toBe('a1f1887715');
   });
 

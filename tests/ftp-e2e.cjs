@@ -121,7 +121,10 @@ function createFtpServer(onLog) {
                 }
                 const perms = d.isDirectory() ? 'drwxr-xr-x' : '-rw-r--r--';
                 const t = st.mtime;
-                const ts = t.getDate().toString().padStart(2, '0') + ' ' +
+                // 标准 Unix 风格: "Jan 02 03:04"（basic-ftp 的 Unix 解析器要求月份缩写）
+                const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+                const ts = MONTHS[t.getMonth()] + ' ' +
+                  t.getDate().toString().padStart(2, '0') + ' ' +
                   t.getHours().toString().padStart(2, '0') + ':' +
                   t.getMinutes().toString().padStart(2, '0');
                 return perms + ' 1 owner group ' + st.size + ' ' + ts + ' ' + d.name;

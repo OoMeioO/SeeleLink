@@ -33,11 +33,29 @@ androidConnections: Map<connId, ADBProcess>
 
 ```javascript
 createWindow()
-  ├── 无边框 (frame: false, titleBarStyle: 'hidden')
-  ├── 自定义标题栏（通过 div 实现）
-  ├── 菜单栏（File/Edit/View/Help）
+  ├── macOS: 原生红绿灯 (titleBarStyle: 'hiddenInset') + 系统菜单栏
+  ├── Windows/Linux: 无边框 (frame: false) + 自绘控制按钮
+  ├── 自定义标题栏（通过 div 实现，macOS 左侧预留 84px 给红绿灯）
+  ├── macOS 全屏：收起自绘标题栏（enter-full-screen 事件同步到渲染层）
+  ├── Windows/Linux 菜单栏（File/Edit/View/Help），macOS 用原生菜单
   └── 拖拽区域（titleBar 上半部分可拖拽）
 ```
+
+### 平台适配层（跨平台逻辑的唯一入口）
+
+```
+electron/platform/
+├── index.cjs              # getAdapter() / getCapabilities()
+├── menu-template.cjs      # macOS 原生菜单模板（纯函数，可单测）
+└── adapters/
+    ├── win32.cjs          # 自绘 chrome / PowerShell+Git Bash / COM / explorer
+    ├── darwin.cjs         # 原生红绿灯 / zsh / /dev/cu.* / openPath
+    └── linux.cjs          # 自绘 chrome / bash / /dev/tty* / openPath
+```
+
+- 适配器只负责「这个平台是什么样、怎么跟它打交道」：窗口参数、菜单、shell、adb 路径、串口匹配、打开目录、登录项、自动化能力。
+- 后端通过 `app:getCapabilities` 把能力描述发给前端；前端据此决定终端标签、窗口 chrome、GDI 选项等，不再直接判断 `process.platform`。
+- 新增平台 = 新增一个 adapter + 构建 target，业务代码与前端无需改动。
 
 ---
 
@@ -327,7 +345,7 @@ PluginManager {
 ## 10. CLI (`src/cli/`)
 
 ```bash
-uc connect -t ssh -h 10.0.0.1 -u admin -P secret
+uc connect -t ssh -h 192.0.2.10 -u admin -P secret
 uc list
 uc status
 ```

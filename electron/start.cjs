@@ -4,7 +4,9 @@ const { spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 
-const electronPath = path.join(__dirname, '..', 'node_modules', 'electron', 'dist', 'electron.exe');
+// require('electron') 在纯 Node 下返回当前平台的可执行文件路径
+// (Windows: electron.exe / macOS: Electron.app/Contents/MacOS/Electron / Linux: electron)
+const electronPath = require('electron');
 
 // Get all env vars but remove ELECTRON_RUN_AS_NODE
 const env = { ...process.env };

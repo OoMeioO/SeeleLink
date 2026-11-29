@@ -284,6 +284,6 @@ await mcpSeeleLink.window_click({ x: 80, y: 50 });
 await mcpSeeleLink.control_mouse_click({ x: 100, y: 100 });
 
 // SSH
-await mcpSeeleLink.ssh_connect({ id: 'prod', host: '10.0.0.1', username: 'admin', password: 'secret' });
+await mcpSeeleLink.ssh_connect({ id: 'prod', host: '192.0.2.10', username: 'admin', password: '<password>' });
 const result = await mcpSeeleLink.ssh_execute({ id: 'prod', command: 'ls -la' });
 ```

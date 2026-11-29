@@ -76,7 +76,7 @@ class FtpClient {
     const c = this._client();
     try {
       await c.access({ host: this.host, port: this.port, user: this._auth.user, password: this._auth.password, secure: false });
-      // 部分服务器(如本内网 Serv-U v15)的 MLSD 只返回文件名、不含 type/size
+      // 部分服务器(如Serv-U v15)的 MLSD 只返回文件名、不含 type/size
       // 事实(basic-ftp 全解析成 Unknown → 前端把目录显示成文件,无法进入/下载)。
       // LIST 输出是标准 Unix/DOS 格式,类型解析可靠,因此强制走 LIST。
       c.availableListCommands = ['LIST'];
@@ -126,20 +126,32 @@ class FtpClient {
 
   async pwd() {
     const c = this._client();
-    this.cwd = await c.pwd();
+    try {
+      this.cwd = await c.pwd();
+    } catch (e) {
+      // 部分服务器（测试桩/精简实现）PWD 返回不可解析的 250 文本。
+      // 此时保留 CWD 推导出的路径，不让整个会话失败。
+      if (!this.cwd) throw e;
+    }
     return this.cwd;
   }
 
   async cd(dir) {
     const c = this._client();
-    await c.cd(dir || '/');
-    this.cwd = await c.pwd();
+    const target = dir || '/';
+    await c.cd(target);
+    try {
+      this.cwd = await c.pwd();
+    } catch (e) {
+      // 同上：PWD 不可解析时用 CWD 目标推导绝对路径
+      this.cwd = require('path').posix.resolve(this.cwd || '/', target);
+    }
     return this.cwd;
   }
 
   async mkdir(dir) {
-    await this._client().ftp.send('MKD ' + dir);
-    const res = this._c.lastResponse || { code: 226 };
+    // 必须等服务器响应：ftp.send() 是 fire-and-forget，随后读 lastResponse 会拿到旧响应
+    const res = await this._client().ftp.request('MKD ' + dir);
     this.lastCode = res.code;
     if (res.code >= 400) throw new FtpError('MKD failed: ' + res.code, res.code);
   }
@@ -172,16 +184,14 @@ class FtpClient {
   }
 
   async delFile(remotePath) {
-    await this._client().ftp.send('DELE ' + remotePath);
-    const res = this._c.lastResponse || { code: 250 };
+    const res = await this._client().ftp.request('DELE ' + remotePath);
     this.lastCode = res.code;
     if (res.code >= 400) throw new FtpError('DELE failed: ' + res.code, res.code);
     return { ok: true, code: res.code };
   }
 
   async rmdir(dir) {
-    await this._client().ftp.send('RMD ' + dir);
-    const res = this._c.lastResponse || { code: 250 };
+    const res = await this._client().ftp.request('RMD ' + dir);
     this.lastCode = res.code;
     if (res.code >= 400) throw new FtpError('RMD failed: ' + res.code, res.code);
     return { ok: true, code: res.code };
@@ -366,7 +376,7 @@ function createFtpOps(deps) {
   }
 
   // 空闲保活:每 30s 发一次 PWD(等效 NOOP),避免服务器把长时间无命令的
-// 控制连接踢掉(内网 Serv-U 常见 5~10 分钟空闲超时)。basic-ftp 同一时刻
+// 控制连接踢掉(Serv-U 常见 5~10 分钟空闲超时)。basic-ftp 同一时刻
 // 只允许一个任务,所以只在没有业务命令执行时发;失败则标记断线,下一次
 // 操作由 getClient() 自动重连。
 const KEEPALIVE_MS = 30000;

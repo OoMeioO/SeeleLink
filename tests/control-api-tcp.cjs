@@ -13,6 +13,7 @@ const CONTROL_PORT = 9380;
 const TIMEOUT_MS = 5000;
 
 let passed = 0;
+let hostCaps = null;
 let failed = 0;
 
 function assertEqual(actual, expected, msg) {
@@ -116,6 +117,22 @@ async function runTests() {
     failed++;
   }
 
+  // Test 3b: platform capabilities
+  try {
+    console.log('[Test] app:getCapabilities');
+    const r = await sendCommand('app:getCapabilities');
+    assertTrue(r.ok, 'capabilities returns ok=true');
+    const caps = (r.result && r.result.result) || r.result;
+    hostCaps = caps;
+    assertTrue(!!caps && typeof caps.os === 'string', 'capabilities has os');
+    assertTrue(!!caps.window && typeof caps.window.chrome === 'string', 'capabilities has window.chrome');
+    assertTrue(Array.isArray(caps.shells) && caps.shells.length > 0, 'capabilities has shells');
+    assertTrue(!!caps.features && typeof caps.features.automation === 'boolean', 'capabilities has features.automation');
+  } catch (e) {
+    console.log(`  [ERROR] ${e.message}`);
+    failed++;
+  }
+
   // Test 3: status
   try {
     console.log('[Test] status');
@@ -157,7 +174,7 @@ async function runTests() {
     console.log('[Test] control:platform:info');
     const r = await sendCommand('control:platform:info');
     assertTrue(r.ok, 'control:platform:info returns ok=true');
-    assertTrue(['windows', 'macos', 'linux'].includes(r.result.type), 'platform type is valid');
+    assertTrue(['windows', 'macos', 'darwin', 'linux'].includes(r.result.type), 'platform type is valid');
   } catch (e) {
     console.log(`  [ERROR] ${e.message}`);
     failed++;
@@ -168,8 +185,12 @@ async function runTests() {
     console.log('[Test] control:mouse:position');
     const r = await sendCommand('control:mouse:position');
     assertTrue(r.ok, 'control:mouse:position returns ok=true');
-    assertTrue(typeof r.result.x === 'number', 'mouse x coordinate is number');
-    assertTrue(typeof r.result.y === 'number', 'mouse y coordinate is number');
+    if (hostCaps && hostCaps.features && hostCaps.features.automation === false) {
+      console.log('  [SKIP] 平台未实现桌面自动化（mouse position）');
+    } else {
+      assertTrue(typeof r.result.x === 'number', 'mouse x coordinate is number');
+      assertTrue(typeof r.result.y === 'number', 'mouse y coordinate is number');
+    }
   } catch (e) {
     console.log(`  [ERROR] ${e.message}`);
     failed++;

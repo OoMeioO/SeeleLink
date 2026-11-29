@@ -88,6 +88,19 @@ body, button, input, select, textarea {
   border: 2px solid transparent;
   background-clip: padding-box;
 }
+
+/* macOS：滚动条更细、对比度更低，贴近系统覆盖式滚动条 */
+html[data-platform="darwin"] ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+html[data-platform="darwin"] ::-webkit-scrollbar-thumb {
+  background: var(--scrollbar, rgba(128, 128, 128, 0.32));
+  opacity: 0.75;
+}
+html[data-platform="darwin"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-hover, rgba(128, 128, 128, 0.55));
+}
 ::-webkit-scrollbar-corner {
   background: transparent;
 }

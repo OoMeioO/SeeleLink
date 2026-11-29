@@ -3,8 +3,8 @@
  *
  * 每个预设按钮 = 一组指令行(lines),点击后逐行发送,每行末尾补一个回车
  * ("\r",与手工按回车一致)。例如:
- *     按钮「logcat」 lines = ["su", "logcat | grep -iE \"begonia\""]
- *   点击后依次写入:su⏎ logcat | grep -iE "begonia"⏎
+ *     按钮「logcat」 lines = ["su", "logcat | grep -iE \"myapp\""]
+ *   点击后依次写入:su⏎ logcat | grep -iE "myapp"⏎
  * 按钮可增删/排序/改名,数量不限(≥10 无压力);配置按连接(connId)存
  * config.yaml 的 data.serialPresets,应用重启仍在。
  */
@@ -138,7 +138,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKe
               <Settings2 size={15} style={{ verticalAlign: 'middle' }} /> 预设指令按钮
             </div>
             <div style={{ fontSize: 11, color: colors.textTertiary, marginBottom: 12 }}>
-              每个按钮 = 一组指令行,点击后逐行发送并自动回车;如两行 "su"、"logcat | grep -iE "begonia"" 即实现 su ⏎ logcat ⏎。按钮数量不限。
+              每个按钮 = 一组指令行,点击后逐行发送并自动回车;如两行 "su"、"logcat | grep -iE "myapp"" 即实现 su ⏎ logcat ⏎。按钮数量不限。
             </div>
             <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
               {draft.length === 0 && (
@@ -162,7 +162,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKe
                     value={p.lines.join('\n')}
                     onChange={e => update(p.id, { lines: e.target.value.split('\n') })}
                     rows={2}
-                    placeholder={'每行一条指令,自动回车\n示例:\nsu\nlogcat | grep -iE "begonia"'}
+                    placeholder={'每行一条指令,自动回车\n示例:\nsu\nlogcat | grep -iE "myapp"'}
                     style={{ ...inputStyle, resize: 'vertical' as const, fontFamily: 'monospace' }}
                   />
                   <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, marginTop: 6, cursor: 'pointer' }}>

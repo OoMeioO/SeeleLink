@@ -66,11 +66,11 @@
 
 ```bash
 # 启动（Electron 主进程）
-{"cmd":"android:stream:start","args":[{"deviceId":"192.168.137.25:5555","options":{"maxSize":1920,"maxFps":60,"videoBitRate":8000000}}]}
-{"cmd":"android:stream:status","args":[{"deviceId":"192.168.137.25:5555"}]}
-{"cmd":"android:stream:bootstrap","args":[{"deviceId":"192.168.137.25:5555"}]}
-{"cmd":"android:stream:control","args":[{"deviceId":"192.168.137.25:5555","event":{"type":"key","action":0,"keycode":20}}]}
-{"cmd":"android:stream:stop","args":[{"deviceId":"192.168.137.25:5555"}]}
+{"cmd":"android:stream:start","args":[{"deviceId":"192.0.2.25:5555","options":{"maxSize":1920,"maxFps":60,"videoBitRate":8000000}}]}
+{"cmd":"android:stream:status","args":[{"deviceId":"192.0.2.25:5555"}]}
+{"cmd":"android:stream:bootstrap","args":[{"deviceId":"192.0.2.25:5555"}]}
+{"cmd":"android:stream:control","args":[{"deviceId":"192.0.2.25:5555","event":{"type":"key","action":0,"keycode":20}}]}
+{"cmd":"android:stream:stop","args":[{"deviceId":"192.0.2.25:5555"}]}
 ```
 
 ## 6. 排障

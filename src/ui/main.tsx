@@ -24,6 +24,11 @@ const log = (...args: unknown[]) => {
 
 log('[MAIN] Starting...');
 
+// 平台标记：供 CSS/布局区分 macOS（原生红绿灯）与 Windows/Linux（自绘）
+try {
+  document.documentElement.dataset.platform = window.electronAPI?.platform || 'web';
+} catch (e) { /* ignore */ }
+
 const rootElement = document.getElementById('root');
 if (!rootElement) {
   log('[MAIN] ERROR: root not found');

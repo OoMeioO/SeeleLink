@@ -1,15 +1,14 @@
 /**
  * IrBoardRemote — USB 红外小板遥控器(PL2303/CH340 + NEC)
  *
- * 协议(官方《08 红外小板》说明书):9600 8N1,5 字节帧
+ * 协议(红外小板手册):9600 8N1,5 字节帧
  *   <header> F1 <addrHi> <addrLo> <cmd>,小板回 0xF1(ACK)
  *   通用电视上键 = A1 F1 00 BF 16;新批次红外头 header 用 FA。
  *
  * 内置键表:
- *   - 通用电视(00 BF):说明书官方键值
+ *   - 通用电视(00 BF):标准键值
  *   - 工厂遥控器(00 BF / FC):工厂键
- *   - VIDAA Android_TV(88 77)/ 移动定制(22 DD)/ XGIMI(21 DE):
- *     读自电视 /vendor/tvconfig/config/ir_config.ini
+ *   - Android TV(88 77)/ 移动定制(22 DD)/ 投影仪(21 DE)
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
@@ -67,20 +66,20 @@ const PROFILES: Profile[] = [
     ],
   },
   {
-    id: 'vidaa_android',
-    name: 'VIDAA · Android TV (88 77)',
+    id: 'android_tv_a',
+    name: 'Android TV 遥控器 (88 77)',
     addr: 0x8877,
     keys: { up: 0x15, down: 0x16, left: 0x17, right: 0x18, ok: 0x19, back: 0x48, home: 0x47, menu: 0x0F, volup: 0x23, voldown: 0x24, mute: 0x25, power: 0x21 },
   },
   {
-    id: 'vidaa_kir',
-    name: 'VIDAA · 移动定制 (22 DD)',
+    id: 'android_tv_b',
+    name: 'Android TV 移动定制 (22 DD)',
     addr: 0x22DD,
     keys: { up: 0xCA, down: 0xD2, left: 0x99, right: 0xC1, ok: 0xCE, back: 0x95, home: 0x88, menu: 0x82, volup: 0x80, voldown: 0x81, mute: 0x9C, power: 0xDC },
   },
   {
-    id: 'xgimi',
-    name: 'XGIMI (21 DE)',
+    id: 'projector',
+    name: '投影仪遥控器 (21 DE)',
     addr: 0x21DE,
     keys: { up: 0x0B, down: 0x0E, left: 0x10, right: 0x11, ok: 0xCE, back: 0x42, home: 0x1A, menu: 0x45, volup: 0x18, voldown: 0x17, mute: 0x43, power: 0xDC },
   },
@@ -292,8 +291,7 @@ export const IrBoardRemote: React.FC<{ port: string }> = ({ port }) => {
               </div>
             )}
             <div style={{ fontSize: 11, color: colors.textTertiary, lineHeight: 1.7 }}>
-              键值来源:《08 红外小板》说明书(通用/工厂遥控器)与电视
-              <code> /vendor/tvconfig/config/ir_config.ini</code>。新批次红外头若 A1 无效,切到 FA。
+              键值来源：红外小板手册(通用/工厂遥控器)与设备遥控配置。新批次红外头若 A1 无效,切到 FA。
             </div>
           </div>
         </div>

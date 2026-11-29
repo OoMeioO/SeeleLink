@@ -2,7 +2,7 @@
  * PresetPage — browse & run device operation presets.
  *
  * A preset is a JSON "operation手法": e.g. install APK (adb install / serial
- * pm install / ftp + serial), power off, pull device log, dump atlas
+ * pm install / ftp + serial), power off, pull device log, dump device info
  * capability properties. One operation → several VARIANT recipes (adb /
  * serial / ssh transports). Builtin presets come from electron/presets/*.json,
  * users/teams add theirs under ~/.seelelink/plugins/<plugin>/presets/.

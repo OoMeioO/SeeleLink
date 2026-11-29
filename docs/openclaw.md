@@ -93,7 +93,7 @@ async function seelelinkCommand(cmd, args = []) {
 // Example: Connect to SSH server
 const result = await seelelinkCommand('ssh:connect', [
   'prod-server',       // connId
-  '10.18.224.177',    // host
+  '192.0.2.10',    // host
   'admin',             // username
   'password123'        // password
 ]);
@@ -143,8 +143,8 @@ y=70  ├────────────┬──────────�
        │ CONNECTIONS│                                    │
        │ [+ New]    │   Main content area               │
        │            │                                    │
-       │ 10.0.0.1   │                                    │
-       │ 10.0.0.2   │                                    │
+       │ 192.0.2.10   │                                    │
+       │ 192.0.2.11   │                                    │
        │            │                                    │
 ```
 

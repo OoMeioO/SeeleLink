@@ -19,8 +19,15 @@ const TIMEOUT_MS = 15000;
 let passed = 0;
 let failed = 0;
 let skipped = 0;
+// macOS/Linux 的桌面自动化（鼠标/键盘/截图控制）尚未实现，按平台能力跳过
+let automationSupported = true;
 
 async function test(name, fn) {
+  if (!automationSupported && /^control:(mouse|keyboard|screen|debug):/.test(name)) {
+    console.log(`  ${name}... [SKIP] 平台未实现桌面自动化`);
+    skipped++;
+    return;
+  }
   process.stdout.write(`  ${name}... `);
   try {
     await fn();
@@ -48,6 +55,15 @@ function hasAdb() {
 // ─────────────────────────────────────────────────────────────────
 async function runControlApiTests() {
   console.log('\n=== Control API (TCP) ===\n');
+
+  // 先读平台能力，决定桌面自动化测试是跑还是跳过
+  try {
+    const r = await sendControlCommand('app:getCapabilities');
+    const caps = (r.result && r.result.result) || r.result;
+    automationSupported = caps?.features?.automation === true;
+  } catch (e) {
+    automationSupported = true;
+  }
 
   // ── Session ──────────────────────────────────────────────────
   await test('ping', async () => {
@@ -306,6 +322,29 @@ async function runControlApiTests() {
     assertTrue(r.ok, 'ok');
   });
 
+  await test('app:getCapabilities', async () => {
+    const r = await sendControlCommand('app:getCapabilities');
+    assertTrue(r.ok, 'ok');
+    const caps = (r.result && r.result.result) || r.result;
+    assertTrue(!!caps && typeof caps === 'object', 'capabilities object');
+    assertTrue(typeof caps.os === 'string' && caps.os.length > 0, 'os');
+    assertTrue(!!caps.window && typeof caps.window.chrome === 'string', 'window.chrome');
+    assertTrue(['native-traffic-lights', 'custom', 'web'].includes(caps.window.chrome), 'window.chrome value');
+    assertTrue(!!caps.window.menu, 'window.menu');
+    assertTrue(Array.isArray(caps.shells) && caps.shells.length > 0, 'shells');
+    assertTrue(caps.shells.every(s => s.id && s.label), 'shell entries');
+    assertTrue(!!caps.features && typeof caps.features.powershell === 'boolean', 'features.powershell');
+    assertTrue(!!caps.features && typeof caps.features.gdiCapture === 'boolean', 'features.gdiCapture');
+    assertTrue(!!caps.update && typeof caps.update.install === 'string', 'update.install');
+  });
+
+  await test('window:isFullScreen', async () => {
+    const r = await sendControlCommand('window:isFullScreen');
+    assertTrue(r.ok, 'ok');
+    const value = (r.result && typeof r.result.result === 'boolean') ? r.result.result : r.result;
+    assertEqual(typeof value, 'boolean', 'returns boolean');
+  });
+
   // ── Config ────────────────────────────────────────────────────
   await test('controlApi:getConfig', async () => {
     const r = await sendControlCommand('controlApi:getConfig');
@@ -406,7 +445,7 @@ async function runControlApiTests() {
 
   await test('android:getLocalIpForTarget', async () => {
     if (!hasAdb()) throw new Error('skip: adb not installed');
-    const r = await sendControlCommand('android:getLocalIpForTarget', ['10.0.0.1']);
+    const r = await sendControlCommand('android:getLocalIpForTarget', ['192.0.2.10']);
     assertTrue(r.ok, 'ok');
   });
 
@@ -488,14 +527,14 @@ async function runControlApiTests() {
   // ── Serial 预设指令(data.serialPresets,临时连接测后清理) ──
   await test('serial:presets:save/get 往返', async () => {
     const tcId = 'test-preset-' + Date.now();
-    const btn = { id: 'p1', label: 'logcat', lines: ['su', 'logcat | grep -iE "begonia"'], sendEnter: true };
+    const btn = { id: 'p1', label: 'logcat', lines: ['su', 'logcat | grep -iE "myapp"'], sendEnter: true };
     const saveRes = await sendControlCommand('serial:presets:save', [tcId, [btn]]);
     assertTrue(saveRes.ok === true, 'save ok');
     const getRes = await sendControlCommand('serial:presets:get', [tcId]);
     const saved = getRes.result && getRes.result.presets;
     assertTrue(
       Array.isArray(saved) && saved.length === 1 && saved[0].label === 'logcat'
-        && Array.isArray(saved[0].lines) && saved[0].lines[0] === 'su' && saved[0].lines[1].includes('begonia'),
+        && Array.isArray(saved[0].lines) && saved[0].lines[0] === 'su' && saved[0].lines[1].includes('myapp'),
       'presets roundtrip (label/lines 保持)',
     );
     await sendControlCommand('serial:presets:save', [tcId, []]); // 清理
@@ -504,7 +543,7 @@ async function runControlApiTests() {
   // ── ADB Bridge 已保存隧道持久化(data.adbTunnels,临时隧道测后删除) ──
   await test('adb-bridge:save/list/delete-tunnel 持久化', async () => {
     const tid = 'test-tunnel-' + Date.now();
-    const t = { id: tid, name: 'tmp', host: '10.0.0.1', user: 'u', sshPort: 22, bindPort: 5037 };
+    const t = { id: tid, name: 'tmp', host: '192.0.2.10', user: 'u', sshPort: 22, bindPort: 5037 };
     const saveRes = await sendControlCommand('adb-bridge:save-tunnel', [t]);
     assertTrue(saveRes.ok === true, 'save ok');
     const listRes = await sendControlCommand('adb-bridge:list-tunnels');
@@ -652,7 +691,7 @@ async function runMcpTests() {
   });
 
   await test('MCP: android_getLocalIpForTarget', async () => {
-    const r = await callMcpTool('android_get_local_ip_for_target', { targetIp: '10.0.0.1' });
+    const r = await callMcpTool('android_get_local_ip_for_target', { targetIp: '192.0.2.10' });
     assertEqual(r.status, 200, 'status');
   });
 

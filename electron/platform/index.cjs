@@ -13,6 +13,28 @@
 
 const path = require('path');
 
+const ADAPTER_FILES = {
+  win32: './adapters/win32.cjs',
+  darwin: './adapters/darwin.cjs',
+  linux: './adapters/linux.cjs',
+};
+
+/**
+ * 获取当前平台的适配器（窗口 / shell / adb / 串口 / 打开目录 / 自启）。
+ * 适配器只返回数据与动作，UI 决策由 renderer 根据 capabilities 做。
+ * @param {string} [platform] 默认 process.platform，测试时可注入
+ */
+function getAdapter(platform = process.platform) {
+  const file = ADAPTER_FILES[platform];
+  if (!file) throw new Error(`Unsupported platform: ${platform}`);
+  return require(file);
+}
+
+/** 暴露给渲染层的平台能力描述（JSON-safe） */
+function getCapabilities(platform = process.platform) {
+  return getAdapter(platform).capabilities();
+}
+
 /**
  * Detect current platform
  * @returns {'windows' | 'linux' | 'darwin'}
@@ -83,4 +105,6 @@ module.exports = {
   createControl,
   getPlatformInfo,
   isControlSupported,
+  getAdapter,
+  getCapabilities,
 };

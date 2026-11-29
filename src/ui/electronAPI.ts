@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -43,6 +43,9 @@ export interface WorkspaceConfig {
 }
 
 export interface ElectronAPI {
+  /** 宿主平台（preload 注入；浏览器模式为 undefined） */
+  platform?: 'darwin' | 'win32' | 'linux' | string;
+
   // --- Connection management ---
   saveConnection: (conn: SavedConn) => Promise<void>;
   loadConnections: () => Promise<SavedConn[]>;
@@ -144,6 +147,8 @@ export interface ElectronAPI {
   windowClose:       () => void;
   windowHide:        () => void;
   windowIsMaximized: () => Promise<boolean>;
+  windowIsFullScreen: () => Promise<boolean>;
+  onFullScreenChange: (callback: (value: boolean) => void) => () => void;
 
   // --- Background / startup mode (tray, auto-launch) ---
   startupGetConfig: () => Promise<StartupConfig>;
@@ -266,6 +271,18 @@ export interface ElectronAPI {
     webUiPort: number;
     webBridgePort: number;
   }>;
+
+  // --- Platform Capabilities ---
+  appGetCapabilities: () => Promise<AppCapabilities>;
+
+  // --- Software Update ---
+  updateGetState: () => Promise<UpdateState>;
+  updateCheck: () => Promise<UpdateState>;
+  updateDownload: () => Promise<UpdateState>;
+  updateInstall: () => Promise<UpdateState>;
+  updateGetConfig: () => Promise<UpdateConfig>;
+  updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
+  onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
 
   // --- WebBridge ---
   webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;

@@ -16,7 +16,7 @@ export interface KeyButton {
 }
 
 /**
- * HDMI/UWA TV remote buttons frequently needed while debugging Atlas:
+ * HDMI/UWA TV remote buttons frequently needed while debugging Android TV:
  * dpad + kodi-style media keys + TV-specific keys + volume/power.
  */
 export const REMOTE_KEYS: KeyButton[] = [

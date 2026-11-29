@@ -1,7 +1,7 @@
 {
   "id": "dump-props",
   "name": "设备属性",
-  "description": "抓取 getprop 或指定属性(如 atlas 能力档位 persist.vt.atlas.*)",
+  "description": "抓取 getprop 或指定属性",
   "category": "inspect",
   "icon": "info",
   "inputs": [
@@ -18,28 +18,25 @@
       ]
     },
     {
-      "id": "adb-atlas-capability",
-      "label": "atlas 能力档位 (7 biz)",
+      "id": "adb-build-props",
+      "label": "系统版本信息",
       "transport": "adb",
       "requires": { "device": true },
       "steps": [
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.tvlogo.version"], "name": "tvlogo" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aipq.version"], "name": "aipq" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aipqv1.version"], "name": "aipqv1" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.game.version"], "name": "game" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiod.version"], "name": "aiod" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiaq.version"], "name": "aiaq" },
-        { "action": "adb", "args": ["shell", "getprop", "persist.vt.atlas.aiscene.version"], "name": "aiscene" }
+        { "action": "adb", "args": ["shell", "getprop", "ro.product.model"], "name": "model" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.build.version.release"], "name": "android" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.build.version.sdk"], "name": "sdk" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.product.cpu.abi"], "name": "abi" }
       ]
     },
     {
       "id": "adb-settings-keys",
-      "label": "atlas 对外 Settings 键",
+      "label": "常用 Settings 键",
       "transport": "adb",
       "requires": { "device": true },
       "steps": [
-        { "action": "adb", "args": ["shell", "settings", "get", "atlas_tvlogo_infos"], "name": "atlas_tvlogo_infos" },
-        { "action": "adb", "args": ["shell", "settings", "get", "atlas_model_capabilities"], "name": "atlas_model_capabilities" }
+        { "action": "adb", "args": ["shell", "settings", "get", "system", "screen_brightness"], "name": "screen_brightness" },
+        { "action": "adb", "args": ["shell", "settings", "get", "system", "user_rotation"], "name": "user_rotation" }
       ]
     }
   ]

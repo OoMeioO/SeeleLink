@@ -34,6 +34,7 @@ const {
   recordOutput, readOutputTail, clearOutputBuffer,
   sanitizeDeviceId, sanitizeCoordinate, isValidSerialPort,
 } = require('./utils.cjs');
+const { createUpdater } = require('./updater.cjs');
 
 // ============================================================
 // Config Management — 统一用户配置文件 ~/.seelelink/config.yaml
@@ -58,6 +59,7 @@ const defaultConfig = {
   followPath: { enabled: false }, // SSH 路径跟随:终端 cd 时文件面板跟随显示
   workspace: { root: '', items: { logs: { ...defaultWorkspaceItem }, ftp: { ...defaultWorkspaceItem }, tmp: { ...defaultWorkspaceItem }, screenshots: { ...defaultWorkspaceItem } } },
   ui: { zoom: null }, // UI 偏好(缩放等),存入 yaml 随用户配置走
+  update: { autoCheck: true }, // 自动检查更新(Windows 静默升级 / macOS 下载 pkg)
 };
 
 /** 读取整个用户配置(yaml);不存在则从旧 json 迁移 */
@@ -194,24 +196,28 @@ function saveConnections(conns) {
 
 let appConfig = loadConfig();
 
+// 更新服务实例(在 app.whenReady 中初始化)
+let updater = null;
+
+// ── Platform Adapter Layer (window / shell / adb / serial / folder / login) ──
+// 必须在 ensureAdbOnPath() 之前初始化：它依赖适配器提供 adb 名称与搜索目录。
+const platformLayer = require('./platform/index.cjs');
+const adapter = platformLayer.getAdapter();
+const { buildDarwinMenuTemplate } = require('./platform/menu-template.cjs');
+
 // ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
 // 优先级:ANDROID_HOME / ANDROID_SDK_ROOT / 标准 LOCALAPPDATA SDK;
 // 最后才是开发者本机兜底路径(不阻塞通用环境,换机无此目录会自动跳过)。
 function ensureAdbOnPath() {
-  const candidates = [
-    process.env.ANDROID_HOME ? path.join(process.env.ANDROID_HOME, 'platform-tools') : null,
-    process.env.ANDROID_SDK_ROOT ? path.join(process.env.ANDROID_SDK_ROOT, 'platform-tools') : null,
-    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk', 'platform-tools') : null,
-    // 开发者本机兜底(旧项目在 D: 盘工具链;无此目录自动跳过)
-    path.join('D:', 'workspace', 'tools', 'platform-tools'),
-  ].filter(Boolean);
+  const adbName = adapter.adb.name;
+  const candidates = adapter.adb.searchDirs(os.homedir());
   for (const dir of candidates) {
     try {
-      if (dir && fs.existsSync(path.join(dir, 'adb.exe'))) {
+      if (dir && fs.existsSync(path.join(dir, adbName))) {
         if (!process.env.PATH || !process.env.PATH.split(path.delimiter).includes(dir)) {
           process.env.PATH = dir + path.delimiter + (process.env.PATH || '');
         }
-        log('ADB resolved:', path.join(dir, 'adb.exe'));
+        log('ADB resolved:', path.join(dir, adbName));
         return;
       }
     } catch (e) { /* keep searching */ }
@@ -231,10 +237,12 @@ function log(...args) {
   const msg = new Date().toISOString() + ' ' + args.join(' ');
   console.log(msg);
   try {
-    const dir = path.dirname(logFile);
+    // 路径在调用时才解析:loadConfig() 在模块顶部先于 logFile 声明执行,
+    // 直接引用 const 会命中 TDZ(Cannot access 'logFile' before initialization)。
+    const dir = path.join(os.homedir(), '.seelelink');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(logFile, msg + '\n');
-    fs.appendFileSync(debugLogFile, msg + '\n');
+    fs.appendFileSync(path.join(dir, 'electron.log'), msg + '\n');
+    fs.appendFileSync(path.join(dir, 'debug.log'), msg + '\n');
   } catch (e) { console.error('log error:', e); }
 }
 
@@ -880,9 +888,7 @@ ipcMain.handle('log:openFolder', async (event, logId) => {
     folder = getLogDir();
   }
   if (folder && fs.existsSync(folder)) {
-    if (process.platform === 'win32') {
-      exec(`explorer "${folder}"`);
-    }
+    adapter.openFolder(shell, folder);
   }
   return folder;
 });
@@ -1592,6 +1598,9 @@ function disconnectSSH(connId) {
 }
 
 function connectPowerShell(connId) {
+  if (!adapter.capabilities().features.powershell) {
+    return Promise.reject(new Error('PowerShell 仅在 Windows 上可用'));
+  }
   if (psConnections.has(connId)) return Promise.resolve('already connected');
   if (psConnections.size >= MAX_CONNECTIONS.ps) return Promise.reject(new Error('max PowerShell connections reached'));
   const ptyLib = ensureNodePty();
@@ -1599,15 +1608,11 @@ function connectPowerShell(connId) {
 
   const logId = createSessionLog('powershell', `PowerShell_${connId}`);
 
-  // Remove PSReadLine at startup — prevents input echo and inline prediction rendering
-  // that corrupt the terminal display. Without PSReadLine, PowerShell behaves like a
-  // dumb terminal; xterm.js handles all visual echo (no double echo).
-  // Use ConPTY (conpty: true) to match VSCode's approach.
-  const pty = ptyLib.spawn('powershell.exe', [
-    '-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass',
-    '-Command', 'try { Remove-Module PSReadLine -Force -ErrorAction SilentlyContinue } catch {}',
-  ], {
-    name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(), env: process.env, conpty: true,
+  // 参数/环境由平台适配器提供（移除 PSReadLine 以避免双回显，使用 ConPTY）
+  const shell = adapter.resolveShell('powershell');
+  const pty = ptyLib.spawn(shell.file, shell.args, {
+    name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(),
+    env: { ...process.env, ...shell.env }, conpty: shell.conpty,
   });
 
   // VSCode-style: node-pty's outSocket.setEncoding('utf8') handles decoding
@@ -1651,49 +1656,16 @@ function connectCMD(connId) {
 
   const logId = createSessionLog('bash', `Bash_${connId}`);
 
-  // Find Git Bash using `where bash` (Windows native, more reliable than cygpath)
-  let bashPath = 'bash';
-  try {
-    const { execSync } = require('child_process');
-    const whereOut = execSync('where bash 2>/dev/null', { encoding: 'utf8', timeout: 5000, shell: true }).trim().split('\n')[0];
-    if (whereOut && require('fs').existsSync(whereOut.trim())) {
-      bashPath = whereOut.trim();
-    }
-  } catch (e) {
-    // where failed, try direct paths
-    const possiblePaths = [
-      'C:\\Windows\\System32\\bash.exe',
-      'C:\\Program Files\\Git\\bin\\bash.exe',
-      'C:\\Program Files (x86)\\Git\\bin\\bash.exe',
-    ];
-    for (const p of possiblePaths) {
-      try {
-        if (require('fs').existsSync(p)) {
-          bashPath = p;
-          break;
-        }
-      } catch (e2) { /* ignore */ }
-    }
-  }
+  // 平台适配器决定本地 shell：Windows→Git Bash，macOS→zsh/bash，Linux→bash
+  const shell = adapter.resolveShell('bash');
+  log('Using shell at:', shell.file);
 
-  log('Using bash at:', bashPath);
-
-  // Git Bash uses MSYS2, does not support ConPTY, use WinPTY mode (conpty: false)
-  // Set LC_ALL=en_US.UTF-8 / LANG=en_US.UTF-8 to ensure UTF-8 output
-  // Set a simple PS1 to avoid special character rendering issues in hostname
-  const env = {
-    ...process.env,
-    LC_ALL: 'en_US.UTF-8',
-    LANG: 'en_US.UTF-8',
-    MSYS: 'enablewjdriver',  // Enable wide character support
-    PS1: '\\u@\\h:\\w\\$ ',  // Simple prompt: user@host:path$
-  };
-  const pty = ptyLib.spawn(bashPath, ['--login', '-i'], {
+  const pty = ptyLib.spawn(shell.file, shell.args, {
     name: 'xterm-256color',
     cols: 120, rows: 30,
     cwd: os.homedir(),
-    env,
-    conpty: false,  // Git Bash doesn't support ConPTY
+    env: { ...process.env, ...shell.env },
+    conpty: shell.conpty,
   });
 
   // node-pty's outSocket.setEncoding('utf8') handles decoding
@@ -2092,7 +2064,7 @@ async function listSerialPortsSafe() {
           pnpId: p.pnpId || '',
           vendorId: p.vendorId || '',
           productId: p.productId || '',
-        })).filter(p => p.path && p.path.startsWith('COM'));
+        })).filter(p => p.path && adapter.serialAccept(p.path));
         lastGoodSerialList = mapped;
         resolve(mapped);
       }).catch((e) => {
@@ -2238,14 +2210,27 @@ let streamWriteCount = 0;
 // ============================================================
 // System Tray + Background Mode
 // ============================================================
-/** Build a nativeImage tray icon from the bundled jpg/icon assets. */
+/** Build a nativeImage tray icon from the bundled icon assets. */
 function createTrayIcon() {
-  // Prefer a dedicated PNG if present; fall back to the bundled JPG.
+  const isMac = process.platform === 'darwin';
   const png = path.join(__dirname, '../assets/tray-icon.png');
+  const template = path.join(__dirname, '../assets/trayTemplate.png');
   const jpg = path.join(__dirname, '../assets/SeeleLinkIcon.jpg');
+
+  // 优先使用应用图标（18px + @2x），彩色显示；macOS 不再强制模板图
   if (fs.existsSync(png)) {
     const img = nativeImage.createFromPath(png);
-    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+    if (!img.isEmpty()) {
+      return isMac ? img : img.resize({ width: 16, height: 16 });
+    }
+  }
+  // 兜底：macOS 模板图（黑白，跟随系统外观）
+  if (isMac && fs.existsSync(template)) {
+    const img = nativeImage.createFromPath(template);
+    if (!img.isEmpty()) {
+      img.setTemplateImage(true);
+      return img;
+    }
   }
   if (fs.existsSync(jpg)) {
     const img = nativeImage.createFromPath(jpg);
@@ -2318,6 +2303,7 @@ function createTray() {
         click: (item) => { setAutoLaunch(item.checked); },
       },
       { type: 'separator' },
+      { label: '检查更新', click: () => { showWindow(); updater?.check().catch((e) => log('update check failed:', e.message)); } },
       { label: '复制局域网 HTTP 地址', click: copyLanHttp },
       { label: '退出', click: () => { quitting = true; app.quit(); } },
     ]));
@@ -2497,9 +2483,13 @@ function createWindow() {
   try { fs.writeFileSync(debugLogFile, ''); } catch (e) {}
 
   log('Creating window');
+  // 平台差异（mac 原生红绿灯 / Windows 无边框）由适配器提供
+  const platformWindowOptions = adapter.windowOptions();
+
   mainWindow = new BrowserWindow({
     width: 1200, height: 800, minWidth: 900, minHeight: 600,
-    frame: false, backgroundColor: '#1e1e1e',
+    ...platformWindowOptions,
+    backgroundColor: '#1e1e1e',
     icon: path.join(__dirname, '../assets/SeeleLinkIcon.jpg'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -2507,6 +2497,15 @@ function createWindow() {
   // 恢复上次的 UI 缩放(原生页面缩放);load 完成后再设一次,防止被导航重置
   applyUiZoom(mainWindow.webContents);
   mainWindow.webContents.on('did-finish-load', () => applyUiZoom(mainWindow.webContents));
+
+  // 全屏状态同步到渲染层：macOS 全屏时标题栏/红绿灯由系统隐藏，
+  // 自绘标题栏需要收起（否则顶部会留下 34px 横条和 84px 空洞）。
+  const sendFullScreenState = (value) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try { mainWindow.webContents.send('window:fullScreen', !!value); } catch (e) { /* ignore */ }
+  };
+  mainWindow.on('enter-full-screen', () => sendFullScreenState(true));
+  mainWindow.on('leave-full-screen', () => sendFullScreenState(false));
 
   // Background mode: launched with --hidden (auto-launch) → start without
   // showing the window; the tray keeps the app alive and clickable.
@@ -2526,8 +2525,17 @@ function createWindow() {
   mainWindow.on('close', (e) => {
     if (!quitting) {
       e.preventDefault();
-      mainWindow.hide();
-      log('Window hidden to tray');
+      // 全屏时先退出全屏再隐藏，否则下次唤起会停留在全屏 Space（GitHub Desktop 同款处理）
+      if (mainWindow.isFullScreen()) {
+        mainWindow.once('leave-full-screen', () => {
+          if (mainWindow && !quitting) mainWindow.hide();
+          log('Window hidden to tray (left fullscreen)');
+        });
+        mainWindow.setFullScreen(false);
+      } else {
+        mainWindow.hide();
+        log('Window hidden to tray');
+      }
     }
   });
 
@@ -2546,6 +2554,41 @@ function createWindow() {
   mainWindow.on('closed', () => { log('Window closed'); mainWindow = null; });
   log('Window created');
 }
+
+// ============================================================
+// Native macOS application menu
+// ============================================================
+/** 唤出窗口并切到 Settings(供 ⌘, 与 Dock 菜单使用) */
+function showSettingsTab() {
+  if (!mainWindow) createWindow();
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  mainWindow.webContents.send('window:switchTab', 'settings');
+}
+
+/**
+ * macOS 使用系统菜单栏；Windows/Linux 继续用窗口内的自绘菜单，
+ * 因此这里在非 darwin 平台直接移除默认菜单（避免重复的快捷键）。
+ */
+function buildApplicationMenu() {
+  // 只有声明了原生菜单的平台（macOS）才安装；其他平台继续用窗口内菜单
+  if (adapter.capabilities().window.menu !== 'native') {
+    Menu.setApplicationMenu(null);
+    return;
+  }
+
+  const template = buildDarwinMenuTemplate({
+    appName: 'SeeleLink',
+    onOpenSettings: showSettingsTab,
+    onOpenExternal: (url) => shell.openExternal(url),
+    showDevTools: process.env.NODE_ENV === 'development',
+  });
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
 
 // ============================================================
 // Control API Server (TCP, dynamic start/stop)
@@ -3823,7 +3866,7 @@ function buildMcpTools() {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Connection ID' },
-          deviceId: { type: 'string', description: 'ADB device serial (e.g. 192.168.1.100:5555)' },
+          deviceId: { type: 'string', description: 'ADB device serial (e.g. 192.0.2.100:5555)' },
         },
         required: ['id', 'deviceId'],
       },
@@ -5452,50 +5495,31 @@ function stopMcpServer() {
 // Defined globally so both handleControlCommand and scanAndroidNetwork can use it
 function findAdbPath() {
   const { existsSync } = require('fs');
-  const { env } = require('process');
   const { execSync } = require('child_process');
 
-  // Try PATH first
+  // Try PATH first（finder 由平台适配器提供：where / which）
   try {
-    const output = execSync('where adb', { encoding: 'utf8', timeout: 5000 });
-    const adbInPath = output.trim().split('\n')[0];
+    const output = execSync(adapter.adb.finder, { encoding: 'utf8', timeout: 5000 });
+    const adbInPath = output.trim().split(/\r?\n/)[0];
     log('[ADB] Found in PATH:', adbInPath);
     if (adbInPath && existsSync(adbInPath)) return adbInPath;
   } catch (e) {
     log('[ADB] Not found in PATH:', e.message);
   }
 
-  // Try common Windows locations (LOCALAPPDATA and F: drive where Android SDK might be installed)
-  const localAppData = env.LOCALAPPDATA || '';
-  const programFiles = env['ProgramFiles'] || 'C:\\Program Files';
-  const programFilesX86 = env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const home = env.USERPROFILE || env.HOME || '';
-
-  const commonPaths = [
-    // Standard LOCALAPPDATA
-    `${localAppData}\\Android\\Sdk\\platform-tools\\adb.exe`,
-    // Program Files locations
-    `${programFiles}\\Android\\Sdk\\platform-tools\\adb.exe`,
-    `${programFilesX86}\\Android\\Sdk\\platform-tools\\adb.exe`,
-    // Home directory
-    `${home}\\AppData\\Local\\Android\\Sdk\\platform-tools\\adb.exe`,
-    // Old SDK locations
-    'C:\\Android\\Sdk\\platform-tools\\adb.exe',
-    'C:\\Program Files\\Android\\android-sdk\\platform-tools\\adb.exe',
-    'C:\\Program Files (x86)\\Android\\android-sdk\\platform-tools\\adb.exe',
-  ];
-
-  for (const p of commonPaths) {
+  // 平台常见安装目录
+  for (const dir of adapter.adb.searchDirs(os.homedir())) {
+    const candidate = path.join(dir, adapter.adb.name);
     try {
-      if (existsSync(p)) {
-        log('[ADB] Found at:', p);
-        return p;
+      if (existsSync(candidate)) {
+        log('[ADB] Found at:', candidate);
+        return candidate;
       }
     } catch (e) { /* ignore */ }
   }
 
-  log('[ADB] WARNING: adb not found, returning "adb" as fallback');
-  return 'adb'; // fallback to PATH lookup (will likely fail)
+  log('[ADB] WARNING: adb not found, returning fallback');
+  return adapter.adb.name;
 }
 
 // ============================================================
@@ -6532,6 +6556,9 @@ async function handleControlCommand(req) {
     case 'window:isMaximized': {
       return { ok: true, result: mainWindow ? mainWindow.isMaximized() : false };
     }
+    case 'window:isFullScreen': {
+      return { ok: true, result: mainWindow ? mainWindow.isFullScreen() : false };
+    }
     case 'window:startDebug': {
       if (mainWindow) mainWindow.webContents.send('window:startDebug');
       return { ok: true };
@@ -6721,6 +6748,9 @@ async function handleControlCommand(req) {
     case 'app:getInfo': {
       return { ok: true, result: { name: 'SeeleLink', version: app.getVersion(), platform: process.platform, arch: process.arch, electron: process.versions.electron, node: process.versions.node } };
     }
+    case 'app:getCapabilities': {
+      return { ok: true, result: platformLayer.getCapabilities() };
+    }
 
     // ── Execute commands ────────────────────────────────────────
     case 'ps:execute': {
@@ -6835,6 +6865,26 @@ app.whenReady().then(() => {
   // Cleanup old session logs on startup
   cleanupOldLogs();
 
+  // 更新服务:注册 IPC 通道(必须在窗口加载前完成)
+  updater = createUpdater({
+    log,
+    getWindow: () => mainWindow,
+    onBeforeInstall: () => { quitting = true; },
+  });
+  updater.registerIpc();
+
+  // macOS: 原生菜单栏 + 原生"关于"面板；其他平台移除默认菜单
+  if (process.platform === 'darwin') {
+    app.setAboutPanelOptions({
+      applicationName: 'SeeleLink',
+      applicationVersion: app.getVersion(),
+      version: app.getVersion(),
+      copyright: 'Copyright © 2026 SeeleLink',
+      credits: '统一连接工具 · SSH / Serial / PowerShell / Bash / WebSocket / Android / IR',
+    });
+  }
+  buildApplicationMenu();
+
   createWindow();
   startControlServer(appConfig.controlApi);
   startMcpServer(appConfig.mcpApi);
@@ -6854,6 +6904,9 @@ app.whenReady().then(() => {
 
   // Initialize plugin system
   initializePlugins();
+
+  // 自动检查更新(仅打包版本生效;启动延迟 + 每 6 小时)
+  updater.startAutoCheck({ autoCheck: appConfig.update?.autoCheck !== false });
 });
 
 // Window-all-closed → background mode keeps running (services stay up).
@@ -6863,6 +6916,14 @@ app.on('window-all-closed', (e) => {
   log('Window all closed (background mode keeps running)');
   // Keep WebBridge / Control API / MCP / tray alive in background mode.
   // Nothing to shut down unless we are actually quitting.
+});
+
+// macOS: 点 Dock 图标时唤回窗口(关闭按钮只隐藏窗口，不退出应用)
+app.on('activate', () => {
+  if (!mainWindow) { createWindow(); return; }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 });
 
 app.on('before-quit', () => {
@@ -7269,6 +7330,10 @@ ipcMain.on('window:close', () => {
 
 ipcMain.handle('window:isMaximized', () => {
   return mainWindow ? mainWindow.isMaximized() : false;
+});
+
+ipcMain.handle('window:isFullScreen', () => {
+  return mainWindow ? mainWindow.isFullScreen() : false;
 });
 
 // Real exit (File → Exit / tray Exit / window_close flow). Sets quitting so
@@ -7715,6 +7780,9 @@ ipcMain.handle('plugin:openFolder', async () => {
   return { ok: true };
 });
 
+// 平台能力描述（渲染层据此决定窗口 chrome / 终端类型 / 功能显隐）
+ipcMain.handle('app:getCapabilities', async () => platformLayer.getCapabilities());
+
 // Get app info (paths)
 ipcMain.handle('app:getInfo', async () => {
   // Get the LAN IP address that other machines can use to reach this host
@@ -7747,6 +7815,22 @@ ipcMain.handle('app:getInfo', async () => {
   };
 });
 
+// ── 更新设置(自动检查开关)────────────────────────────────────────────
+ipcMain.handle('update:getConfig', async () => ({
+  autoCheck: appConfig.update?.autoCheck !== false,
+}));
+
+ipcMain.handle('update:setConfig', async (_event, patch) => {
+  const next = { ...(appConfig.update || {}), ...(patch && typeof patch === 'object' ? patch : {}) };
+  appConfig.update = next;
+  saveConfig(appConfig);
+  if (updater) {
+    updater.stopAutoCheck();
+    if (next.autoCheck !== false) updater.startAutoCheck({ autoCheck: true });
+  }
+  return { autoCheck: next.autoCheck !== false };
+});
+
 // ── Startup / Background-mode config (Settings UI + tray) ─────────────
 /**
  * Read the OS-level "run at logon" truth. In dev mode Electron writes the
@@ -7756,17 +7840,8 @@ ipcMain.handle('app:getInfo', async () => {
  * sync we scan HKCU Run for our own executable path (both dev + packaged).
  */
 function readAutoLaunchState() {
-  try {
-    const { execSync } = require('child_process');
-    const out = execSync('reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"', { encoding: 'utf8', timeout: 5000, windowsHide: true });
-    const exeMarker = path.basename(process.execPath).toLowerCase();
-    // Matches a Run value whose data points at this executable (path match).
-    return out.split('\n').some(line => {
-      if (!line.trim() || !line.includes('REG_SZ')) return false;
-      const data = line.split('REG_SZ')[1] || '';
-      return data.toLowerCase().includes(exeMarker);
-    });
-  } catch (e) { return false; }
+  // 平台差异（mac 登录项 / Windows 注册表）由适配器处理
+  try { return adapter.loginItemGet(app) === true; } catch (e) { return false; }
 }
 
 ipcMain.handle('startup:getConfig', async () => {

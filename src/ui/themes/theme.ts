@@ -13,6 +13,11 @@
  * useThemeStyles 读取 theme.colors.* 供 App.tsx 使用。
  */
 import type { Theme } from './types';
+import { getUiMetrics } from '../platform';
+
+// 平台 UI 度量（macOS 按 HIG：13pt 正文 / 6-10 圆角 / 24px 状态栏 / 260 侧栏）
+const PLATFORM = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined;
+const UI = getUiMetrics(PLATFORM);
 
 // ── Dark Theme ──────────────────────────────────────────────────────────────
 export const darkTheme: Theme = {
@@ -277,7 +282,7 @@ export type { Theme } from './types';
 export const typography = {
   fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
   fontFamilyMono: '"SF Mono", "Cascadia Code", Consolas, monospace',
-  size: { xs: 10, sm: 11, base: 12, md: 13, lg: 14, xl: 16, xxl: 18, title: 20 },
+  size: { xs: 10, sm: 11, base: UI.baseFontSize, md: 13, lg: UI.baseFontSize >= 13 ? 15 : 14, xl: 16, xxl: 18, title: 20 },
   weight: { regular: 400, medium: 500, semibold: 600, bold: 700 },
   lineHeight: { tight: 1.2, normal: 1.5, relaxed: 1.75 },
 };
@@ -287,9 +292,9 @@ export const spacing = {
 };
 
 export const radius = {
-  sm: 3,
-  md: 4,
-  lg: 6,
+  sm: UI.radiusSm,
+  md: UI.radiusMd,
+  lg: UI.radiusLg,
   full: 9999,
 };
 
@@ -407,7 +412,7 @@ export function createStyles(theme: Theme['colors']) {
       fontFamily: typography.fontFamily, fontSize: typography.size.base, overflow: 'hidden',
     },
     titleBar: {
-      height: 32, backgroundColor: t.bgSecondary, borderBottom: `1px solid ${t.border}`,
+      height: UI.titleBarHeight, backgroundColor: t.bgSecondary, borderBottom: `1px solid ${t.border}`,
       display: 'flex', alignItems: 'center', padding: `0 ${spacing.sm}`,
       gap: spacing.xs, WebkitAppRegion: 'drag' as const, userSelect: 'none' as const,
     },
@@ -423,7 +428,7 @@ export function createStyles(theme: Theme['colors']) {
     },
     content: { flex: 1, display: 'flex', overflow: 'hidden' },
     sidebar: {
-      width: 250, backgroundColor: t.bgSecondary, borderRight: `1px solid ${t.border}`,
+      width: UI.sidebarWidth, backgroundColor: t.bgSecondary, borderRight: `1px solid ${t.border}`,
       display: 'flex', flexDirection: 'column' as const, overflow: 'hidden',
     },
     sidebarHeader: {
@@ -448,6 +453,10 @@ export function createStyles(theme: Theme['colors']) {
       padding: `${spacing.xs}px ${spacing.sm}px`, cursor: 'pointer',
       transition: 'background-color 0.08s', backgroundColor: 'transparent',
       border: 'none', width: '100%', textAlign: 'left' as const, color: t.text,
+      // macOS：列表行内缩 + 圆角选中，贴近原生侧栏
+      ...(UI.sidebarItemInset > 0
+        ? { margin: `0 ${UI.sidebarItemInset}px`, width: `calc(100% - ${UI.sidebarItemInset * 2}px)`, borderRadius: UI.radiusSm }
+        : {}),
     },
     connectionItemHover: { backgroundColor: t.bgHover },
     connectionItemActive: { backgroundColor: t.bgSelected },
@@ -476,9 +485,9 @@ export function createStyles(theme: Theme['colors']) {
     mainArea: { flex: 1, display: 'flex', flexDirection: 'column' as const, overflow: 'hidden' },
     terminalContainer: { flex: 1, overflow: 'hidden', backgroundColor: t.bg, borderTop: `1px solid ${t.border}` },
     statusBar: {
-      height: 22, backgroundColor: t.bgSecondary, borderTop: `1px solid ${t.border}`,
+      height: UI.statusBarHeight, backgroundColor: t.bgSecondary, borderTop: `1px solid ${t.border}`,
       display: 'flex', alignItems: 'center', padding: `0 ${spacing.sm}`, gap: spacing.lg,
-      fontSize: typography.size.xs, color: t.textSecondary,
+      fontSize: UI.statusBarFontSize, color: t.textSecondary,
     },
     statusItem: { display: 'flex', alignItems: 'center', gap: spacing.xxs },
     button: {

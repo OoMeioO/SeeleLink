@@ -48,6 +48,7 @@ docs/
 | [TERMINAL.md](TERMINAL.md) | 终端系统设计 |
 | [IPC.md](IPC.md) | IPC 通道注册表 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 开发指南 |
+| [RELEASE.md](RELEASE.md) | 打包、发布与自动更新 |
 
 ## 核心服务端口
 

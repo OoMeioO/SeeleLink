@@ -21,7 +21,8 @@ import { PresetPage } from './components/PresetPage';
 import { LogSessionsPage } from './components/LogSessionsPage';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
-import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice } from './types';
+import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
+import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
 import type { SshFileEntry, WorkspaceItems, WorkspacePathItem, WorkspaceConfig } from './electronAPI';
 
 // Lucide icons for consistent icon set
@@ -147,6 +148,49 @@ export default function App() {
   const [apiReady, setApiReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  // 平台能力（窗口 chrome / 终端类型 / 功能显隐）
+  const [caps, setCaps] = useState<AppCapabilities | null>(null);
+  // 全屏状态（macOS 全屏时收起自绘标题栏）
+  const [isFullScreen, setIsFullScreen] = useState(false);
+
+  // 平台能力加载（窗口 chrome / 终端类型 / 功能显隐）
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const c = await window.electronAPI?.appGetCapabilities?.();
+        if (!cancelled && c) {
+          document.documentElement.dataset.platform = c.os;
+          setCaps(c);
+        }
+      } catch (e) { /* 能力加载失败时退回平台字段 */ }
+    })();
+    return () => { cancelled = true; };
+  }, [apiReady]);
+
+  // 全屏状态：初始化 + 订阅主进程事件
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const v = await window.electronAPI?.windowIsFullScreen?.();
+        if (!cancelled) setIsFullScreen(!!v);
+      } catch (e) { /* ignore */ }
+    })();
+    const off = window.electronAPI?.onFullScreenChange?.((value) => setIsFullScreen(!!value));
+    return () => { cancelled = true; off?.(); };
+  }, []);
+
+  const isMac = caps?.os === 'darwin' || (!caps && window.electronAPI?.platform === 'darwin');
+  const ui = getUiMetrics(caps?.os || window.electronAPI?.platform);
+  const inWindowMenu = showInWindowMenu(caps, isMac);
+  const customWindowControls = showWindowControls(caps, isMac);
+  const gdiSupported = supportsGdiCapture(caps, isMac);
+  const titleBarVisible = shouldShowTitleBar(caps, isFullScreen, isMac);
+  const visibleTabs = TABS
+    .filter(t => isShellTabSupported(t.id, caps))
+    .map(t => ({ ...t, label: shellTabLabel(t.id, caps, t.label) }));
+
   // Android 状态收口到 androidStore(左栏设备发现 + 右区会话);这里订阅以
   // 镜像进全局标签栏(WorkspaceStore),连接/断开/激活都改 store 触发。
   const androidTabs = useAndroidStore(s => s.tabs);
@@ -161,6 +205,9 @@ export default function App() {
   });
   // IR 工作台视图(遥控器/指令库/序列/类型配置)
   const [irView, setIrView] = useState<IRView>('remote');
+
+  // 应用版本(来自主进程 app:getInfo,用于 About/更新面板)
+  const [appVersion, setAppVersion] = useState<string>('');
 
   // ADB Bridge 已保存隧道(Settings 内嵌,data.adbTunnels 持久化)与选中项
   const [tunnels, setTunnels] = useState<AdbBridgeTunnel[]>([]);
@@ -181,7 +228,7 @@ export default function App() {
     let wsUrl = params.get('ws');
     if (!wsUrl) {
       // Derive WebBridge URL from current page hostname
-      // e.g., if accessing http://192.168.137.1:9383, connect to ws://192.168.137.1:9382
+      // e.g., if accessing http://192.0.2.1:9383, connect to ws://192.0.2.1:9382
       const host = window.location.hostname;
       wsUrl = `ws://${host}:9382`;
     }
@@ -215,6 +262,18 @@ export default function App() {
       setAuthError('Failed to connect to WebBridge server.');
     });
   }, []);
+
+  // 读取应用版本(About / 更新面板共用)
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const info = await window.electronAPI?.appGetInfo?.();
+        if (!cancelled && info?.version) setAppVersion(info.version);
+      } catch (e) { /* 浏览器模式尚未连接时忽略 */ }
+    })();
+    return () => { cancelled = true; };
+  }, [apiReady]);
 
   // Load IR data on mount + 在连接就绪(浏览器模式 WebSocket 认证完成)时重取:
   // 挂载时 WebBridge 可能还没认证,首次 irLoad 会失败 → irData 永远为空(指令库/类型配置空)。
@@ -707,7 +766,8 @@ export default function App() {
       if (target && target.closest && target.closest('.xterm')) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = (e.key || '').toLowerCase();
-        if (k === 'w') { e.preventDefault(); if (activeConnTabId) closeTab(activeConnTabId); }
+        // ⌘⇧W 留给 macOS 原生「关闭窗口」菜单项
+        if (k === 'w' && !e.shiftKey) { e.preventDefault(); if (activeConnTabId) closeTab(activeConnTabId); }
         else if (k === 'f') { e.preventDefault(); searchInputRef.current?.focus(); }
         else if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); switchConnTab(-1); }
         else if (e.key === 'Tab') { e.preventDefault(); switchConnTab(1); }
@@ -906,7 +966,7 @@ export default function App() {
     icon: React.ReactNode; label: string; description: string; children: React.ReactNode;
   }) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
           <div style={{ color: colors.textSecondary, marginTop: 2, flexShrink: 0 }}>{icon}</div>
           <div>
@@ -921,13 +981,13 @@ export default function App() {
 
   // Render Settings content
   const renderSettings = () => (
-    <div style={{ padding: '24px 32px', flex: 1, overflow: 'auto' }}>
-      <h2 style={{ fontSize: 16, fontWeight: 600, marginBottom: 20, color: colors.text, display: 'flex', alignItems: 'center', gap: 8 }}>
+    <div style={{ padding: ui.settingsPadding, flex: 1, overflow: 'auto', width: '100%', maxWidth: ui.settingsMaxWidth, margin: '0 auto', boxSizing: 'border-box' }}>
+      <h2 style={{ fontSize: ui.settingsTitleSize, fontWeight: 600, marginBottom: 20, color: colors.text, display: 'flex', alignItems: 'center', gap: 8 }}>
         <Settings size={20} style={{ verticalAlign: 'middle' }} /> Settings
       </h2>
 
       {/* Design Theme - 4 row layout */}
-      <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
+      <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
         {/* Row 1: Label with icon */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
           <Palette size={16} style={{ color: colors.textSecondary, flexShrink: 0 }} />
@@ -1180,7 +1240,8 @@ export default function App() {
           {([
             { key: 'auto', label: 'Auto' },
             { key: 'foreground', label: 'Foreground' },
-            { key: 'gdi', label: 'GDI' },
+            // GDI 是 Windows 专有截图后端，其他平台不展示
+            ...(gdiSupported ? [{ key: 'gdi' as const, label: 'GDI' }] : []),
           ] as const).map(({ key, label }) => (
             <button
               type="button"
@@ -1220,8 +1281,11 @@ export default function App() {
         </button>
       </SettingsRow>
 
+      {/* Software update */}
+      <UpdateSettings />
+
       {/* About */}
-      <SettingsRow icon={<Info size={16} style={{ verticalAlign: 'middle' }} />} label="About" description="SeeleLink v0.1.0">
+      <SettingsRow icon={<Info size={16} style={{ verticalAlign: 'middle' }} />} label="About" description={`SeeleLink v${appVersion || '—'}`}>
         <></>
       </SettingsRow>
     </div>
@@ -1276,13 +1340,23 @@ export default function App() {
         </div>
       )}
 
-      {/* Title Bar */}
-      <div style={{ ...styles.titleBar, padding: '0 16px' }}>
-        <div style={styles.logo}>
+      {/* Title Bar — macOS 全屏时收起（红绿灯与原生标题栏由系统接管） */}
+      <div
+        aria-hidden={!titleBarVisible}
+        style={{
+          ...styles.titleBar,
+          padding: isMac ? `0 16px 0 ${ui.titleBarPaddingLeft}px` : '0 16px',
+          ...(titleBarVisible ? {} : { height: 0, minHeight: 0, padding: 0, borderBottom: 'none', overflow: 'hidden' }),
+        }}
+      >
+        {!isMac && (
+        <div style={{ ...styles.logo, fontSize: isMac ? 13 : undefined }}>
           <Activity size={16} style={{ color: colors.primary }} />
           <span>SeeleLink</span>
         </div>
+        )}
         
+        {inWindowMenu && (
         <div style={{ ...styles.menuBar, marginLeft: 24 }} role="menubar">
           <div style={{ position: 'relative' }}>
             <button role="menuitem" aria-haspopup="true" aria-expanded={fileMenuOpen ? "true" : "false"} style={{ ...styles.menuItem, backgroundColor: fileMenuOpen ? colors.bgHover : 'transparent' }} onClick={(e) => { e.stopPropagation(); setFileMenuOpen(!fileMenuOpen); setEditMenuOpen(false); setViewMenuOpen(false); setHelpMenuOpen(false); }}>File</button>
@@ -1325,15 +1399,17 @@ export default function App() {
                 <MenuButton label="Documentation" onClick={() => { setHelpMenuOpen(false); showToast('文档见项目 docs/ 目录,入口 README.md'); }} />
                 <MenuButton label="Report Issue" onClick={() => { setHelpMenuOpen(false); showToast('请在 Gitee 仓库提 Issue:gitee.com/OoMeioO/seelelink'); }} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
-                <MenuButton label="About SeeleLink" icon={<Info size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setHelpMenuOpen(false); showToast('SeeleLink v0.1.0 — 统一连接工具:SSH/Serial/PS/Bash/WS/ADB/IR'); }} />
+                <MenuButton label="About SeeleLink" icon={<Info size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setHelpMenuOpen(false); showToast(`SeeleLink v${appVersion || '—'} — 统一连接工具:SSH/Serial/PS/Bash/WS/ADB/IR`); }} />
               </div>
             )}
           </div>
         </div>
+        )}
         
         <div style={{ flex: 1 }} />
 
-        {/* Design Theme gallery trigger — current theme swatch + name */}
+        {/* Design Theme gallery trigger — macOS 移到底部状态栏，标题栏只留红绿灯 */}
+        {!isMac && (
         <button
           onClick={() => setShowGallery(true)}
           title="Theme Gallery"
@@ -1355,23 +1431,26 @@ export default function App() {
             {designTheme?.name || 'Default'}
           </span>
         </button>
+        )}
 
-        <AdbStatus />
+        {!isMac && <AdbStatus />}
 
+        {customWindowControls && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) }}>
           <button className="window-control-btn" onClick={() => window.electronAPI?.windowMinimize()} title="Minimize"><Minus size={16} /></button>
           <button className="window-control-btn" onClick={() => window.electronAPI?.windowMaximize()} title="Maximize"><Square size={14} /></button>
           <button className="window-control-btn close" onClick={() => window.electronAPI?.windowClose()} title="Close"><X size={16} /></button>
         </div>
+        )}
       </div>
 
       {/* Protocol Tab Bar — rounded pill tabs with soft active glow */}
       <div role="tablist" aria-label="Connection type" style={{
-        display: 'flex', alignItems: 'center', gap: 4,
+        display: 'flex', alignItems: 'center', gap: ui.tabPillGap,
         backgroundColor: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`,
-        padding: '6px 16px', overflowX: 'auto',
+        padding: ui.tabBarPadding, overflowX: 'auto',
       }}>
-        {TABS.map(tab => {
+        {visibleTabs.map(tab => {
           const Icon = tab.IconComponent;
           const isActive = activeTab === tab.id;
           return (
@@ -1383,11 +1462,11 @@ export default function App() {
               onClick={() => setActiveTab(tab.id)}
               style={{
                 display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8,
-                padding: '6px 14px', fontSize: 13, borderRadius: theme.radius.md,
+                padding: ui.tabPillPadding, fontSize: 13, borderRadius: theme.radius.md,
                 color: isActive ? colors.primary : colors.textSecondary,
                 backgroundColor: isActive ? colors.primary + '1F' : 'transparent',
                 border: `1px solid ${isActive ? colors.primary + '55' : 'transparent'}`,
-                cursor: 'pointer', height: 32, whiteSpace: 'nowrap' as const,
+                cursor: 'pointer', height: ui.tabPillHeight, whiteSpace: 'nowrap' as const,
                 boxShadow: isActive ? `inset 0 1px 0 ${colors.primary + '22'}` : 'none',
                 fontWeight: isActive ? 600 : 400,
               }}
@@ -1643,8 +1722,23 @@ export default function App() {
         <span>•</span>
         <span style={{ ...styles.statusItem, color: connTabs.length > 0 ? colors.success : colors.textTertiary }}>● {connTabs.length > 0 ? 'Connected' : 'Disconnected'}</span>
         <TransferIndicator onOpen={() => setActiveTab('ftp')} />
+        {isMac && <AdbStatus />}
         <div style={{ flex: 1 }} />
-        <span style={styles.statusItem}>{designTheme?.name || 'Default'}</span>
+        {isMac ? (
+          <button
+            type="button"
+            onClick={() => setShowGallery(true)}
+            title="Theme Gallery"
+            style={{
+              ...styles.statusItem, background: 'none', border: 'none', padding: 0,
+              color: colors.textSecondary, fontSize: 'inherit', cursor: 'pointer',
+            }}
+          >
+            {designTheme?.name || 'Default'}
+          </button>
+        ) : (
+          <span style={styles.statusItem}>{designTheme?.name || 'Default'}</span>
+        )}
         <span>•</span>
         <span style={styles.statusItem}>{zoom}%</span>
         <span>•</span>
@@ -1687,6 +1781,7 @@ export default function App() {
 function WebBridgeSettings() {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
+  const ui = getUiMetrics(window.electronAPI?.platform);
   const [wbEnabled, setWbEnabled] = React.useState(true);
   const [wbToken, setWbToken] = React.useState<string>('');
   const [tokenInput, setTokenInput] = React.useState<string>('');
@@ -1805,7 +1900,7 @@ function WebBridgeSettings() {
   const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 };
 
   return (
-    <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
+    <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1947,9 +2042,146 @@ function WebBridgeSettings() {
 // ============================================================
 // Background Mode + Auto-launch Settings
 // ============================================================
+function UpdateSettings() {
+  const { theme } = useTheme();
+  const colors = theme.colors;
+  const ui = getUiMetrics(window.electronAPI?.platform);
+  const isDesktop = typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent);
+  const [state, setState] = React.useState<UpdateState | null>(null);
+  const [autoCheck, setAutoCheck] = React.useState(true);
+  const [busy, setBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isDesktop) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [s, c] = await Promise.all([
+          window.electronAPI?.updateGetState?.(),
+          window.electronAPI?.updateGetConfig?.(),
+        ]);
+        if (cancelled) return;
+        if (s) setState(s);
+        if (c) setAutoCheck(!!c.autoCheck);
+      } catch (e) { /* 主进程未就绪时忽略 */ }
+    })();
+    const off = window.electronAPI?.onUpdateStatus?.((s) => setState(s));
+    return () => { cancelled = true; off?.(); };
+  }, [isDesktop]);
+
+  const apply = async (fn?: () => Promise<UpdateState>) => {
+    if (!fn) return;
+    setBusy(true);
+    try {
+      const next = await fn();
+      if (next) setState(next);
+    } catch (e) { /* 状态里会带 error */ }
+    finally { setBusy(false); }
+  };
+
+  const toggleAuto = async () => {
+    const next = !autoCheck;
+    setAutoCheck(next);
+    try { await window.electronAPI?.updateSetConfig?.({ autoCheck: next }); } catch (e) { /* ignore */ }
+  };
+
+  const status = state?.status || 'idle';
+  const pct = state?.progress || 0;
+  const canInstall = status === 'downloaded';
+  const statusColor = status === 'error' ? colors.error : (status === 'available' || status === 'downloaded') ? colors.success : colors.textSecondary;
+  const statusText = (() => {
+    switch (status) {
+      case 'dev': return '开发模式不检查更新';
+      case 'checking': return '正在检查…';
+      case 'available': return `发现新版本 v${state?.latestVersion || ''}`;
+      case 'not-available': return '已是最新版本';
+      case 'downloading': return `下载中 ${pct}%`;
+      case 'downloaded': return state?.canAutoInstall ? '下载完成，可以安装' : '安装包已下载';
+      case 'error': return `更新失败：${state?.error || ''}`;
+      default: return state?.checkedAt ? '尚未发现更新' : '尚未检查';
+    }
+  })();
+
+  const btn = (primary?: boolean) => ({
+    padding: '4px 14px', fontSize: 11, borderRadius: 4,
+    border: `1px solid ${primary ? colors.primary : colors.border}`,
+    backgroundColor: primary ? colors.primary : colors.bg,
+    color: primary ? '#fff' : colors.text,
+    cursor: busy ? 'not-allowed' : 'pointer',
+    opacity: busy ? 0.6 : 1,
+  });
+
+  return (
+    <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <RefreshCw size={16} style={{ color: colors.textSecondary, verticalAlign: 'middle' }} />
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>软件更新</div>
+          <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>
+            {isDesktop
+              ? '从 GitHub Releases 检查新版本：Windows 静默原地升级，macOS 通过 pkg 安装器替换应用'
+              : '仅桌面客户端支持在线更新'}
+          </div>
+        </div>
+        <span style={{ marginLeft: 'auto', fontSize: 11, color: colors.textSecondary }}>
+          当前 v{state?.currentVersion || '—'}
+        </span>
+      </div>
+      <div style={{ paddingLeft: 24, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {isDesktop ? (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" style={btn()} disabled={busy || status === 'checking'}
+                onClick={() => apply(window.electronAPI?.updateCheck)}>
+                {status === 'checking' ? '检查中…' : '检查更新'}
+              </button>
+              {status === 'available' && (
+                <button type="button" style={btn(true)} disabled={busy}
+                  onClick={() => apply(window.electronAPI?.updateDownload)}>
+                  下载 v{state?.latestVersion}
+                </button>
+              )}
+              {canInstall && (
+                <button type="button" style={btn(true)} disabled={busy}
+                  onClick={() => apply(window.electronAPI?.updateInstall)}>
+                  {state?.canAutoInstall ? '安装并重启' : '打开安装包'}
+                </button>
+              )}
+              <span style={{ fontSize: 11, color: statusColor }}>{statusText}</span>
+            </div>
+            {status === 'downloading' && (
+              <div style={{ height: 4, borderRadius: 2, background: colors.bgTertiary, overflow: 'hidden' }}>
+                <div style={{ width: `${pct}%`, height: '100%', background: colors.primary, transition: 'width 0.2s' }} />
+              </div>
+            )}
+            {state?.installMode === 'installer' && status === 'downloaded' && (
+              <div style={{ fontSize: 11, color: colors.textTertiary }}>
+                安装器会替换 /Applications/SeeleLink.app；安装完成后 Dock/启动台图标自动指向新版本。
+              </div>
+            )}
+            <button type="button" onClick={toggleAuto}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '4px 0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
+              <span style={{ width: 32, height: 18, borderRadius: 9, position: 'relative', flexShrink: 0, backgroundColor: autoCheck ? colors.primary : colors.bgTertiary, transition: 'all 0.15s' }}>
+                <span style={{ position: 'absolute', top: 2, left: autoCheck ? 16 : 2, width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', transition: 'all 0.15s' }} />
+              </span>
+              <span style={{ fontSize: 12, color: colors.text }}>启动后自动检查更新（每 6 小时一次）</span>
+            </button>
+          </>
+        ) : (
+          <div style={{ fontSize: 11, color: colors.textTertiary }}>
+            当前是浏览器访问（Web UI），更新请在桌面客户端里操作。
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function BackgroundModeSettings() {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
+  const ui = getUiMetrics(window.electronAPI?.platform);
+  const isMac = window.electronAPI?.platform === 'darwin';
   const [startup, setStartup] = React.useState<StartupConfig | null>(null);
   const [copied, setCopied] = React.useState<string | null>(null);
   const [lanUrl, setLanUrl] = React.useState<string>('');
@@ -2005,12 +2237,12 @@ function BackgroundModeSettings() {
   );
 
   return (
-    <div style={{ padding: '12px 0', borderBottom: `1px solid ${colors.border}` }}>
+    <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
         <Power size={16} style={{ color: colors.textSecondary, verticalAlign: 'middle' }} />
         <div>
           <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>后台模式 & 开机自启</div>
-          <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>关闭窗口后仍保持后台运行（服务常驻），右下角托盘图标可随时唤出</div>
+          <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>关闭窗口后仍保持后台运行（服务常驻），{isMac ? '菜单栏图标' : '右下角托盘图标'}可随时唤出</div>
         </div>
       </div>
 
@@ -2020,7 +2252,7 @@ function BackgroundModeSettings() {
             {toggleRow(
               !!startup.autoLaunch,
               '开机自启',
-              '登录 Windows 后自动启动 SeeleLink',
+              `登录 ${isMac ? 'macOS' : 'Windows'} 后自动启动 SeeleLink`,
               'autoLaunch',
               colors.primary,
             )}
@@ -2058,7 +2290,7 @@ function BackgroundModeSettings() {
           </button>
         </div>
         <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
-          {startup?.autoLaunch ? '已注册开机自启（Windows 登录项）' : '未开启开机自启'}
+          {startup?.autoLaunch ? `已注册开机自启（${isMac ? 'macOS 登录项' : 'Windows 登录项'}）` : '未开启开机自启'}
         </div>
       </div>
     </div>
@@ -2180,7 +2412,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
 
         {(activeTab === 'ssh' || activeTab === 'websocket') && (
           <>
-            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
+            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.0.2.100" />
             {activeTab === 'ssh' && <>
               <SimpleInput label="Port" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="22" />
               <SimpleInput label="Username" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} />
@@ -2230,7 +2462,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
 
         {activeTab === 'ftp' && (
           <>
-            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
+            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.0.2.100" />
             <SimpleInput label="Port" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
             <SimpleInput label="Username" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
             <SimpleInput label="Password" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />

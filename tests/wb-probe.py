@@ -7,9 +7,9 @@ Usage:
   python3 wb-probe.py <ws-url> <token> <action> [json-args]
 
 Examples:
-  python3 wb-probe.py ws://10.18.69.156:9382 TOKEN android:devices
-  python3 wb-probe.py ws://10.18.69.156:9382 TOKEN exec:adb '{"args":["devices","-l"]}'
-  python3 wb-probe.py ws://10.18.69.156:9382 TOKEN webBridge:getConfig
+  python3 wb-probe.py ws://192.0.2.156:9382 TOKEN android:devices
+  python3 wb-probe.py ws://192.0.2.156:9382 TOKEN exec:adb '{"args":["devices","-l"]}'
+  python3 wb-probe.py ws://192.0.2.156:9382 TOKEN webBridge:getConfig
 
 Prints the JSON response to stdout. Exits nonzero on auth/response error.
 """

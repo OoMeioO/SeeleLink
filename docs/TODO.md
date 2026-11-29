@@ -40,7 +40,7 @@
 - [x] Android 页实时投屏：scrcpy 4.1 server（733KB，打进 `resources/scrcpy/`）+ WebCodecs 解码 + canvas；点击/拖拽/滚轮/键盘返控；失败自动回退截图轮询；Web UI（浏览器）同样支持
 - [x] `android:stream:start/stop/status/bootstrap/control` 接入 IPC、Control API、WebBridge；退出时同步清理 `adb forward`
 - [x] 单测 `tests/unit/scrcpyProtocol.test.ts`（15 项：包头/控制消息/SPS codec string）
-- [x] 真机验证：海信 HISIV670（Android 12）1080p 视频 + 点击/方向键；Edge Web UI 同样出画面
+- [x] 真机验证：Android 12 TV（1080p）视频 + 点击/方向键；Edge Web UI 同样出画面
 - [x] 文档 `docs/scrcpy-streaming.md`（架构/协议/排障/限制）
 
 ### 2026-11 稳定性 / 体验修复
@@ -53,7 +53,7 @@
 - [x] ADB 设备状态改为 adb server `host:track-devices` 推送（即时；断线自动重连，不可用时 1s 轮询兜底）
 - [x] ADB 新设备快速发现（侧栏静默刷新）；设备掉线会话立即显示「已断开」并停止刷新，回插自动恢复
 - [x] Serial 页左栏后台刷新可用 COM 口，点击直接用 115200 打开会话
-- [x] USB 红外小板（PL2303/CH340）自动探测 + 遥控器（方向键/确认/返回/音量等，内置 VIDAA/XGIMI 键表 + 自定义十六进制帧）
+- [x] USB 红外小板（PL2303/CH340）自动探测 + 遥控器（方向键/确认/返回/音量等，内置 Android TV/投影仪 键表 + 自定义十六进制帧）
 - [x] 页面 keep-alive：FTP/Android/IR/预设/日志改为常驻挂载、只切 `display`（与终端面板一致）。切页不再卸载 FtpPage，FTP 不断线、下载在后台继续、目录/历史/传输记录原样保留；Android 隐藏时暂停截图轮询
 - [x] FTP 记住每个会话最后浏览目录，重连/重挂载后自动回到原路径；底部状态栏新增「下载中/上传中」进度指示（点击跳回 FTP 页）
 - [x] 进入会话型导航页时自动聚焦最近一个同类会话，避免「页面空白/看起来没了」
