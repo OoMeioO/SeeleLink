@@ -1,0 +1,107 @@
+# SeeleLink 待办事项
+
+## 高优先级
+
+- [x] Serial 口热插拔检测(2026-11:Serial 页左栏 2s 后台刷新 COM 口,点击 115200 直连)
+- [ ] 连接超时自动重连(SSH/WS/Serial 待做;FTP 已完成 30s 保活 + 断线自动重连)
+- [ ] macOS / Linux 版本适配测试
+- [ ] **Bash 终端切换清空** — Bash 开启后，切换到 Android/IR 再切换回 Bash，终端显示内容被清空
+- [ ] **接口功能验证** — MCP、Control API 各协议功能完整性验证
+
+## 中优先级
+
+- [ ] 终端内搜索功能（Ctrl+F）
+- [ ] 连接导入/导出（JSON 格式）
+- [ ] 连接分组管理
+- [ ] XU 控制
+
+## 低优先级 / 规划中
+
+- [ ] 多语言支持（i18n）
+- [ ] 主题自定义
+- [ ] 快捷键自定义
+- [ ] 插件系统完善
+
+---
+
+## 已完成
+
+### 2026-11 终端复制粘贴 / 文件拖放
+
+- [x] 修复 SSH/PTY 尺寸不同步：首次 fit 早于连接建立，`sshResize` 被丢掉，远端 PTY 停在 80x24；长命令/粘贴时 readline 按 80 列换行会把 `(base)` 提示符覆盖成 `/713e)`。现在连接建立后会再同步一次尺寸（实测 `stty size` 从 `24 80` → `50 176`）
+
+- [x] 终端 Ctrl+C / Ctrl+V：有选中时 Ctrl+C 复制（无选中保持 SIGINT）；Ctrl+V 粘贴（绕过 bracketed paste，兼容 MINGW64 bash）；Ctrl+Shift+C/V 为强制别名；150ms 去重防止 xterm 6 双调用粘贴两遍
+- [x] Edit 菜单按焦点上下文工作：聚焦输入框/文本域时复制/粘贴到输入框，焦点在终端时作用于终端
+- [x] 文件拖放：拖到输入框/文本域 → 在光标处插入本地绝对路径（支持多文件）；拖到终端 → 粘贴路径；数字/密码/文件选择框自动跳过
+- [x] `webUtils.getPathForFile` 通过 preload 暴露，Electron 30+ 稳定取路径
+
+### 2026-11 scrcpy 实时投屏
+
+- [x] Android 页实时投屏：scrcpy 4.1 server（733KB，打进 `resources/scrcpy/`）+ WebCodecs 解码 + canvas；点击/拖拽/滚轮/键盘返控；失败自动回退截图轮询；Web UI（浏览器）同样支持
+- [x] `android:stream:start/stop/status/bootstrap/control` 接入 IPC、Control API、WebBridge；退出时同步清理 `adb forward`
+- [x] 单测 `tests/unit/scrcpyProtocol.test.ts`（15 项：包头/控制消息/SPS codec string）
+- [x] 真机验证：Android 12 TV（1080p）视频 + 点击/方向键；Edge Web UI 同样出画面
+- [x] 文档 `docs/scrcpy-streaming.md`（架构/协议/排障/限制）
+
+### 2026-11 稳定性 / 体验修复
+
+- [x] UI 缩放改用 Electron 原生页面缩放（`webContents.setZoomFactor`），修复 80% 底部留空 / 120% 底部被裁
+- [x] Android 页面布局：左画面等比完整显示 + 右侧方向键栏，QuickKeys 可折叠
+- [x] FTP 页缩放后右侧留空：会话标签容器改 `display:block`，FtpPage 根节点 `width:100%`，任意缩放都撑满主区域
+- [x] FTP 地址栏跟随服务器 PWD；粘贴路径（引号/反斜杠/`ftp://` 前缀/重复斜杠）可回车或点「跳转」直接跳转
+- [x] FTP 30s 空闲保活 + 断线自动重连（恢复原目录）+ 命令串行队列
+- [x] ADB 设备状态改为 adb server `host:track-devices` 推送（即时；断线自动重连，不可用时 1s 轮询兜底）
+- [x] ADB 新设备快速发现（侧栏静默刷新）；设备掉线会话立即显示「已断开」并停止刷新，回插自动恢复
+- [x] Serial 页左栏后台刷新可用 COM 口，点击直接用 115200 打开会话
+- [x] USB 红外小板（PL2303/CH340）自动探测 + 遥控器（方向键/确认/返回/音量等，内置 Android TV/投影仪 键表 + 自定义十六进制帧）
+- [x] 页面 keep-alive：FTP/Android/IR/预设/日志改为常驻挂载、只切 `display`（与终端面板一致）。切页不再卸载 FtpPage，FTP 不断线、下载在后台继续、目录/历史/传输记录原样保留；Android 隐藏时暂停截图轮询
+- [x] FTP 记住每个会话最后浏览目录，重连/重挂载后自动回到原路径；底部状态栏新增「下载中/上传中」进度指示（点击跳回 FTP 页）
+- [x] 进入会话型导航页时自动聚焦最近一个同类会话，避免「页面空白/看起来没了」
+
+### UI/UX
+
+- [x] 多标签页界面
+- [x] 深色/浅色主题
+- [x] WebSocket 空页面图标居中
+- [x] 浅色模式终端黑色边框修复
+- [x] Android/IR 按钮文字对比度（白色文字 on 彩色按钮）
+- [x] 会话 Tab Bar 高度和 hover 效果优化
+- [x] 状态栏（时间、主题、缩放、连接数）
+- [x] 窗口截图多模式（auto / foreground / gdi）
+- [x] PowerShell/Bash 中文支持（GBK→UTF8 / ConPTY UTF-8）
+- [x] 窗口自动化 UI（截图、点击、坐标发现）
+- [x] 设计主题系统（Airbnb/Linear/Stripe/Claude 深浅色主题）
+- [x] 主题颜色修复（MenuButton/SessionLogSettings/NewConnectionModal/SimpleInput/SimpleSelect/useTerminalTheme）
+
+### 架构
+
+- [x] TerminalPanel mount-all 架构（Tab 切换无闪烁）
+- [x] Protocol Adapter 模式（IPC 调用与 React 解耦）
+- [x] 主题感知 xterm（CSS `--terminal-bg` 跟随亮/暗主题）
+- [x] ControlService 跨平台架构（Windows/Linux/macOS）
+- [x] MCP Server（@modelcontextprotocol/sdk）
+- [x] node-pty 懒加载优化
+- [x] SSH/WebSocket 自动重连
+- [x] 连接健康检查和 API 限流
+- [x] 会话日志自动保存（ANSI 脱色，缓冲写入）
+
+### 安全
+
+- [x] Control API 模板注入漏洞修复
+- [x] ADB 命令注入（validateAdbArgs 白名单校验）
+- [x] Android keycode 范围校验（0-255）
+- [x] Shell 环境变量最小化（createMinimalEnv）
+- [x] 密码 AES-256-GCM 加密存储
+- [x] IPC handler 空值校验
+- [x] `ELECTRON_RUN_AS_NODE` 启动脚本修复
+- [x] IPC 监听器防重复注册（removeAllListeners）
+
+### 核心功能
+
+- [x] SSH 连接
+- [x] Serial 串口连接
+- [x] PowerShell 连接
+- [x] Bash 连接
+- [x] WebSocket 连接
+- [x] Android ADB 控制（WiFi ADB / USB）
+- [x] 红外控制框架（设备/指令/序列）

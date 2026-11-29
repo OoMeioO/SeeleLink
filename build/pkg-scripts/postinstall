@@ -1,0 +1,6 @@
+#!/bin/sh
+# pkg postinstall — 升级安装时先结束正在运行的旧版本，避免文件占用导致替换失败。
+# 安装器本身需要管理员权限（写入 /Applications），这里只是尽量静默处理。
+pkill -f "/Applications/SeeleLink.app/Contents/MacOS/SeeleLink" 2>/dev/null || true
+sleep 1
+exit 0

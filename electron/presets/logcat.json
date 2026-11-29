@@ -1,0 +1,33 @@
+{
+  "id": "capture-logcat",
+  "name": "抓取 Logcat",
+  "description": "启动设备端 logcat 落盘到 /data/local/tmp,可带 tag 过滤(配合 log 会话管理拉回 PC)",
+  "category": "logcat",
+  "icon": "scroll",
+  "inputs": [
+    { "key": "tag",  "label": "Tag 过滤 (留空=全部)", "type": "text", "default": "" },
+    { "key": "lines", "label": "缓冲行数", "type": "text", "default": "2000" }
+  ],
+  "variants": [
+    {
+      "id": "adb-logcat-bg",
+      "label": "ADB 后台落盘 (推荐)",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "logcat", "-c"], "name": "清缓冲" },
+        { "action": "adb", "args": ["shell", "nohup", "logcat", "-v", "time", "-t", "{lines}", ">", "/data/local/tmp/lc_{tag}.txt", "&"], "name": "落盘(tag)" },
+        { "action": "wait", "ms": "500", "name": "启动等待" }
+      ]
+    },
+    {
+      "id": "adb-logcat-clear",
+      "label": "仅清缓冲",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "logcat", "-c"], "name": "清空" }
+      ]
+    }
+  ]
+}
