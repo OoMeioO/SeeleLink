@@ -80,6 +80,10 @@ jobs:
     name: Publish GitHub Release
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
+    # This job only downloads artifacts (no checkout), so gh needs an explicit
+    # repository context; otherwise it fails with "not a git repository".
+    env:
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@v4
         with:
