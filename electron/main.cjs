@@ -1895,16 +1895,17 @@ function connectSerial(connId, port, baudRate = 115200) {
     sp.on('data', (data) => {
       const text = decodeTermData(connId, data);
       if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
+      sendToWebBridgeByConnId(connId, 'data', text);
       if (logId) writeSessionLog(logId, 'receive', text);
       recordOutput(connId, text);
     });
     sp.on('error', (e) => {
       log('Serial error on', port, ':', e.message);
-      if (e.disconnected) {
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Device disconnected (hot unplug)]\r\n');
-      } else {
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Error] ' + e.message + '\r\n');
-      }
+      const msg = e.disconnected
+        ? '[Device disconnected (hot unplug)]\r\n'
+        : '[Error] ' + e.message + '\r\n';
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+      sendToWebBridgeByConnId(connId, 'data', msg);
     });
   };
 
@@ -2209,11 +2210,13 @@ function connectWebSocket(connId, url, existingLogId) {
         connInfo.reconnectAttempts = 0; // Reset on successful connect
         wsConnections.set(connId, { ws, url, logId, connInfo });
         if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '[Connected to ' + url + ']\n');
+        sendToWebBridgeByConnId(connId, 'data', '[Connected to ' + url + ']\n');
         resolve('connected');
       });
       ws.on('message', (data) => {
         const msg = data.toString();
         if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '< ' + msg + '\n');
+        sendToWebBridgeByConnId(connId, 'data', '< ' + msg + '\n');
         if (logId) writeSessionLog(logId, 'receive', '< ' + msg);
         recordOutput(connId, '< ' + msg + '\n');
       });
@@ -2228,6 +2231,7 @@ function connectWebSocket(connId, url, existingLogId) {
           connInfo.reconnectAttempts++;
           log('WS disconnected, attempting reconnect', connInfo.reconnectAttempts, '/', connInfo.maxReconnectAttempts);
           if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, `\r\n[Connection lost, reconnecting... attempt ${connInfo.reconnectAttempts}]\r\n`);
+          sendToWebBridgeByConnId(connId, 'data', `\r\n[Connection lost, reconnecting... attempt ${connInfo.reconnectAttempts}]\r\n`);
           setTimeout(() => {
             // Pass existing logId to continue the same session log
             connectWebSocket(connId, url, connInfo.logId).catch((e) => { log('WS reconnect error:', e.message); });
@@ -2237,6 +2241,7 @@ function connectWebSocket(connId, url, existingLogId) {
           clearOutputBuffer(connId);
           if (logId) closeSessionLog(logId);
           if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '[Connection closed]\n');
+          sendToWebBridgeByConnId(connId, 'data', '[Connection closed]\n');
         }
       });
     } catch (e) { reject(e); }
@@ -2863,6 +2868,14 @@ function sendToWebBridgeByConnId(connId, dataType, payload) {
   }
 }
 
+/** Remember which WebBridge client owns a connection (for data routing + cleanup). */
+function trackWebBridgeConnection(clientId, connId) {
+  if (!clientId || !connId) return;
+  webBridgeOwnedConnections.set(connId, clientId);
+  const client = webBridgeClients.get(clientId);
+  if (client) client.connections.add(connId);
+}
+
 // Tear down all connections owned by a WebBridge client (called on abrupt
 // disconnect so pty processes / sockets / connection slots don't leak)
 function cleanupWebBridgeClientConnections(clientId) {
@@ -2890,6 +2903,9 @@ function cleanupWebBridgeClientConnections(clientId) {
       if (serialConnections.has(connId)) disconnectSerialByConnId(connId);
       if (wsConnections.has(connId)) disconnectWebSocket(connId);
       if (androidConnections.has(connId)) androidConnections.delete(connId);
+      if (ftpOps && ftpOps.sessions && ftpOps.sessions.has(connId)) {
+        try { ftpOps.disconnect(connId); } catch (e) { /* ignore */ }
+      }
       webBridgeOwnedConnections.delete(connId);
     } catch (e) {
       log('WebBridge: cleanup error for', connId, ':', e.message);
@@ -3230,21 +3246,26 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return handleControlCommand({ cmd: 'serial:list', args: [] });
       case 'serial:connect': {
         const resolvedBaud = await resolveSerialBaud(rest.port, rest.baudRate, null);
-        return await connectSerial(connId, rest.port, resolvedBaud);
+        const r = await connectSerial(connId, rest.port, resolvedBaud);
+        trackWebBridgeConnection(clientId, connId);
+        return r;
       }
       case 'serial:disconnect':
         return disconnectSerialByConnId(connId);
       case 'serial:execute':
         const serialConn = serialConnections.get(connId);
         if (serialConn && serialConn.port && serialConn.port.isOpen) {
-          serialConn.port.write(encodeSerialOutbound(connId, data));
+          serialConn.port.write(encodeSerialOutbound(connId, rest.data));
           return 'executed';
         }
         return 'not connected';
 
       // WebSocket
-      case 'ws:connect':
-        return await connectWebSocket(connId, rest.url);
+      case 'ws:connect': {
+        const r = await connectWebSocket(connId, rest.url);
+        trackWebBridgeConnection(clientId, connId);
+        return r;
+      }
       case 'ws:disconnect':
         return disconnectWebSocket(connId);
       case 'ws:send':
@@ -3318,8 +3339,11 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return await adbBridgeOps.tunnelStatus();
 
       // FTP — delegate to ftpOps (registered from ./ftp-ipc.cjs)
-      case 'ftp:connect':
-        return await ftpOps.connect(rest.connId, data);
+      case 'ftp:connect': {
+        const r = await ftpOps.connect(rest.connId, data);
+        trackWebBridgeConnection(clientId, rest.connId);
+        return r;
+      }
       case 'ftp:list':
         return await ftpOps.list(rest.connId, rest.dir);
       case 'ftp:pwd':
