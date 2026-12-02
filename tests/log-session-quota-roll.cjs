@@ -27,6 +27,7 @@ fs.rmSync(root, { recursive: true, force: true });
   console.log('quota: removed', c.removed.map((r) => r.session).join(','));
   l = ops.list();
   console.log('quota: after totalMb', l.totalMb.toFixed(2), 'sessions', l.sessions.length, l.totalMb <= 3 ? 'OK' : 'FAIL');
+  if (l.totalMb > 3) process.exitCode = 1;
 
   // 2) Fake logcat child injected via spawnAdb hook (streams logcat-ish lines,
   //    1/5 matching the EXCLUDE tags, rest matching the KEEP tag).
@@ -58,12 +59,14 @@ fs.rmSync(root, { recursive: true, force: true });
   console.log('roll: files', files.join(','), 'sizeMb', sizeMb.toFixed(2));
   // True single-file: under 1MB cap so NO seg-0002 yet
   console.log('roll: single-file OK?', files.length === 1);
+  if (files.length !== 1) process.exitCode = 1;
 
   // Verify filtering: file must contain sample_tag, must NOT contain noise tags
   const text = fs.readFileSync(path.join(s.sessionDir, files[0]), 'utf8');
   const hasKeep = text.includes('sample_tag');
   const hasExcluded = text.includes('noise_a noise_b') || text.includes('noise_mark');
   console.log('filter: keeps sample_tag?', hasKeep, '| excludes noise tags?', !hasExcluded, (hasKeep && !hasExcluded) ? 'OK' : 'FAIL');
+  if (!(hasKeep && !hasExcluded)) process.exitCode = 1;
 
   const st = ops2.stopLogcat('c1');
   console.log('roll: stopped, sizeMb', (st.sizeMb || 0).toFixed(2));
@@ -78,6 +81,7 @@ fs.rmSync(root, { recursive: true, force: true });
   // removal doesn't hit a still-streaming session (earlier: ENOENT on live write).
   const stop3 = ops3.stopLogcat('c2');
   console.log('roll: capped files', files3.join(','), '→ expect ≥2 files (rollover) ', files3.length >= 2 ? 'OK' : 'FAIL');
+  if (files3.length < 2) process.exitCode = 1;
 
   // 4) Cleanup smoke on root
   const c2 = ops3.cleanup();

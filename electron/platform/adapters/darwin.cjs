@@ -27,7 +27,7 @@ module.exports = {
       ],
       features: {
         powershell: false,
-        cmd: false,
+        cmd: true,
         gdiCapture: false,
         adb: true,
         serial: true,

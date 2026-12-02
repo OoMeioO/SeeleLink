@@ -498,9 +498,7 @@ class WebAPIClient {
 
   async loadConnections(): Promise<SavedConn[]> {
     console.log('[WebAPI] loadConnections called');
-    const result = await this.sendMessage('invoke', 'loadConnections', {});
-    console.log('[WebAPI] loadConnections result:', result);
-    return result;
+    return this.sendMessage('invoke', 'loadConnections', {});
   }
 
   async deleteConnection(id: string): Promise<void> {
@@ -1180,8 +1178,7 @@ export function createWebAPI(wsUrl: string = 'ws://localhost:9382', token: strin
   if (!webAPIInstance) {
     webAPIInstance = new WebAPIClient();
   }
-  // Initiate connection (non-blocking)
-  webAPIInstance.connect(wsUrl, token).catch(console.error);
+  // Pure factory: callers decide when to connect (App awaits a single connect()).
   return webAPIInstance as unknown as WebAPI;
 }
 
@@ -1201,5 +1198,7 @@ export function reconnectWebAPI(wsUrl: string, token: string): WebAPI {
     webAPIInstance.disconnect();
     webAPIInstance = null;
   }
-  return createWebAPI(wsUrl, token);
+  const api = createWebAPI(wsUrl, token);
+  api.connect(wsUrl, token).catch(console.error);
+  return api;
 }

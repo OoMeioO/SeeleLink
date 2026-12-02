@@ -1,7 +1,7 @@
 {
   "name": "seelelink",
   "version": "0.1.0",
-  "description": "Unified connector tool - SSH, Serial, PowerShell, WebSocket, MCP",
+  "description": "Unified connector tool - SSH, Serial, PowerShell, Bash, WebSocket, Android, IR, FTP",
   "author": "SeeleLink Team",
   "main": "electron/main.cjs",
   "type": "module",
@@ -16,6 +16,8 @@
     "dist:mac": "npm run build && electron-builder --mac pkg dmg",
     "release": "npm run build && electron-builder --publish always",
     "check:public": "node scripts/check-public.cjs",
+    "gen:api": "node scripts/gen-api-inventory.cjs",
+    "check:sync": "node scripts/publish-github.cjs --check",
     "render:icon": "electron scripts/render-icon.cjs",
     "postinstall": "node scripts/patch-node-pty.cjs",
     "test": "npm run test:unit && node tests/run-all.cjs",
@@ -90,18 +92,26 @@
         {
           "target": "pkg",
           "arch": [
-            "arm64"
+            "arm64",
+            "x64"
           ]
         },
         {
           "target": "dmg",
           "arch": [
-            "arm64"
+            "arm64",
+            "x64"
           ]
         }
       ],
       "category": "public.app-category.developer-tools",
       "identity": null,
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "SeeleLink 需要访问局域网来发现 Android 设备、提供 Web UI / WebBridge 服务。",
+        "NSScreenCaptureUsageDescription": "SeeleLink 需要屏幕录制权限来截取窗口画面。",
+        "NSAppleEventsUsageDescription": "SeeleLink 需要自动化权限来发送鼠标/键盘事件。",
+        "NSAccessibilityUsageDescription": "SeeleLink 需要辅助功能权限来控制窗口。"
+      },
       "artifactName": "SeeleLink-${version}-mac-${arch}.${ext}"
     },
     "pkg": {

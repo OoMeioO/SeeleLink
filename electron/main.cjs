@@ -20,7 +20,7 @@ if (!gotTheLock) {
   });
 }
 const path = require('path');
-const { fork } = require('child_process');
+const { fork, spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -141,6 +141,7 @@ function loadConfig() {
   const { settings } = (userConfigCache = readUserConfig());
   const s = settings || {};
   return {
+    ...s, // preserve unknown/future settings keys
     controlApi: { ...defaultConfig.controlApi, ...s.controlApi },
     mcpApi: { ...defaultConfig.mcpApi, ...s.mcpApi },
     webBridge: { ...defaultConfig.webBridge, ...s.webBridge },
@@ -150,6 +151,7 @@ function loadConfig() {
     followPath: { ...defaultConfig.followPath, ...s.followPath },
     workspace: { ...defaultConfig.workspace, ...(s.workspace || {}), items: mergeWorkspaceItems(s.workspace && s.workspace.items) },
     ui: { ...defaultConfig.ui, ...(s.ui || {}) },
+    update: { ...defaultConfig.update, ...(s.update || {}) },
   };
 }
 
@@ -179,6 +181,19 @@ function loadConnections() {
   const arr = Array.isArray(connections) ? connections : [];
   // 解密连接密码(保持旧行为)
   return arr.map(conn => ({ ...conn, ...(conn.password ? { password: decryptPassword(conn.password) } : {}) }));
+}
+
+/** Public view for logs / MCP / Control API: never expose plaintext passwords. */
+function publicConnection(conn) {
+  if (!conn || typeof conn !== 'object') return conn;
+  const { password, ...rest } = conn;
+  return { ...rest, hasPassword: !!password };
+}
+
+function redactConnForLog(conn) {
+  if (!conn || typeof conn !== 'object') return conn;
+  const { password, ...rest } = conn;
+  return { ...rest, password: password ? '***' : undefined };
 }
 
 function saveConnections(conns) {
@@ -288,7 +303,10 @@ const presetOps = registerPresetIpc({ ipcMain, log });
 // single-file size rollover (seg-NNNN.log), global quota + LRU cleanup,
 // tag whitelist/blacklist filtering before write.
 const { registerLogSessionIpc } = require('./log-session.cjs');
-const logSessionOps = registerLogSessionIpc({ ipcMain, log, findAdbPath });
+const logSessionOps = registerLogSessionIpc({
+  ipcMain, log, findAdbPath,
+  openFolder: (dir) => { try { return shell.openPath(dir); } catch (e) { return ''; } },
+});
 
 // scrcpy 投屏 — 视频流 + 控制走 adb(见 electron/scrcpy/*)
 const { ScrcpyManager } = require('./scrcpy/session.cjs');
@@ -333,6 +351,21 @@ try {
 function initControlIPC() {
   if (!controlService) return;
 
+  // 鼠标/键盘自动化只在实现了该能力的平台注册；macOS 当前是有限实现，
+  // 统一返回可读错误，避免调用半成品 AppleScript 造成崩溃。
+  const canAutomate = adapter.capabilities().features.automation;
+  if (!canAutomate) {
+    const deny = () => ({ ok: false, error: '当前平台未实现桌面自动化（鼠标/键盘）' });
+    for (const ch of [
+      'control:mouse:position', 'control:mouse:move', 'control:mouse:click',
+      'control:mouse:doubleClick', 'control:mouse:drag',
+      'control:keyboard:type', 'control:keyboard:press', 'control:keyboard:pressKeys',
+      'control:keyboard:copy', 'control:keyboard:paste', 'control:keyboard:cut',
+      'control:keyboard:selectAll',
+    ]) ipcMain.handle(ch, deny);
+  }
+
+  if (canAutomate) {
   // Mouse handlers
   ipcMain.handle('control:mouse:position', async () => {
     try {
@@ -466,6 +499,8 @@ function initControlIPC() {
       return { ok: false, error: e.message };
     }
   });
+
+  } // end canAutomate (mouse/keyboard)
 
   // Screen handlers
   ipcMain.handle('control:screen:capture', async () => {
@@ -853,7 +888,7 @@ function cleanupOldLogs() {
           const filePath = path.join(typeDir, file);
           try {
             const stat = fs.statSync(filePath);
-            const ageMs = now - stat.mtimeMs.getTime();
+            const ageMs = now - stat.mtimeMs;
             if (ageMs > maxAgeMs) {
               const size = stat.size;
               fs.unlinkSync(filePath);
@@ -1118,14 +1153,17 @@ async function enablePlugin(pluginId) {
     log('Plugin already enabled:', pluginId);
     return;
   }
-  // Spawn plugin child process with minimal environment
+  // Spawn plugin child process with minimal environment.
+  // Packaged apps do not ship a standalone `node` binary; re-use the Electron
+  // executable in Node mode (works on Windows/macOS/Linux).
   const entryPath = path.join(plugin.dir, plugin.manifest.entry);
   // Only pass essential env vars, not the full process.env which may contain sensitive credentials
   let child;
   try {
-    child = spawn('node', [entryPath], {
+    child = spawn(process.execPath, [entryPath], {
       stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
       env: {
+        ELECTRON_RUN_AS_NODE: '1',
         NODE_ENV: process.env.NODE_ENV,
         SEELINK_PLUGIN_ID: pluginId,
         SEELINK_PLUGIN_DIR: plugin.dir,
@@ -1729,6 +1767,16 @@ function friendlySerialError(port, err) {
         return `打开 ${port} 失败 (错误 ${code}):${(err && err.message) || ''}`;
     }
   }
+  // macOS/Linux POSIX errors
+  if (/Resource busy|EBUSY/i.test(msg)) {
+    return `打开 ${port} 失败:端口正被其它程序占用。请关闭占用该串口的程序后重试。`;
+  }
+  if (/No such file or directory|ENOENT/i.test(msg)) {
+    return `打开 ${port} 失败:设备不存在或已拔出。请确认 USB 串口已连接。`;
+  }
+  if (/Permission denied|EACCES|EPERM/i.test(msg)) {
+    return `打开 ${port} 失败:无权限访问该串口。请检查设备权限(如 /dev/cu.* 的属主/权限)或重新插拔。`;
+  }
   return msg;
 }
 
@@ -2221,19 +2269,19 @@ function createTrayIcon() {
   const template = path.join(__dirname, '../assets/trayTemplate.png');
   const jpg = path.join(__dirname, '../assets/SeeleLinkIcon.jpg');
 
-  // 优先使用应用图标（18px + @2x），彩色显示；macOS 不再强制模板图
-  if (fs.existsSync(png)) {
-    const img = nativeImage.createFromPath(png);
-    if (!img.isEmpty()) {
-      return isMac ? img : img.resize({ width: 16, height: 16 });
-    }
-  }
-  // 兜底：macOS 模板图（黑白，跟随系统外观）
+  // macOS: prefer the template image (auto-adapts to light/dark menu bar).
   if (isMac && fs.existsSync(template)) {
     const img = nativeImage.createFromPath(template);
     if (!img.isEmpty()) {
       img.setTemplateImage(true);
       return img;
+    }
+  }
+  // Windows/Linux (and macOS fallback): colored app icon (18px + @2x)
+  if (fs.existsSync(png)) {
+    const img = nativeImage.createFromPath(png);
+    if (!img.isEmpty()) {
+      return isMac ? img : img.resize({ width: 16, height: 16 });
     }
   }
   if (fs.existsSync(jpg)) {
@@ -2286,7 +2334,7 @@ function createTray() {
         type: 'checkbox',
         checked: !(appConfig.startup?.minimizeToTray === false),
         click: (item) => {
-          appConfig.startup = { ...appConfig.startup, minimizeToTray: !item.checked };
+          appConfig.startup = { ...appConfig.startup, minimizeToTray: item.checked };
           saveConfig(appConfig);
         },
       },
@@ -2338,16 +2386,29 @@ function copyLanHttp() {
 }
 
 /**
- * Apply the OS-level auto-launch setting (Windows: run at logon).
- * launchHidden is applied via the --hidden argument in setLoginItemSettings.
+ * Apply the OS-level auto-launch setting.
+ *   Windows: login item with `--hidden` argument.
+ *   macOS:   login item + openAsHidden (args are not supported by macOS login items).
  */
 function applyAutoLaunch() {
+  if (!adapter.capabilities().features.autoLaunch) return;
   const { autoLaunch = false, launchHidden = true } = appConfig.startup || {};
-  app.setLoginItemSettings({
-    openAtLogin: !!autoLaunch,
-    args: launchHidden ? ['--hidden'] : [],
-  });
-  log('Auto-launch:', autoLaunch ? 'enabled' : 'disabled', 'hidden:', launchHidden);
+  try {
+    if (process.platform === 'darwin') {
+      app.setLoginItemSettings({
+        openAtLogin: !!autoLaunch,
+        openAsHidden: !!launchHidden,
+      });
+    } else {
+      app.setLoginItemSettings({
+        openAtLogin: !!autoLaunch,
+        args: launchHidden ? ['--hidden'] : [],
+      });
+    }
+    log('Auto-launch:', autoLaunch ? 'enabled' : 'disabled', 'hidden:', launchHidden);
+  } catch (e) {
+    log('Auto-launch error:', e.message);
+  }
 }
 
 function setAutoLaunch(enabled) {
@@ -2374,6 +2435,52 @@ function cachedFindAdbPath() {
     adbPathCheckedAt = now;
   }
   return cachedAdbPath;
+}
+
+/** Run adb with an argument array (no shell interpolation). */
+function runAdbArgs(args, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    let proc;
+    try {
+      proc = spawn(cachedFindAdbPath(), args, { windowsHide: true });
+    } catch (e) {
+      resolve({ code: -1, stdout: '', stderr: e.message });
+      return;
+    }
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (e) { /* ignore */ }
+      resolve({ code: -1, stdout, stderr: stderr + (stderr ? '\n' : '') + 'timeout' });
+    }, timeoutMs);
+    proc.stdout.on('data', (d) => { stdout += d.toString(); });
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout, stderr: e.message }); });
+    proc.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+  });
+}
+
+/** Like runAdbArgs but keeps stdout as a Buffer (screenshots / binary payloads). */
+function runAdbBuffer(args, timeoutMs = 10000) {
+  return new Promise((resolve) => {
+    let proc;
+    try {
+      proc = spawn(cachedFindAdbPath(), args, { windowsHide: true });
+    } catch (e) {
+      resolve({ code: -1, stdout: Buffer.alloc(0), stderr: e.message });
+      return;
+    }
+    const chunks = [];
+    let stderr = '';
+    const timer = setTimeout(() => {
+      try { proc.kill(); } catch (e) { /* ignore */ }
+      resolve({ code: -1, stdout: Buffer.concat(chunks), stderr: stderr + (stderr ? '\n' : '') + 'timeout' });
+    }, timeoutMs);
+    proc.stdout.on('data', (d) => { chunks.push(d); });
+    proc.stderr.on('data', (d) => { stderr += d.toString(); });
+    proc.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, stdout: Buffer.concat(chunks), stderr: e.message }); });
+    proc.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout: Buffer.concat(chunks), stderr }); });
+  });
 }
 
 /** 把一份设备列表落到 lastAdbStatus;集合/状态变化时才向渲染层推送。 */
@@ -2513,7 +2620,11 @@ function createWindow() {
 
   // Background mode: launched with --hidden (auto-launch) → start without
   // showing the window; the tray keeps the app alive and clickable.
-  const startHidden = process.argv.includes('--hidden');
+  // macOS login items do not pass args, so also honor wasOpenedAtLogin + launchHidden.
+  let openedAtLogin = false;
+  try { openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin === true; } catch (e) { /* ignore */ }
+  const startHidden = process.argv.includes('--hidden')
+    || (process.platform === 'darwin' && openedAtLogin && appConfig.startup?.launchHidden !== false);
   mainWindow.once('ready-to-show', () => {
     if (!startHidden) {
       mainWindow.show();
@@ -2525,21 +2636,27 @@ function createWindow() {
 
   // Close → hide to tray instead of quitting (background service keeps
   // WebBridge / Control API / MCP alive). Only a real app.quit() (tray Exit,
-  // File→Exit) actually terminates the process.
+  // File→Exit) actually terminates the process. `startup.minimizeToTray:false`
+  // opts out and lets the close button quit the app.
   mainWindow.on('close', (e) => {
-    if (!quitting) {
-      e.preventDefault();
-      // 全屏时先退出全屏再隐藏，否则下次唤起会停留在全屏 Space（GitHub Desktop 同款处理）
-      if (mainWindow.isFullScreen()) {
-        mainWindow.once('leave-full-screen', () => {
-          if (mainWindow && !quitting) mainWindow.hide();
-          log('Window hidden to tray (left fullscreen)');
-        });
-        mainWindow.setFullScreen(false);
-      } else {
-        mainWindow.hide();
-        log('Window hidden to tray');
-      }
+    if (quitting) return;
+    const minimizeToTray = !appConfig.startup || appConfig.startup.minimizeToTray !== false;
+    if (!minimizeToTray) {
+      quitting = true;
+      app.quit();
+      return;
+    }
+    e.preventDefault();
+    // 全屏时先退出全屏再隐藏，否则下次唤起会停留在全屏 Space（GitHub Desktop 同款处理）
+    if (mainWindow.isFullScreen()) {
+      mainWindow.once('leave-full-screen', () => {
+        if (mainWindow && !quitting) mainWindow.hide();
+        log('Window hidden to tray (left fullscreen)');
+      });
+      mainWindow.setFullScreen(false);
+    } else {
+      mainWindow.hide();
+      log('Window hidden to tray');
     }
   });
 
@@ -2649,6 +2766,15 @@ function startControlServer(cfg) {
     controlServer = null;
   }
   if (!cfg || !cfg.enabled) { log('Control API: disabled'); return; }
+
+  // The Control API has no authentication. Binding it to a non-loopback
+  // address gives every LAN host full control (adb, files, automation), so
+  // require an explicit opt-in for that dangerous configuration.
+  const loopbackHost = ['127.0.0.1', 'localhost', '::1'].includes(String(cfg.host || '').toLowerCase());
+  if (!loopbackHost && process.env.SEELELINK_ALLOW_REMOTE_CONTROL !== '1') {
+    log('Control API: refusing non-loopback bind without SEELELINK_ALLOW_REMOTE_CONTROL=1');
+    return;
+  }
 
   const server = net.createServer(async (socket) => {
     const remoteAddr = socket.remoteAddress;
@@ -2968,11 +3094,17 @@ function stopWebUIServer() {
 }
 
 // WebBridge 危险命令黑名单:持有 token 的 LAN 客户端不得通过这些控制面操作(模块级,避免 switch 内 TDZ)
-const WEB_BRIDGE_DENIED_CONTROL = new Set(['quit', 'window:eval', 'plugin:uninstall']);
+const WEB_BRIDGE_DENIED_CONTROL = new Set(['quit', 'app:quit', 'window:eval', 'plugin:uninstall']);
 
 // Handle WebBridge invoke commands - route to appropriate connection handlers
 async function handleWebBridgeInvoke(clientId, action, data, ws) {
   const { connId, cmd, ...rest } = data || {};
+
+  // Deny dangerous commands before any explicit case (the old check only ran
+  // in the default branch, so explicit `app:quit` bypassed it).
+  if (WEB_BRIDGE_DENIED_CONTROL.has(action) || WEB_BRIDGE_DENIED_CONTROL.has(cmd)) {
+    return { ok: false, error: 'command denied over WebBridge' };
+  }
 
   try {
     switch (action) {
@@ -3101,7 +3233,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return await connectSerial(connId, rest.port, resolvedBaud);
       }
       case 'serial:disconnect':
-        return disconnectSerial(connId);
+        return disconnectSerialByConnId(connId);
       case 'serial:execute':
         const serialConn = serialConnections.get(connId);
         if (serialConn && serialConn.port && serialConn.port.isOpen) {
@@ -3248,8 +3380,16 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         const cfg = { ...appConfig.startup, ...next };
         appConfig.startup = cfg;
         saveConfig(appConfig);
-        if (typeof next.autoLaunch === 'boolean') {
-          app.setLoginItemSettings({ openAtLogin: next.autoLaunch, args: cfg.launchHidden !== false ? ['--hidden'] : [] });
+        if (adapter.capabilities().features.autoLaunch
+            && (typeof next.autoLaunch === 'boolean' || next.launchHidden !== undefined)) {
+          const wantAutoLaunch = typeof next.autoLaunch === 'boolean' ? next.autoLaunch : (appConfig.startup.autoLaunch === true);
+          try {
+            if (process.platform === 'darwin') {
+              app.setLoginItemSettings({ openAtLogin: wantAutoLaunch, openAsHidden: cfg.launchHidden !== false });
+            } else {
+              app.setLoginItemSettings({ openAtLogin: wantAutoLaunch, args: cfg.launchHidden !== false ? ['--hidden'] : [] });
+            }
+          } catch (e) { log('startup:setConfig auto-launch error:', e.message); }
         }
         return {
           autoLaunch: readAutoLaunchState(),
@@ -3273,7 +3413,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         log('[WebBridge] loadConnections called');
         return loadConnections();
       case 'saveConnection':
-        log('[WebBridge] saveConnection called with:', JSON.stringify(data && data.conn));
+        log('[WebBridge] saveConnection called with:', JSON.stringify(redactConnForLog(data && data.conn)));
         if (data && data.conn) {
           const conns = loadConnections();
           const existing = conns.findIndex(c => c.id === data.conn.id);
@@ -3582,7 +3722,7 @@ function buildMcpTools() {
     },
     {
       name: 'cmd_connect',
-      description: 'Connect to CMD',
+      description: 'Connect to the local shell (Git Bash on Windows, zsh/bash on macOS/Linux)',
       inputSchema: {
         type: 'object',
         properties: {
@@ -4436,6 +4576,12 @@ async function startMcpServer(cfg) {
     mcpServer = null;
   }
   if (!cfg || !cfg.enabled) { log('MCP server: disabled'); return; }
+  const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
+  const isLoopbackHost = loopbackHosts.has(String(cfg.host || '').toLowerCase());
+  if (!isLoopbackHost && !cfg.token) {
+    log('MCP server: refusing to bind non-loopback host without a token');
+    return;
+  }
 
   try {
     const http = require('http');
@@ -4471,14 +4617,16 @@ async function startMcpServer(cfg) {
           }
 
           case 'ps_connect': {
+            if (!adapter.capabilities().features.powershell) {
+              return { content: [{ type: 'text', text: 'PowerShell is only available on Windows' }], isError: true };
+            }
             const ptyLib = ensureNodePty();
             if (!ptyLib) return { content: [{ type: 'text', text: 'node-pty not available' }], isError: true };
             if (psConnections.has(args.id)) return { content: [{ type: 'text', text: 'already connected' }] };
-            const pty = ptyLib.spawn('powershell.exe', [
-              '-NoLogo', '-NoExit', '-ExecutionPolicy', 'Bypass',
-              '-Command', 'try { Remove-Module PSReadLine -Force -ErrorAction SilentlyContinue } catch {}',
-            ], {
-              name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(), env: process.env, conpty: false,
+            const psShell = adapter.resolveShell('powershell');
+            const pty = ptyLib.spawn(psShell.file, psShell.args, {
+              name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(),
+              env: { ...process.env, ...psShell.env }, conpty: psShell.conpty,
             });
             pty.onData((data) => { if (mainWindow) mainWindow.webContents.send('ps:data:' + args.id, data); });
             pty.onExit(() => {
@@ -4507,16 +4655,18 @@ async function startMcpServer(cfg) {
             const ptyLib = ensureNodePty();
             if (!ptyLib) return { content: [{ type: 'text', text: 'node-pty not available' }], isError: true };
             if (cmdConnections.has(args.id)) return { content: [{ type: 'text', text: 'already connected' }] };
-            const pty = ptyLib.spawn('cmd.exe', [], {
-              name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(), env: process.env, conpty: true,
+            const localShell = adapter.resolveShell('bash');
+            const pty = ptyLib.spawn(localShell.file, localShell.args, {
+              name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(),
+              env: { ...process.env, ...localShell.env }, conpty: localShell.conpty,
             });
             pty.onData((data) => { if (mainWindow) mainWindow.webContents.send('cmd:data:' + args.id, data); });
             pty.onExit(() => {
               cmdConnections.delete(args.id);
-              if (mainWindow) mainWindow.webContents.send('cmd:data:' + args.id, '\r\n[Command Prompt exited]\r\n');
+              if (mainWindow) mainWindow.webContents.send('cmd:data:' + args.id, '\r\n[Shell exited]\r\n');
             });
             cmdConnections.set(args.id, { pty });
-            return { content: [{ type: 'text', text: 'CMD connected [' + args.id + ']' }] };
+            return { content: [{ type: 'text', text: 'Shell connected [' + args.id + ']' }] };
           }
 
           case 'cmd_execute': {
@@ -4617,6 +4767,9 @@ async function startMcpServer(cfg) {
           }
 
           case 'window_click': {
+            if (!adapter.capabilities().features.automation) {
+              return { content: [{ type: 'text', text: '当前平台未实现桌面自动化（鼠标）' }], isError: true };
+            }
             if (!mainWindow) return { content: [{ type: 'text', text: 'no window' }], isError: true };
             const { x, y, button = 'left' } = args;
             const bounds = mainWindow.getBounds();
@@ -4631,6 +4784,9 @@ async function startMcpServer(cfg) {
           }
 
           case 'window_move_mouse': {
+            if (!adapter.capabilities().features.automation) {
+              return { content: [{ type: 'text', text: '当前平台未实现桌面自动化（鼠标）' }], isError: true };
+            }
             if (!mainWindow) return { content: [{ type: 'text', text: 'no window' }], isError: true };
             const { x, y } = args;
             const bounds = mainWindow.getBounds();
@@ -4752,10 +4908,10 @@ async function startMcpServer(cfg) {
 
           // ── Android ─────────────────────────────────────────────────────────
           case 'android_devices': {
-            const { execSync } = require('child_process');
             try {
-              const out = execSync('adb devices -l', { encoding: 'utf8', timeout: 10000 });
-              const lines = out.trim().split('\n').slice(1);
+              const r = await runAdbArgs(['devices', '-l'], 10000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'adb devices failed');
+              const lines = r.stdout.trim().split('\n').slice(1);
               const devices = [];
               for (const line of lines) {
                 const parts = line.trim().split(/\s+/);
@@ -4778,9 +4934,9 @@ async function startMcpServer(cfg) {
             if (!deviceId) return { content: [{ type: 'text', text: 'device ID required' }], isError: true };
             const safeDeviceId = sanitizeDeviceId(deviceId);
             if (!safeDeviceId) return { content: [{ type: 'text', text: 'Invalid device ID' }], isError: true };
-            const { execSync } = require('child_process');
             try {
-              execSync('adb -s ' + safeDeviceId + ' get-state', { encoding: 'utf8', timeout: 5000 });
+              const r = await runAdbArgs(['-s', safeDeviceId, 'get-state'], 5000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'device not found or offline');
               androidConnections.set(id, { deviceId: safeDeviceId, client: null });
               if (mainWindow) mainWindow.webContents.send('android:data:' + id, '[Android device connected: ' + safeDeviceId + ']\r\n');
               return { content: [{ type: 'text', text: 'Android device connected [' + id + ']: ' + safeDeviceId }] };
@@ -4793,10 +4949,10 @@ async function startMcpServer(cfg) {
             const { id } = args;
             const conn = androidConnections.get(id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
-            const { execSync } = require('child_process');
             try {
-              const buf = execSync('adb -s ' + conn.deviceId + ' exec-out screencap -p', { encoding: 'binary', timeout: 10000 });
-              const base64 = Buffer.from(buf, 'binary').toString('base64');
+              const r = await runAdbBuffer(['-s', conn.deviceId, 'exec-out', 'screencap', '-p'], 10000);
+              if (r.code !== 0 || !r.stdout.length) throw new Error(r.stderr.trim() || 'screencap failed');
+              const base64 = r.stdout.toString('base64');
               return { content: [{ type: 'image', data: base64, mimeType: 'image/png' }] };
             } catch (e) {
               return { content: [{ type: 'text', text: 'Screenshot failed: ' + e.message }], isError: true };
@@ -4807,15 +4963,18 @@ async function startMcpServer(cfg) {
             const { id } = args;
             const conn = androidConnections.get(id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
-            const { execSync } = require('child_process');
             try {
-              let xml;
-              try {
-                execSync('adb -s ' + conn.deviceId + ' shell uiautomator2 dump /sdcard/dump.xml', { encoding: 'utf8', timeout: 5000 });
-                xml = execSync('adb -s ' + conn.deviceId + ' shell cat /sdcard/dump.xml', { encoding: 'utf8', timeout: 5000 });
-              } catch (e2) {
-                xml = execSync('adb -s ' + conn.deviceId + ' shell dumpsys uifault uihierarchy', { encoding: 'utf8', timeout: 5000 });
+              let xml = '';
+              const dump = await runAdbArgs(['-s', conn.deviceId, 'shell', 'uiautomator2', 'dump', '/sdcard/dump.xml'], 5000);
+              if (dump.code === 0) {
+                const cat = await runAdbArgs(['-s', conn.deviceId, 'shell', 'cat', '/sdcard/dump.xml'], 5000);
+                if (cat.code === 0) xml = cat.stdout;
               }
+              if (!xml) {
+                const fallback = await runAdbArgs(['-s', conn.deviceId, 'shell', 'dumpsys', 'uifault', 'uihierarchy'], 5000);
+                if (fallback.code === 0) xml = fallback.stdout;
+              }
+              if (!xml) return { content: [{ type: 'text', text: 'Hierarchy dump failed' }], isError: true };
               return { content: [{ type: 'text', text: xml }] };
             } catch (e) {
               return { content: [{ type: 'text', text: 'Hierarchy dump failed: ' + e.message }], isError: true };
@@ -4826,20 +4985,26 @@ async function startMcpServer(cfg) {
             const { id } = args;
             const conn = androidConnections.get(id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
-            const { execSync } = require('child_process');
             try {
-              const buf = execSync('adb -s ' + conn.deviceId + ' exec-out screencap -p', { encoding: 'binary', timeout: 10000 });
-              const screenshot = Buffer.from(buf, 'binary').toString('base64');
+              const shot = await runAdbBuffer(['-s', conn.deviceId, 'exec-out', 'screencap', '-p'], 10000);
+              const screenshot = shot.code === 0 && shot.stdout.length ? shot.stdout.toString('base64') : '';
               let xml = '';
-              try {
-                execSync('adb -s ' + conn.deviceId + ' shell uiautomator2 dump /sdcard/dump.xml', { encoding: 'utf8', timeout: 5000 });
-                xml = execSync('adb -s ' + conn.deviceId + ' shell cat /sdcard/dump.xml', { encoding: 'utf8', timeout: 5000 });
-              } catch (e2) {
-                xml = execSync('adb -s ' + conn.deviceId + ' shell dumpsys uifault uihierarchy', { encoding: 'utf8', timeout: 5000 });
+              const dump = await runAdbArgs(['-s', conn.deviceId, 'shell', 'uiautomator2', 'dump', '/sdcard/dump.xml'], 5000);
+              if (dump.code === 0) {
+                const cat = await runAdbArgs(['-s', conn.deviceId, 'shell', 'cat', '/sdcard/dump.xml'], 5000);
+                if (cat.code === 0) xml = cat.stdout;
               }
-              const model = (execSync('adb -s ' + conn.deviceId + ' shell getprop ro.product.model', { encoding: 'utf8', timeout: 3000 }) || '').trim();
-              const manufacturer = (execSync('adb -s ' + conn.deviceId + ' shell getprop ro.product.manufacturer', { encoding: 'utf8', timeout: 3000 }) || '').trim();
-              const version = (execSync('adb -s ' + conn.deviceId + ' shell getprop ro.build.version.release', { encoding: 'utf8', timeout: 3000 }) || '').trim();
+              if (!xml) {
+                const fallback = await runAdbArgs(['-s', conn.deviceId, 'shell', 'dumpsys', 'uifault', 'uihierarchy'], 5000);
+                if (fallback.code === 0) xml = fallback.stdout;
+              }
+              const prop = async (key) => {
+                const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'getprop', key], 3000);
+                return r.code === 0 ? r.stdout.trim() : '';
+              };
+              const [model, manufacturer, version] = await Promise.all([
+                prop('ro.product.model'), prop('ro.product.manufacturer'), prop('ro.build.version.release'),
+              ]);
               return { content: [{ type: 'text', text: JSON.stringify({ screenshot, xml, deviceInfo: { model, manufacturer, version } }) }] };
             } catch (e) {
               return { content: [{ type: 'text', text: 'Page info failed: ' + e.message }], isError: true };
@@ -4852,9 +5017,9 @@ async function startMcpServer(cfg) {
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const safeX = sanitizeCoordinate(x);
             const safeY = sanitizeCoordinate(y);
-            const { execSync } = require('child_process');
             try {
-              execSync('adb -s ' + conn.deviceId + ' shell input tap ' + safeX + ' ' + safeY, { encoding: 'utf8', timeout: 5000 });
+              const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'tap', String(safeX), String(safeY)], 5000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'tap failed');
               return { content: [{ type: 'text', text: 'ok' }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
@@ -4870,9 +5035,10 @@ async function startMcpServer(cfg) {
             const safeEndX = sanitizeCoordinate(endX);
             const safeEndY = sanitizeCoordinate(endY);
             const safeDur = sanitizeCoordinate(duration, 300);
-            const { execSync } = require('child_process');
             try {
-              execSync('adb -s ' + conn.deviceId + ' shell input touchscreen swipe ' + safeStartX + ' ' + safeStartY + ' ' + safeEndX + ' ' + safeEndY + ' ' + safeDur, { encoding: 'utf8', timeout: 5000 });
+              const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'touchscreen', 'swipe',
+                String(safeStartX), String(safeStartY), String(safeEndX), String(safeEndY), String(safeDur)], 5000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'swipe failed');
               return { content: [{ type: 'text', text: 'ok' }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
@@ -4888,9 +5054,9 @@ async function startMcpServer(cfg) {
             // Android input text uses %s for spaces
             const safeText = text.replace(/[^a-zA-Z0-9._+\-=:,@#% ]/g, '').substring(0, 500);
             const escaped = safeText.replace(/ /g, '%s');
-            const { execSync } = require('child_process');
             try {
-              execSync('adb -s ' + conn.deviceId + ' shell input text "' + escaped + '"', { encoding: 'utf8', timeout: 5000 });
+              const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'text', escaped], 5000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'text failed');
               return { content: [{ type: 'text', text: 'ok' }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
@@ -4903,9 +5069,9 @@ async function startMcpServer(cfg) {
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const safeKeycode = parseInt(keycode, 10);
             if (isNaN(safeKeycode) || safeKeycode < 0 || safeKeycode > 300) return { content: [{ type: 'text', text: 'Invalid keycode' }], isError: true };
-            const { execSync } = require('child_process');
             try {
-              execSync('adb -s ' + conn.deviceId + ' shell input keyevent ' + safeKeycode, { encoding: 'utf8', timeout: 5000 });
+              const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'keyevent', String(safeKeycode)], 5000);
+              if (r.code !== 0) throw new Error(r.stderr.trim() || 'keyevent failed');
               return { content: [{ type: 'text', text: 'ok' }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
@@ -5012,15 +5178,8 @@ async function startMcpServer(cfg) {
           case 'exec_adb': {
             const { args: adbArgs } = args;
             if (!Array.isArray(adbArgs)) return { content: [{ type: 'text', text: 'args must be an array' }], isError: true };
-            const { spawn } = require('child_process');
-            return new Promise((resolve) => {
-              let stdout = '', stderr = '';
-              const proc = spawn('adb', adbArgs, { timeout: 15000 });
-              proc.stdout.on('data', (d) => { stdout += d.toString(); });
-              proc.stderr.on('data', (d) => { stderr += d.toString(); });
-              proc.on('close', (code) => { resolve({ content: [{ type: 'text', text: JSON.stringify({ ok: code === 0, stdout, stderr, code }) }] }); });
-              proc.on('error', (e) => { resolve({ content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }] }); });
-            });
+            const r = await runAdbArgs(adbArgs, 15000);
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: r.code === 0, stdout: r.stdout, stderr: r.stderr, code: r.code }) }] };
           }
 
           // ── App Debug ──────────────────────────────────────────────────────
@@ -5057,7 +5216,7 @@ async function startMcpServer(cfg) {
 
           case 'app_get_connections': {
             try {
-              const conns = loadConnections(); // 统一读取 config.yaml(连接,明文)
+              const conns = loadConnections().map(publicConnection);
               return { content: [{ type: 'text', text: JSON.stringify(conns) }] };
             } catch (e) {
               return { content: [{ type: 'text', text: JSON.stringify([]) }] };
@@ -5132,7 +5291,6 @@ async function startMcpServer(cfg) {
           }
 
           case 'log_open_folder': {
-            const { exec } = require('child_process');
             let folder;
             if (args.logId) {
               const logPath = getSessionLogPath(args.logId);
@@ -5140,7 +5298,7 @@ async function startMcpServer(cfg) {
             } else {
               folder = getLogDir();
             }
-            if (folder) exec('explorer "' + folder + '"');
+            if (folder) { try { adapter.openFolder(shell, folder); } catch (e) { /* ignore */ } }
             return { content: [{ type: 'text', text: folder || '' }] };
           }
 
@@ -5163,7 +5321,7 @@ async function startMcpServer(cfg) {
 
           case 'mcp_api_get_config': {
             const cfg = loadConfig().mcpApi;
-            return { content: [{ type: 'text', text: JSON.stringify({ enabled: cfg.enabled, host: cfg.host, port: cfg.port, listening: mcpServer !== null }) }] };
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: cfg.enabled, host: cfg.host, port: cfg.port, listening: mcpHttpServer !== null }) }] };
           }
 
           case 'mcp_api_set_config': {
@@ -5397,13 +5555,23 @@ async function startMcpServer(cfg) {
 
     // HTTP server for MCP
     const server = http.createServer(async (req, res) => {
-      // CORS: restrict to configured origins or localhost when binding to localhost
+      // CORS: browser origins are restricted. Non-browser clients (no Origin)
+// are still allowed; a disallowed Origin is rejected before any tool runs,
+// not just stripped from the response (CORS alone does not stop side effects).
       const origin = req.headers.origin || '';
-      const allowedOrigins = cfg.allowedOrigins || [];
-      const isAllowed = allowedOrigins.length === 0 || allowedOrigins.includes(origin) || allowedOrigins.includes('*');
-      if (isAllowed) {
-        res.setHeader('Access-Control-Allow-Origin', origin || (cfg.host === '127.0.0.1' || cfg.host === 'localhost' ? '*' : origin));
+      const allowedOrigins = Array.isArray(cfg.allowedOrigins) ? cfg.allowedOrigins : [];
+      const loopbackOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin);
+      const originAllowed = !origin
+        || allowedOrigins.includes('*')
+        || allowedOrigins.includes(origin)
+        || (allowedOrigins.length === 0 && isLoopbackHost && loopbackOrigin);
+      if (!originAllowed) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32003, message: 'Origin not allowed' } }));
+        return;
       }
+      if (origin) res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, MCP-Session-ID, Authorization');
       if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
@@ -5592,6 +5760,16 @@ const scrcpyManager = new ScrcpyManager({
   onEvent: (deviceId, ev) => broadcastAndroidVideo(deviceId, ev),
 });
 
+// 鼠标/键盘自动化命令：仅声明了 features.automation 的平台才允许执行。
+// macOS 当前为有限实现，直接返回可读错误，避免 Control API 调用半成品。
+const AUTOMATION_CONTROL_COMMANDS = new Set([
+  'control:mouse:position', 'control:mouse:move', 'control:mouse:click',
+  'control:mouse:doubleClick', 'control:mouse:drag',
+  'control:keyboard:type', 'control:keyboard:press', 'control:keyboard:pressKeys',
+  'control:keyboard:copy', 'control:keyboard:paste', 'control:keyboard:cut',
+  'control:keyboard:selectAll',
+]);
+
 async function handleControlCommand(req) {
   if (!req || typeof req !== 'object') return { error: 'invalid request' };
   const { cmd, args = [] } = req;
@@ -5602,6 +5780,9 @@ async function handleControlCommand(req) {
   // The Control API server itself enforces its own auth/rate-limit at the network layer.
   if (typeof cmd !== 'string') {
     return { error: 'command must be a string' };
+  }
+  if (AUTOMATION_CONTROL_COMMANDS.has(cmd) && !adapter.capabilities().features.automation) {
+    return { ok: false, error: '当前平台未实现桌面自动化（鼠标/键盘）' };
   }
 
   switch (cmd) {
@@ -5847,10 +6028,8 @@ async function handleControlCommand(req) {
       if (androidConnections.size >= MAX_CONNECTIONS.android) return { ok: false, error: 'max Android connections reached' };
       try {
         // Check if device is connected
-        const { execSync } = require('child_process');
-        try {
-          execSync(`adb -s ${deviceId} get-state`, { encoding: 'utf-8', timeout: 5000 });
-        } catch (e) {
+        const state = await runAdbArgs(['-s', deviceId, 'get-state'], 5000);
+        if (state.code !== 0) {
           return { ok: false, error: 'device not found or offline' };
         }
 
@@ -5866,8 +6045,9 @@ async function handleControlCommand(req) {
     case 'android:devices': {
       // Return list of connected Android devices
       try {
-        const { execSync } = require('child_process');
-        const output = execSync('adb devices -l', { encoding: 'utf-8', timeout: 10000 });
+        const r = await runAdbArgs(['devices', '-l'], 10000);
+        if (r.code !== 0) return { ok: false, error: r.stderr.trim() || 'adb devices failed' };
+        const output = r.stdout;
         const devices = [];
         const lines = output.split('\n').filter(l => l.trim() && !l.includes('List of devices'));
         for (const line of lines) {
@@ -5922,17 +6102,16 @@ async function handleControlCommand(req) {
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
         // Try uiautomator2 first
-        try {
-          execSync(`adb -s ${conn.deviceId} shell uiautomator2 dump /sdcard/window_dump.xml`, { encoding: 'utf-8', timeout: 10000 });
-          const xml = execSync(`adb -s ${conn.deviceId} shell cat /sdcard/window_dump.xml`, { encoding: 'utf-8', timeout: 10000 });
-          return { ok: true, xml };
-        } catch (e) {
-          // Fallback to dumpsys
-          const xml = execSync(`adb -s ${conn.deviceId} shell dumpsys uifault uihierarchy`, { encoding: 'utf-8', timeout: 10000 });
-          return { ok: true, xml };
+        const dump = await runAdbArgs(['-s', conn.deviceId, 'shell', 'uiautomator2', 'dump', '/sdcard/window_dump.xml'], 10000);
+        if (dump.code === 0) {
+          const cat = await runAdbArgs(['-s', conn.deviceId, 'shell', 'cat', '/sdcard/window_dump.xml'], 10000);
+          if (cat.code === 0) return { ok: true, xml: cat.stdout };
         }
+        // Fallback to dumpsys
+        const xml = await runAdbArgs(['-s', conn.deviceId, 'shell', 'dumpsys', 'uifault', 'uihierarchy'], 10000);
+        if (xml.code !== 0) return { ok: false, error: xml.stderr.trim() || 'hierarchy failed' };
+        return { ok: true, xml: xml.stdout };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -5943,12 +6122,9 @@ async function handleControlCommand(req) {
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
-
         // Get screenshot (spawn + chunks — execSync's 1MB maxBuffer overflows on TV)
         let screenshot = '';
         try {
-          const { spawn } = require('child_process');
           const adbPath = cachedFindAdbPath();
           await new Promise((resolve) => {
             const proc = spawn(adbPath, ['-s', conn.deviceId, 'exec-out', 'screencap', '-p']);
@@ -5965,21 +6141,25 @@ async function handleControlCommand(req) {
 
         // Get hierarchy
         let xml = '';
-        try {
-          execSync(`adb -s ${conn.deviceId} shell uiautomator2 dump /sdcard/window_dump.xml`, { encoding: 'utf-8', timeout: 10000 });
-          xml = execSync(`adb -s ${conn.deviceId} shell cat /sdcard/window_dump.xml`, { encoding: 'utf-8', timeout: 10000 });
-        } catch (e) {
-          try {
-            xml = execSync(`adb -s ${conn.deviceId} shell dumpsys uifault uihierarchy`, { encoding: 'utf-8', timeout: 10000 });
-          } catch (e2) {}
+        const dump = await runAdbArgs(['-s', conn.deviceId, 'shell', 'uiautomator2', 'dump', '/sdcard/window_dump.xml'], 10000);
+        if (dump.code === 0) {
+          const cat = await runAdbArgs(['-s', conn.deviceId, 'shell', 'cat', '/sdcard/window_dump.xml'], 10000);
+          if (cat.code === 0) xml = cat.stdout;
+        }
+        if (!xml) {
+          const fallback = await runAdbArgs(['-s', conn.deviceId, 'shell', 'dumpsys', 'uifault', 'uihierarchy'], 10000);
+          if (fallback.code === 0) xml = fallback.stdout;
         }
 
         // Get device info
         let deviceInfo = {};
         try {
-          const props = execSync(`adb -s ${conn.deviceId} shell getprop ro.product.model ro.product.manufacturer ro.build.version.release`, { encoding: 'utf-8', timeout: 5000 });
-          const [model, manufacturer, version] = props.trim().split('\n');
-          deviceInfo = { model: model?.trim(), manufacturer: manufacturer?.trim(), version: version?.trim() };
+          const props = await runAdbArgs(['-s', conn.deviceId, 'shell', 'getprop',
+            'ro.product.model', 'ro.product.manufacturer', 'ro.build.version.release'], 5000);
+          if (props.code === 0) {
+            const [model, manufacturer, version] = props.stdout.trim().split('\n');
+            deviceInfo = { model: model?.trim(), manufacturer: manufacturer?.trim(), version: version?.trim() };
+          }
         } catch (e) {}
 
         return { ok: true, screenshot, xml, deviceInfo };
@@ -5991,14 +6171,13 @@ async function handleControlCommand(req) {
     case 'android:tap': {
       const [uid, x, y] = args;
       const connId = typeof uid === 'object' && uid !== null ? uid.connId : uid;
-      const tapX = typeof uid === 'object' && uid !== null ? uid.x : x;
-      const tapY = typeof uid === 'object' && uid !== null ? uid.y : y;
+      const tapX = sanitizeCoordinate(typeof uid === 'object' && uid !== null ? uid.x : x, 0);
+      const tapY = sanitizeCoordinate(typeof uid === 'object' && uid !== null ? uid.y : y, 0);
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input tap ${tapX} ${tapY}`, { encoding: 'utf-8', timeout: 5000 });
-        return { ok: true };
+        const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'tap', String(tapX), String(tapY)], 5000);
+        return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr.trim() || 'tap failed' };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -6010,14 +6189,16 @@ async function handleControlCommand(req) {
       const [swX1, swY1, swX2, swY2] = isObj
         ? [swId.startX, swId.startY, swId.endX, swId.endY]
         : [startX, startY, endX, endY];
-      const swipeDuration = isObj ? (swId.duration ?? 300) : duration;
+      const swipeDuration = sanitizeCoordinate(isObj ? (swId.duration ?? 300) : duration, 300);
       const connId = isObj ? swId.connId : swId;
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input touchscreen swipe ${swX1} ${swY1} ${swX2} ${swY2} ${swipeDuration}`, { encoding: 'utf-8', timeout: 5000 });
-        return { ok: true };
+        const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'touchscreen', 'swipe',
+          String(sanitizeCoordinate(swX1, 0)), String(sanitizeCoordinate(swY1, 0)),
+          String(sanitizeCoordinate(swX2, 0)), String(sanitizeCoordinate(swY2, 0)),
+          String(swipeDuration)], 5000);
+        return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr.trim() || 'swipe failed' };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -6030,13 +6211,12 @@ async function handleControlCommand(req) {
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
         // P2-12: Allow spaces in text (was rejecting them)
-        if (!/^[a-zA-Z0-9., _-]+$/.test(text)) {
+        if (typeof text !== 'string' || !/^[a-zA-Z0-9., _-]+$/.test(text)) {
           return { ok: false, error: 'text contains invalid characters' };
         }
-        execSync(`adb -s ${conn.deviceId} shell input text '${text.replace(/'/g, "'\\''")}'`, { encoding: 'utf-8', timeout: 5000 });
-        return { ok: true };
+        const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'text', text], 5000);
+        return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr.trim() || 'text failed' };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -6045,13 +6225,15 @@ async function handleControlCommand(req) {
     case 'android:key': {
       const [keyId, keyCode] = args;
       const connId = typeof keyId === 'object' && keyId !== null ? keyId.connId : keyId;
-      const theKeycode = typeof keyId === 'object' && keyId !== null ? keyId.keycode : keyCode;
+      const theKeycode = Number(typeof keyId === 'object' && keyId !== null ? keyId.keycode : keyCode);
+      if (!Number.isInteger(theKeycode) || theKeycode < 0 || theKeycode > 255) {
+        return { ok: false, error: 'invalid keycode' };
+      }
       const conn = androidConnections.get(connId);
       if (!conn) return { ok: false, error: 'not connected' };
       try {
-        const { execSync } = require('child_process');
-        execSync(`adb -s ${conn.deviceId} shell input keyevent ${theKeycode}`, { encoding: 'utf-8', timeout: 5000 });
-        return { ok: true };
+        const r = await runAdbArgs(['-s', conn.deviceId, 'shell', 'input', 'keyevent', String(theKeycode)], 5000);
+        return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr.trim() || 'keyevent failed' };
       } catch (e) {
         return { ok: false, error: e.message };
       }
@@ -6238,6 +6420,7 @@ async function handleControlCommand(req) {
     }
 
     case 'window:click': {
+      if (!adapter.capabilities().features.automation) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
       if (!mainWindow || args.length < 2) return { error: 'requires x, y args' };
       // Focus and show window before clicking
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -6271,6 +6454,7 @@ async function handleControlCommand(req) {
     }
 
     case 'window:moveMouse': {
+      if (!adapter.capabilities().features.automation) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
       if (!mainWindow || args.length < 2) return { error: 'requires x, y args' };
       const [x, y] = args;
       const bounds = mainWindow.getBounds();
@@ -6558,8 +6742,8 @@ async function handleControlCommand(req) {
     }
 
     case 'app:getConnections': {
-      // Return saved connections
-      return loadConnections();
+      // Return saved connections without plaintext passwords.
+      return loadConnections().map(publicConnection);
     }
 
     // ── Window Control ───────────────────────────────────────────────
@@ -6673,9 +6857,8 @@ async function handleControlCommand(req) {
       return { ok: true, result: getLogDir() };
     }
     case 'log:openFolder': {
-      const { exec } = require('child_process');
       const folder = getLogDir();
-      if (folder) exec('explorer "' + folder + '"');
+      if (folder) { try { adapter.openFolder(shell, folder); } catch (e) { /* ignore */ } }
       return { ok: true };
     }
 
@@ -6963,7 +7146,7 @@ app.on('will-quit', async () => {
   }
   for (const [id] of psConnections) { try { disconnectPowerShell(id); } catch (e) {} }
   for (const [id] of cmdConnections) { try { disconnectCMD(id); } catch (e) {} }
-  for (const [id] of serialConnections) { try { disconnectSerial(id); } catch (e) {} }
+  for (const [id] of serialConnections) { try { disconnectSerialByConnId(id); } catch (e) {} }
   for (const [id] of wsConnections) { try { disconnectWebSocket(id); } catch (e) {} }
   try { irBoardOps.cleanupAll(); } catch (e) { /* ignore */ }
   await shutdownPlugins();
@@ -7191,7 +7374,7 @@ ipcMain.on('log', (event, ...args) => { log(...args); });
 
 // Connection Store
 ipcMain.handle('saveConnection', async (event, conn) => {
-  log('Save connection:', JSON.stringify(conn));
+  log('Save connection:', JSON.stringify(redactConnForLog(conn)));
   const conns = loadConnections();
   const idx = conns.findIndex(c => c.id === conn.id);
   if (idx >= 0) conns[idx] = conn;
@@ -7405,17 +7588,26 @@ async function doWindowCapture() {
   // Foreground mode: bring window to front first
   if (mode === 'foreground') {
     try {
-      const { exec } = require('child_process');
-      // Use Get-Process to get current process HWND and call SetForegroundWindow
-      const psScript = `
-        Add-Type @"using System;using System.Diagnostics;using System.Runtime.InteropServices;public class WF{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr hWnd);} "@
-        $proc = Get-Process -Id $PID
-        if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
-          [WF]::SetForegroundWindow($proc.MainWindowHandle)
-        }
-      `;
-      exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psScript.replace(/"/g, '\\"')}"`, (e) => { if (e) log('bringToForeground exec error:', e.message); });
-      await new Promise(r => setTimeout(r, 200)); // allow window to come forward
+      if (process.platform === 'darwin') {
+        // macOS: Electron's own window focus APIs; no PowerShell/Win32 here.
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        try { app.focus({ steal: true }); } catch (e) { /* older Electron */ }
+        await new Promise(r => setTimeout(r, 200));
+      } else {
+        const { exec } = require('child_process');
+        // Use Get-Process to get current process HWND and call SetForegroundWindow
+        const psScript = `
+          Add-Type @"using System;using System.Diagnostics;using System.Runtime.InteropServices;public class WF{[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern bool SetForegroundWindow(IntPtr hWnd);} "@
+          $proc = Get-Process -Id $PID
+          if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+            [WF]::SetForegroundWindow($proc.MainWindowHandle)
+          }
+        `;
+        exec(`powershell -NoProfile -ExecutionPolicy Bypass -Command "${psScript.replace(/"/g, '\\"')}"`, (e) => { if (e) log('bringToForeground exec error:', e.message); });
+        await new Promise(r => setTimeout(r, 200)); // allow window to come forward
+      }
     } catch (e) {
       log('bringToForeground error:', e.message);
     }
@@ -7523,6 +7715,7 @@ ipcMain.on('window:switchTab', (event, tab) => {
 // Click at window-relative coordinates
 ipcMain.on('window:click', (event, params) => {
   if (!params || typeof params !== 'object') return;
+  if (!adapter.capabilities().features.automation) { log('window:click ignored: platform has no desktop automation'); return; }
   const { x, y, button } = params;
   if (!mainWindow) return;
   const bounds = mainWindow.getBounds();
@@ -7547,6 +7740,7 @@ ipcMain.on('window:click', (event, params) => {
 // Move mouse to window-relative coordinates
 ipcMain.on('window:moveMouse', (event, params) => {
   if (!params || typeof params !== 'object') return;
+  if (!adapter.capabilities().features.automation) { log('window:moveMouse ignored: platform has no desktop automation'); return; }
   const { x, y } = params;
   if (!mainWindow) return;
   const bounds = mainWindow.getBounds();
@@ -7821,7 +8015,7 @@ ipcMain.handle('app:getInfo', async () => {
       ? process.execPath
       : path.join(__dirname, '..'),
     mdPath: app.isPackaged
-      ? path.join(path.dirname(process.execPath), 'resources', 'app', 'SEELINK_CONTROL.md')
+      ? path.join(process.resourcesPath, 'app.asar', 'SEELINK_CONTROL.md')
       : path.join(__dirname, '..', 'SEELINK_CONTROL.md'),
     version: app.getVersion(),
     userDataPath: app.getPath('userData'),
@@ -7975,7 +8169,7 @@ ipcMain.handle('mcpApi:getConfig', async () => {
     enabled: cfg.enabled,
     host: cfg.host,
     port: cfg.port,
-    listening: mcpServer !== null,
+    listening: mcpHttpServer !== null,
   };
 });
 

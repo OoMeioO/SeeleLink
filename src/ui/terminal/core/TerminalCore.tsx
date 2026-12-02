@@ -85,6 +85,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
       // 注意: xterm 6 会对同一次按键调用两次 handler(keydown + keypress),
       //       用 150ms 时间去重, 否则 Ctrl+V 会粘贴两遍。
       let lastShortcutAt = 0;
+      const isMac = window.electronAPI?.platform === 'darwin' || /Mac/i.test(navigator.platform || '');
       term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
         const ctrl = e.ctrlKey || e.metaKey;
         if (!ctrl || e.altKey) return true;
@@ -115,9 +116,13 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
             term.clearSelection();
             return false;
           }
+          // macOS: Cmd+C without selection is a no-op (Ctrl+C remains SIGINT)
+          if (isMac && e.metaKey) { e.preventDefault(); return false; }
           return true; // 无选中 → 让 xterm 发送 SIGINT
         }
         // key === 'v'
+        // macOS: Ctrl+V is the terminal's literal-next, not paste
+        if (isMac && e.ctrlKey && !e.metaKey) return true;
         e.preventDefault();
         navigator.clipboard.readText().then(t => { if (t) sendPaste(t); }).catch(() => {})
           .finally(() => { try { term.focus(); } catch { /* ignore */ } });

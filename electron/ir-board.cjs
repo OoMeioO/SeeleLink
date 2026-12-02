@@ -216,8 +216,9 @@ async function doList(now) {
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: isKnownBoard(p.path), reason: 'busy' });
       continue;
     }
-    const desc = `${p.manufacturer || ''} ${p.pnpId || ''}`;
-    const likely = /prolific|ch34|ch340|ch341|ftdi|silicon|cp210|usb.?serial/i.test(desc);
+    const desc = `${p.manufacturer || ''} ${p.pnpId || ''} ${p.friendlyName || ''} ${p.serialNumber || ''} ${p.path || ''}`;
+    const likely = /prolific|ch34|ch340|ch341|ftdi|silicon|cp210|usb.?serial/i.test(desc)
+      || (process.platform === 'darwin' && /^\/dev\/cu\.(usb|wchusbserial|SLAB_USBtoUART)/i.test(p.path || ''));
     if (!likely) {
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: false, reason: 'not usb-serial' });
       continue;

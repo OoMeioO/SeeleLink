@@ -46,8 +46,10 @@ async function test(name, fn) {
 
 const { execSync } = require('child_process');
 function hasAdb() {
-  try { execSync('where adb', { stdio: 'ignore', shell: true }); return true; }
-  catch { return false; }
+  try {
+    execSync(process.platform === 'win32' ? 'where adb' : 'which adb', { stdio: 'ignore', shell: true });
+    return true;
+  } catch { return false; }
 }
 
 // ─────────────────────────────────────────────────────────────────

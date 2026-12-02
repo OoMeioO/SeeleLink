@@ -12,7 +12,7 @@ const DIST_PATH = path.join(__dirname, '..', 'dist-electron');
 const ASSETS_PATH = path.join(DIST_PATH, 'assets');
 
 // Find Vite hashed assets
-const assets = fs.readdirSync(ASSETS_PATH);
+const assets = fs.existsSync(ASSETS_PATH) ? fs.readdirSync(ASSETS_PATH) : [];
 const cssFile = assets.find(f => f.startsWith('index-') && f.endsWith('.css'));
 const jsFile = assets.find(f => f.startsWith('index-') && f.endsWith('.js'));
 const CSS_FILE = cssFile ? path.join(ASSETS_PATH, cssFile) : null;

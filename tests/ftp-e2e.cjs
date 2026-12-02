@@ -267,7 +267,7 @@ async function main() {
 
     // ops download: 同名文件下载两次 → 第二次自动加 " (1)" 后缀,不覆盖
     ops = createFtpOps({ log: () => {} });
-    const connRes = await ops.connect('t-ops', { host: '127.0.0.1', port, username: 'tester', password: 'secret' });
+    const connRes = await ops.connect('t-ops', { host: '127.0.0.1', port, username: 'tester', password: 'testpass' });
     ok(connRes.ok === true, 'ops connect ok');
     const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-dl-'));
     const r1 = await ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-a');

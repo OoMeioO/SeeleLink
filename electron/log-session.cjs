@@ -33,7 +33,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 
 // ── Defaults (all overridable via config) ────────────────────────────
 const DEF_LOGS_ROOT = path.join(os.homedir(), '.seelelink', 'logs');
@@ -76,6 +76,12 @@ function createLogSessionOps(deps) {
   // Test hook: override how the logcat child is spawned (e.g. inject a fake
   // logcat stepper). Called as spawnAdb(device, args?) -> ChildProcess.
   const spawnAdbOverride = deps.spawnAdb || null;
+  // Open a folder in the OS file manager. Main passes Electron shell.openPath;
+  // the default keeps this module usable in offline tests.
+  const openFolder = deps.openFolder || ((dir) => {
+    const cmd = process.platform === 'win32' ? 'explorer' : (process.platform === 'darwin' ? 'open' : 'xdg-open');
+    try { execFile(cmd, [dir], () => {}); } catch (e) { /* ignore */ }
+  });
 
   let config = { logsRoot: DEF_LOGS_ROOT, maxFileMb: DEF_MAX_FILE_MB, maxTotalMb: DEF_MAX_TOTAL_MB };
   const active = new Map(); // connId -> { proc, sessionDir, seg, bytes, device, tags, startedAt }
@@ -239,8 +245,7 @@ function createLogSessionOps(deps) {
   function openSession(device, session) {
     const dir = path.join(config.logsRoot, safeName(device), safeName(session));
     if (!fs.existsSync(dir)) return { ok: false, error: 'not found' };
-    const { exec } = require('child_process');
-    exec('start "" "' + dir.replace(/"/g, '') + '"', (e) => { if (e) log('[log-session] open folder err', e.message); });
+    try { openFolder(dir); } catch (e) { log('[log-session] open folder err', e.message); }
     return { ok: true };
   }
 

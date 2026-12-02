@@ -24,7 +24,7 @@ module.exports = {
         gdiCapture: false,
         adb: true,
         serial: true,
-        autoLaunch: true,
+        autoLaunch: false,
         adbBridge: true,
         automation: false,
       },

@@ -304,10 +304,10 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     setError('');
     let localDir = downloadDir;
     if (!localDir) {
-      // Ask for a directory via dialog (renderer prompt fallback)
-      const chosen = window.prompt('保存到本地目录 (绝对路径):', 'C:\\seelelink-downloads');
-      if (!chosen || !chosen.trim()) return;
-      localDir = chosen.trim();
+      // 原生目录选择器(跨平台);不再用带 Windows 路径的 prompt
+      const chosen = await window.electronAPI?.dialogOpenDirectory?.();
+      if (!chosen) return;
+      localDir = chosen;
       setDownloadDir(localDir);
     }
     const target = (cwd === '/' ? '' : cwd) + '/' + entry.name;

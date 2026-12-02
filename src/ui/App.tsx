@@ -2259,14 +2259,14 @@ function BackgroundModeSettings() {
             {toggleRow(
               !!startup.launchHidden,
               '启动时进入后台模式',
-              '开机启动后默认最小化到托盘（不弹出窗口）',
+              '开机启动后默认最小化到' + (isMac ? '菜单栏' : '托盘') + '（不弹出窗口）',
               'launchHidden',
               colors.success,
             )}
             {toggleRow(
               startup.minimizeToTray !== false,
               '关闭按钮隐藏到托盘',
-              '点击关闭按钮时不退出，仅隐藏（真退出请用托盘右键菜单）',
+              '点击关闭按钮时不退出，仅隐藏（真退出请用' + (isMac ? '菜单栏菜单' : '托盘右键菜单') + '）',
               'minimizeToTray',
               colors.warning || '#f59e0b',
             )}
@@ -2439,7 +2439,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
               </div>
               <select
                 id="serial-port-select"
-                title="COM Port"
+                title="Serial Port"
                 value={localForm.serialPort}
                 onChange={e => setLocalForm({ ...localForm, serialPort: e.target.value })}
                 style={styles.select}
@@ -2453,7 +2453,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
                 ))}
               </select>
               {availableComPorts.length === 0 && (
-                <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>No COM ports found</div>
+                <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>No serial ports found</div>
               )}
             </div>
             <SimpleInput label="Baud Rate" icon={<Hash size={11} />} value={localForm.baudRate} onChange={v => setLocalForm({ ...localForm, baudRate: v })} placeholder="115200 / auto" />

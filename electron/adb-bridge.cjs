@@ -1,10 +1,10 @@
 /**
- * adb-bridge.cjs — expose the local Windows adb server to a remote Linux
- * machine over an SSH reverse tunnel, so the Linux side (adb / Android
- * Studio) can see the Windows-attached devices directly.
+ * adb-bridge.cjs — expose the local adb server to a remote Linux machine
+ * over an SSH reverse tunnel, so the Linux side (adb / Android Studio) can
+ * see the devices attached to this machine directly.
  *
  * How it works
- *   Windows runs the adb server on 127.0.0.1:5037 (default). We spawn
+ *   The local machine runs the adb server on 127.0.0.1:5037 (default). We spawn
  *
  *     ssh -R <bindPort>:127.0.0.1:5037 -p <sshPort> -i <key> -N \
  *         -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new \
@@ -13,10 +13,10 @@
  *   The Linux SSH server binds <bindPort> (5037) on its loopback. Any adb
  *   client on Linux that connects to 127.0.0.1:5037 (plain `adb devices`,
  *   Android Studio's bundled adb) is forwarded through the tunnel back to
- *   the Windows adb server - no adb config changes needed on either side.
+ *   the local adb server - no adb config changes needed on either side.
  *
  * Auth: SSH key (BatchMode=yes means no interactive prompt; the key must be
- * unencrypted or loaded into the Windows ssh-agent).
+ * unencrypted or loaded into the local ssh-agent).
  *
  * Wire into main.cjs:
  *   const { registerAdbBridge } = require('./adb-bridge.cjs');
@@ -25,7 +25,7 @@
 
 'use strict';
 
-const { spawn, spawnSync, execSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const net = require('net');
@@ -59,16 +59,34 @@ function run(cmd, args, opts) {
   });
 }
 
-/** Locate ssh.exe (Windows OpenSSH client).
- *  优先系统 OpenSSH(C:\Windows\System32\OpenSSH\ssh.exe),避免 Git 内置的 MSYS 包装;
- *  回退时按行裁剪 \r(where 输出 CRLF,不裁会 spawn ENOENT)。 */
-function findSsh() {
+/** Locate the OpenSSH client on the current platform.
+ *
+ *  Windows: prefer the system OpenSSH (C:\Windows\System32\OpenSSH\ssh.exe)
+ *  over Git's MSYS wrapper; fall back to `where ssh`.
+ *  macOS/Linux: prefer the standard paths, then fall back to `which ssh`.
+ *
+ *  Exported for unit tests; `platform`/`exists` are injectable.
+ */
+function findSsh(platform = process.platform, exists = fs.existsSync) {
+  if (platform === 'win32') {
+    try {
+      if (exists('C:\\Windows\\System32\\OpenSSH\\ssh.exe')) return 'C:\\Windows\\System32\\OpenSSH\\ssh.exe';
+    } catch (e) { /* keep searching */ }
+    try {
+      const out = execFileSync('where', ['ssh'], { encoding: 'utf8', timeout: 5000, windowsHide: true });
+      const line = out.split(/\r?\n/).map(s => s.trim()).find(s => s.length > 0 && /ssh\.exe$/i.test(s));
+      return line || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  for (const candidate of ['/usr/bin/ssh', '/usr/local/bin/ssh', '/opt/homebrew/bin/ssh']) {
+    try { if (exists(candidate)) return candidate; } catch (e) { /* ignore */ }
+  }
   try {
-    if (fs.existsSync('C:\\Windows\\System32\\OpenSSH\\ssh.exe')) return 'C:\\Windows\\System32\\OpenSSH\\ssh.exe';
-  } catch (e) { /* keep searching */ }
-  try {
-    const out = execSync('where ssh', { encoding: 'utf8', timeout: 5000 });
-    const line = out.split(/\r?\n/).map(s => s.trim()).find(s => s.length > 0 && /ssh\.exe$/i.test(s));
+    const out = execFileSync('which', ['ssh'], { encoding: 'utf8', timeout: 5000 });
+    const line = out.split(/\r?\n/).map(s => s.trim()).find(Boolean);
     return line || null;
   } catch (e) {
     return null;
@@ -113,14 +131,15 @@ function createAdbBridgeOps(deps) {
   /** Probe the local adb server: binary, liveness, device list. */
   async function status() {
     const adbPath = findAdb();
+    const sshPath = findSsh();
     const res = {
       ok: false,
       adbPath,
       serverRunning: false,
       devices: [],
       winIps: winIps(),
-      sshAvailable: !!findSsh(),
-      sshPath: findSsh(),
+      sshAvailable: !!sshPath,
+      sshPath,
       error: '',
     };
     try {
@@ -166,7 +185,7 @@ function createAdbBridgeOps(deps) {
    */
   async function startTunnel(cfg) {
     const sshPath = findSsh();
-    if (!sshPath) return { ok: false, error: '未找到 Windows SSH 客户端 (ssh.exe)' };
+    if (!sshPath) return { ok: false, error: '未找到 SSH 客户端 (ssh)，请安装 OpenSSH' };
     if (!cfg || !cfg.host || !cfg.user) return { ok: false, error: 'host 和 user 必填' };
     if (tunnel && tunnel.proc && tunnel.proc.exitCode === null) {
       return { ok: false, error: '隧道已在运行' };
@@ -301,4 +320,4 @@ function registerAdbBridge(deps) {
   return ops;
 }
 
-module.exports = { registerAdbBridge, createAdbBridgeOps, AdbBridgeError };
+module.exports = { registerAdbBridge, createAdbBridgeOps, AdbBridgeError, findSsh };

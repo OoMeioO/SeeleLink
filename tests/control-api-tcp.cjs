@@ -183,11 +183,11 @@ async function runTests() {
   // Test 7: control:mouse:position
   try {
     console.log('[Test] control:mouse:position');
-    const r = await sendCommand('control:mouse:position');
-    assertTrue(r.ok, 'control:mouse:position returns ok=true');
     if (hostCaps && hostCaps.features && hostCaps.features.automation === false) {
       console.log('  [SKIP] 平台未实现桌面自动化（mouse position）');
     } else {
+      const r = await sendCommand('control:mouse:position');
+      assertTrue(r.ok, 'control:mouse:position returns ok=true');
       assertTrue(typeof r.result.x === 'number', 'mouse x coordinate is number');
       assertTrue(typeof r.result.y === 'number', 'mouse y coordinate is number');
     }

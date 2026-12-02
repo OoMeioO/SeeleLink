@@ -1,179 +1,268 @@
 /**
  * macOS Platform Control Implementation
  *
- * Stub implementation for macOS - not tested (no macOS device available).
- * Mouse, keyboard, and screen control use macOS-specific APIs.
+ * macOS 的桌面自动化没有可直接调用的 Win32/GDI 等价物：
+ *   - 鼠标移动/点击/拖拽：使用可选的 `cliclick`（brew install cliclick）
+ *   - 键盘输入：AppleScript / System Events（需要“辅助功能”权限）
+ *   - 屏幕截图：系统自带 `screencapture`（需要“屏幕录制”权限）
  *
- * NOTE: This is a scaffold - actual implementation requires macOS testing.
+ * 因此这里是一个「有限实现」：截图开箱可用；鼠标/键盘要求 cliclick +
+ * 辅助功能权限，缺失时返回可读错误。平台能力里 `automation` 仍为 false，
+ * 主进程会据此对鼠标/键盘命令做门禁，避免调用半成品实现。
  */
 
-const { exec } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
-const execAsync = promisify(exec);
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
-const execAppleScript = async (script) => {
-  const { stdout } = await execAsync(`osascript -e '${script.replace(/'/g, "'\\''")}'`, { maxBuffer: 10 * 1024 * 1024 });
-  return stdout;
+const execFileAsync = promisify(execFile);
+const MAX_BUFFER = 50 * 1024 * 1024;
+
+/** macOS 虚拟键码（System Events `key code`） */
+const KEY_CODES = {
+  Enter: 36, Return: 36, Escape: 53, Esc: 53, Tab: 48, Backspace: 51, Delete: 117,
+  ArrowUp: 126, ArrowDown: 125, ArrowLeft: 123, ArrowRight: 124,
+  Home: 115, End: 119, PageUp: 116, PageDown: 121, Space: 49,
+  F1: 122, F2: 120, F3: 99, F4: 118, F5: 96, F6: 97,
+  F7: 98, F8: 100, F9: 101, F10: 109, F11: 103, F12: 111,
 };
 
+const MODIFIERS = {
+  ctrl: 'control down', control: 'control down',
+  cmd: 'command down', command: 'command down', meta: 'command down',
+  alt: 'option down', option: 'option down',
+  shift: 'shift down',
+};
+
+/** 校验并返回整数坐标（允许负值：多显示器可位于主屏左侧/上方）。 */
+function asCoord(value, name) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n)) throw new Error('Invalid ' + (name || 'coordinate'));
+  return n;
+}
+
+/** 校验宽高：必须是正整数。 */
+function asSize(value, name) {
+  const n = Number(value);
+  if (!Number.isSafeInteger(n) || n <= 0) throw new Error('Invalid ' + (name || 'size'));
+  return n;
+}
+
+function escapeAppleScriptString(text) {
+  return String(text).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+/** 通过 osascript 执行一段 AppleScript（参数化，避免 shell 注入）。 */
+async function runAppleScript(script) {
+  const { stdout } = await execFileAsync('osascript', ['-e', script], { maxBuffer: MAX_BUFFER });
+  return stdout;
+}
+
+/** 运行 cliclick；未安装时给出明确提示。 */
+async function runCliclick(args) {
+  try {
+    const { stdout } = await execFileAsync('cliclick', args, { maxBuffer: MAX_BUFFER });
+    return stdout;
+  } catch (e) {
+    if (e && (e.code === 'ENOENT' || /not found|ENOENT/i.test(String(e.message || '')))) {
+      throw new Error('需要安装 cliclick（brew install cliclick）才能使用 macOS 鼠标自动化');
+    }
+    throw e;
+  }
+}
+
+/** 把文本写入剪贴板（用于非 ASCII 输入）。 */
+function writeClipboard(text) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('pbcopy', [], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', (e) => reject(e));
+    p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || 'pbcopy failed'))));
+    p.stdin.end(String(text));
+  });
+}
+
+/** 构造一次按键的 AppleScript 片段。keys 形如 ['Ctrl','a'] / ['Enter']。 */
+function buildKeyScript(keys) {
+  const list = (Array.isArray(keys) ? keys : [keys]).filter((k) => typeof k === 'string' && k.length > 0);
+  if (list.length === 0) throw new Error('keys is required');
+  const mods = [];
+  let key = null;
+  for (const item of list) {
+    const mod = MODIFIERS[item.toLowerCase()];
+    if (mod) mods.push(mod);
+    else key = item;
+  }
+  if (!key) throw new Error('missing non-modifier key');
+
+  const using = mods.length ? ' using {' + mods.join(', ') + '}' : '';
+  const code = KEY_CODES[key];
+  if (code !== undefined) {
+    return 'tell application "System Events" to key code ' + code + using;
+  }
+  if (key.length === 1) {
+    return 'tell application "System Events" to keystroke "' + escapeAppleScriptString(key) + '"' + using;
+  }
+  throw new Error('Unknown key: ' + key);
+}
+
 /**
- * Mouse Control using macOS CGEvent
+ * 鼠标控制（cliclick）。
  */
 const mouseControl = {
   async getPosition() {
-    // Use AppleScript to get mouse position
-    const script = `tell application "System Events" to get position of mouse`;
-    const output = await execAppleScript(script);
-    const [x, y] = output.trim().split(',').map(Number);
-    return { x, y };
+    const out = await runCliclick(['p']);
+    const match = String(out).trim().match(/(\d+)\s*,\s*(\d+)/);
+    if (!match) throw new Error('无法读取鼠标位置（cliclick 输出异常）');
+    return { x: parseInt(match[1], 10), y: parseInt(match[2], 10) };
   },
 
   async setPosition(x, y) {
-    const xn = Number(x), yn = Number(y);
-    if (!Number.isSafeInteger(xn) || !Number.isSafeInteger(yn) || xn < 0 || yn < 0) {
-      throw new Error('Invalid coordinates');
-    }
-    // Useclic or pyauto for mouse movement - using AppleScript position setter
-    const script = `tell application "System Events" to set position of mouse to {${xn}, ${yn}}`;
-    await execAppleScript(script);
+    const xn = asCoord(x, 'x');
+    const yn = asCoord(y, 'y');
+    await runCliclick(['m:' + xn + ',' + yn]);
   },
 
   async click(x, y, button = 'left') {
-    await this.setPosition(x, y);
-    await new Promise(r => setTimeout(r, 50));
-    // AppleScript doesn't directly support mouse events, would need CGEvent
-    // Stub: useclic if available
-    const btnFlag = button === 'right' ? 'right' : 'left';
-    try {
-      await execAsync(`cliclick c:${xn},${yn}`, { maxBuffer: 1024 * 1024 });
-    } catch {
-      // cliclick not available - throw error
-      throw new Error('click requires cliclick to be installed');
-    }
+    const xn = asCoord(x, 'x');
+    const yn = asCoord(y, 'y');
+    const prefix = button === 'right' ? 'rc:' : 'c:';
+    await runCliclick([prefix + xn + ',' + yn]);
   },
 
   async doubleClick(x, y) {
-    await this.click(x, y);
-    await new Promise(r => setTimeout(r, 100));
-    await this.click(x, y);
+    const xn = asCoord(x, 'x');
+    const yn = asCoord(y, 'y');
+    await runCliclick(['dc:' + xn + ',' + yn]);
   },
 
   async drag(fromX, fromY, toX, toY) {
-    // Would use CGEvent API for drag - stub implementation
-    throw new Error('drag not implemented: requires CGEvent API');
+    const fx = asCoord(fromX, 'fromX');
+    const fy = asCoord(fromY, 'fromY');
+    const tx = asCoord(toX, 'toX');
+    const ty = asCoord(toY, 'toY');
+    await runCliclick(['dd:' + fx + ',' + fy, 'dm:' + tx + ',' + ty, 'du:' + tx + ',' + ty]);
   },
 };
 
 /**
- * Keyboard Control using macOS CGEvent
+ * 键盘控制（AppleScript / System Events）。
  */
 const keyboardControl = {
   async typeText(text) {
     if (typeof text !== 'string' || text.length > 1000) throw new Error('Invalid text');
-    // Escape for AppleScript
-    const escaped = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    const script = `tell application "System Events" to keystroke "${escaped}"`;
-    await execAppleScript(script);
+    // ASCII 单行直接 keystroke；含换行/制表/非 ASCII（中文等）走剪贴板 + Cmd+V
+    if (/^[\x20-\x7E]*$/.test(text)) {
+      await runAppleScript('tell application "System Events" to keystroke "' + escapeAppleScriptString(text) + '"');
+      return;
+    }
+    await writeClipboard(text);
+    await runAppleScript('tell application "System Events" to keystroke "v" using command down');
   },
 
   async pressKey(key) {
-    const keyMap = {
-      'Enter': 'return', 'Escape': 'escape', 'Tab': 'tab',
-      'Backspace': 'ASCII 8', 'Delete': 'delete',
-      'ArrowUp': 'key code 126', 'ArrowDown': 'key code 125',
-      'ArrowLeft': 'key code 123', 'ArrowRight': 'key code 124',
-      'Home': 'key code 115', 'End': 'key code 119',
-      'PageUp': 'key code 116', 'PageDown': 'key code 121',
-    };
-    const mapped = keyMap[key];
-    if (!mapped) throw new Error('Unknown key: ' + key);
-    const script = `tell application "System Events" to key code ${mapped.includes('key code') ? mapped.split(' ')[2] : mapped}`;
-    await execAppleScript(script);
+    await runAppleScript(buildKeyScript([key]));
   },
 
   async pressKeys(keys) {
-    // Would need CGEvent API for modifier combinations
-    throw new Error('pressKeys not implemented: requires CGEvent API');
+    await runAppleScript(buildKeyScript(keys));
   },
 
   async copy() {
-    await execAppleScript(`tell application "System Events" to keystroke "c" using command down`);
+    await runAppleScript('tell application "System Events" to keystroke "c" using command down');
   },
 
   async paste() {
-    await execAppleScript(`tell application "System Events" to keystroke "v" using command down`);
+    await runAppleScript('tell application "System Events" to keystroke "v" using command down');
   },
 
   async cut() {
-    await execAppleScript(`tell application "System Events" to keystroke "x" using command down`);
+    await runAppleScript('tell application "System Events" to keystroke "x" using command down');
   },
 
   async selectAll() {
-    await execAppleScript(`tell application "System Events" to keystroke "a" using command down`);
+    await runAppleScript('tell application "System Events" to keystroke "a" using command down');
   },
 };
 
+/** 读取 PNG 像素尺寸（sips）。 */
+async function imageSize(file) {
+  try {
+    const { stdout } = await execFileAsync('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file], { maxBuffer: 1024 * 1024 });
+    const w = /pixelWidth:\s*(\d+)/.exec(stdout);
+    const h = /pixelHeight:\s*(\d+)/.exec(stdout);
+    if (w && h) return { width: parseInt(w[1], 10), height: parseInt(h[1], 10) };
+  } catch (e) { /* fall through */ }
+  return { width: 0, height: 0 };
+}
+
+async function captureToFile(file, args) {
+  try {
+    await execFileAsync('screencapture', ['-x', ...args, file], { maxBuffer: MAX_BUFFER });
+    const base64 = fs.readFileSync(file).toString('base64');
+    const size = await imageSize(file);
+    return {
+      base64,
+      width: size.width,
+      height: size.height,
+      format: 'png',
+      timestamp: Date.now(),
+    };
+  } finally {
+    try { fs.unlinkSync(file); } catch (e) { /* ignore */ }
+  }
+}
+
+function tempPng(prefix) {
+  return path.join(os.tmpdir(), 'seelelink-' + prefix + '-' + process.pid + '-' + Date.now() + '.png');
+}
+
 /**
- * Screen Capture using macOS screencapture
+ * 屏幕截图（screencapture）。
  */
 const screenControl = {
   async capture() {
-    const { stdout } = await execAsync(`screencapture -x /tmp/screen_capture.png && cat /tmp/screen_capture.png | base64 && rm /tmp/screen_capture.png`, { maxBuffer: 50 * 1024 * 1024 });
-    const base64 = stdout.trim();
-    // Get screen dimensions using system_profiler
-    const { stdout: dim } = await execAsync(`system_profiler SPDisplaysDataType | grep Resolution`, { maxBuffer: 1024 * 1024 });
-    const match = dim.match(/(\d+) x (\d+)/);
-    const width = match ? parseInt(match[1]) : 1920;
-    const height = match ? parseInt(match[2]) : 1080;
-    return {
-      base64,
-      width,
-      height,
-      format: 'png',
-      timestamp: Date.now(),
-    };
+    return captureToFile(tempPng('screen'), []);
   },
 
   async captureRegion(x, y, width, height) {
-    const xn = Number(x), yn = Number(y), wn = Number(width), hn = Number(height);
-    if (!Number.isSafeInteger(xn) || !Number.isSafeInteger(yn) || !Number.isSafeInteger(wn) || !Number.isSafeInteger(hn) || xn < 0 || yn < 0 || wn <= 0 || hn <= 0) {
-      throw new Error('Invalid capture parameters');
-    }
-    // macOS screencapture uses -R flag for region
-    const { stdout } = await execAsync(`screencapture -x -R ${xn},${yn},${wn},${hn} /tmp/screen_region.png && cat /tmp/screen_region.png | base64 && rm /tmp/screen_region.png`, { maxBuffer: 50 * 1024 * 1024 });
-    return {
-      base64: stdout.trim(),
-      width: wn,
-      height: hn,
-      format: 'png',
-      timestamp: Date.now(),
-    };
+    const xn = asCoord(x, 'x');
+    const yn = asCoord(y, 'y');
+    const wn = asSize(width, 'width');
+    const hn = asSize(height, 'height');
+    return captureToFile(tempPng('region'), ['-R', xn + ',' + yn + ',' + wn + ',' + hn]);
   },
 
   async captureWindow(bounds) {
-    const { x, y, width, height } = bounds;
-    const xn = Number(x), yn = Number(y), wn = Number(width), hn = Number(height);
-    if (!Number.isSafeInteger(xn) || !Number.isSafeInteger(yn) || !Number.isSafeInteger(wn) || !Number.isSafeInteger(hn) || xn < 0 || yn < 0 || wn <= 0 || hn <= 0) {
-      throw new Error('Invalid bounds');
-    }
-    // Capture window by ID or use region capture
-    return this.captureRegion(xn, yn, wn, hn);
+    const { x, y, width, height } = bounds || {};
+    return this.captureRegion(x, y, width, height);
   },
 
-  async bringToForeground(hwnd) {
-    // macOS doesn't have hwnd concept - use bundle ID or app name
-    throw new Error('bringToForeground not implemented for macOS');
+  async bringToForeground() {
+    throw new Error('bringToForeground 在 macOS 上暂未实现（需要按进程名/窗口 ID 激活）');
   },
 
   async list() {
-    const { stdout } = await execAsync(`system_profiler SPDisplaysDataType`, { maxBuffer: 10 * 1024 * 1024 });
-    // Parse displays - simplified
-    return [{ name: 'Built-in Display', width: 1920, height: 1080, x: 0, y: 0, primary: true }];
+    try {
+      const { stdout } = await execFileAsync('system_profiler', ['SPDisplaysDataType'], { maxBuffer: 10 * 1024 * 1024 });
+      const m = /Resolution:\s*(\d+)\s*x\s*(\d+)/.exec(stdout);
+      return [{
+        name: 'Built-in Display',
+        width: m ? parseInt(m[1], 10) : 0,
+        height: m ? parseInt(m[2], 10) : 0,
+        x: 0, y: 0, primary: true,
+      }];
+    } catch (e) {
+      return [{ name: 'Built-in Display', width: 0, height: 0, x: 0, y: 0, primary: true }];
+    }
   },
 };
 
 function create(log) {
-  log('[Platform:darwin] Control stub loaded - not tested');
+  log('[Platform:darwin] Control loaded (limited: cliclick + Accessibility required for mouse/keyboard)');
   return {
     mouse: mouseControl,
     keyboard: keyboardControl,
@@ -190,4 +279,8 @@ function create(log) {
   };
 }
 
-module.exports = { create };
+module.exports = {
+  create,
+  // 供单测使用的纯函数
+  _test: { KEY_CODES, MODIFIERS, asCoord, asSize, escapeAppleScriptString, buildKeyScript },
+};

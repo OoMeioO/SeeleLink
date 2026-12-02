@@ -161,7 +161,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
           )}
         </div>
         <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 16 }}>
-          通过 SSH 反向隧道,把 Windows 上的 adb server 暴露给 Linux。Linux 上 <code style={{ background: colors.bgTertiary, padding: '1px 4px', borderRadius: 3 }}>adb devices</code> 和 Android Studio 直接看到本机设备。
+          通过 SSH 反向隧道,把本机 adb server 暴露给 Linux。Linux 上 <code style={{ background: colors.bgTertiary, padding: '1px 4px', borderRadius: 3 }}>adb devices</code> 和 Android Studio 直接看到本机设备。
         </div>
 
         {/* Error / info */}
@@ -209,7 +209,11 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
                 </button>
               )}
               {!status?.sshAvailable && (
-                <span style={{ fontSize: 11, color: colors.warning }}>未找到 ssh.exe (需安装 Windows OpenSSH 客户端)</span>
+                <span style={{ fontSize: 11, color: colors.warning }}>
+                  {window.electronAPI?.platform === 'darwin'
+                    ? '未找到 ssh（macOS 自带 /usr/bin/ssh，请检查 PATH）'
+                    : '未找到 ssh（Windows 需安装 OpenSSH 客户端）'}
+                </span>
               )}
             </div>
 
@@ -233,7 +237,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
               </div>
             )}
 
-            {/* Windows IPs */}
+            {/* 本机 IPs */}
             {status?.winIps && status.winIps.length > 0 && (
               <div style={{ marginTop: 10, paddingTop: 8, borderTop: `1px solid ${colors.border}` }}>
                 <div style={{ fontSize: 11, color: colors.textTertiary, marginBottom: 4 }}>本机 IP:</div>
@@ -258,7 +262,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
               <code style={{ display: 'block', background: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '6px 10px', fontSize: 11 }}>adb devices -l</code>
               <div style={{ margin: '8px 0 4px', color: colors.textSecondary }}>Android Studio:</div>
               <div style={{ fontSize: 11, color: colors.textTertiary, lineHeight: 1.5 }}>
-                直接打开 Device Explorer / 选择设备即可看到 Windows 上的设备,抓 profile 无障碍。SDK adb 连 localhost:5037 自动路由过来。
+                直接打开 Device Explorer / 选择设备即可看到本机设备,抓 profile 无障碍。SDK adb 连 localhost:5037 自动路由过来。
               </div>
             </div>
             <button onClick={copyHint} style={{ ...btnStyle, marginTop: 10, fontSize: 11 }}><Copy size={11} style={{ verticalAlign: 'middle' }} /> 复制提示</button>

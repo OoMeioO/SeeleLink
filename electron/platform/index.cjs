@@ -12,6 +12,7 @@
  */
 
 const path = require('path');
+const os = require('os');
 
 const ADAPTER_FILES = {
   win32: './adapters/win32.cjs',
@@ -87,7 +88,7 @@ function getPlatformInfo() {
   return {
     platform: detectPlatform(),
     arch: process.arch,
-    version: process.release?.name || '',
+    version: os.release(),
   };
 }
 
