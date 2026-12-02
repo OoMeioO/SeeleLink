@@ -13,13 +13,14 @@
  */
 import React, { useState, useRef } from 'react';
 import {
-  X, Upload, Link, Check, Palette, Moon, Sun,
+  Upload, Link, Check, Palette, Moon, Sun,
   ChevronRight, Sparkles,
 } from 'lucide-react';
 import type { DesignTheme } from './types';
 import { builtinDesignThemes } from './design-themes';
 import { parseUploadedDesignMd, fetchDesignMd } from './DesignThemeParser';
 import { useTheme } from './ThemeProvider';
+import { Modal } from '../components/ui';
 
 interface DesignThemeGalleryProps {
   currentTheme: DesignTheme | null;
@@ -90,44 +91,27 @@ export function DesignThemeGallery({
   const border = c.border || '#3C3C3C';
 
   return (
-    <div style={{
-      position: 'fixed', inset: 0, backgroundColor: c.overlay || 'rgba(0,0,0,0.7)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000,
-    }} onClick={onClose}>
-      <div
-        className="scale-in"
-        style={{
-          backgroundColor: c.bg || '#1C1C1E',
-          border: `1px solid ${border}`,
-          borderRadius: theme.radius.lg || 12,
-          width: '90vw', maxWidth: 900, height: '80vh', maxHeight: 600,
-          display: 'flex', flexDirection: 'column', overflow: 'hidden',
-          boxShadow: 'var(--shadow-lg)' as any,
-        }}
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div style={{
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          padding: '16px 20px', borderBottom: `1px solid ${border}`,
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <Palette size={20} style={{ color: c.primary || '#4A9EFF' }} />
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, color: c.text || '#E5E5E5' }}>
-              Theme Gallery
-            </h2>
-          </div>
-          <button
-            onClick={onClose}
-            style={{
-              background: 'none', border: 'none', color: c.textTertiary || '#858585',
-              cursor: 'pointer', padding: 4, display: 'flex', alignItems: 'center',
-            }}
-          >
-            <X size={20} />
-          </button>
-        </div>
-
+    <Modal
+      open
+      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Palette size={20} /> Theme Gallery</span>}
+      size="xl"
+      closeOnBackdrop
+      closeOnEscape
+      dirty={importUrl.trim().length > 0}
+      onClose={onClose}
+      overlayStyle={{ backgroundColor: c.overlay || 'rgba(0,0,0,0.7)' }}
+      contentStyle={{
+        padding: 0,
+        width: '90vw',
+        maxWidth: 900,
+        height: '80vh',
+        maxHeight: 600,
+        backgroundColor: c.bg || '#1C1C1E',
+        borderColor: border,
+      }}
+      headerStyle={{ backgroundColor: c.bg || '#1C1C1E', borderBottomColor: border }}
+      titleStyle={{ color: c.text || '#E5E5E5' }}
+    >
         {/* Tabs */}
         <div style={{
           display: 'flex', gap: 4, padding: '12px 20px', borderBottom: `1px solid ${border}`,
@@ -258,8 +242,7 @@ export function DesignThemeGallery({
             </button>
           </div>
         )}
-      </div>
-    </div>
+    </Modal>
   );
 }
 

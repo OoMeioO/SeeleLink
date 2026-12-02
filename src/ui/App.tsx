@@ -33,6 +33,7 @@ import {
   Palette, Wrench, Power, Wifi, Download, Eye, EyeOff,
 } from 'lucide-react';
 import { useTransferStore } from './store/transferStore';
+import { FormDialog, OverlayRoot, hasOpenModal } from './components/ui';
 
 // Tab type
 export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
@@ -299,6 +300,7 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey;
       if (ctrl && e.key === 'n') {
+        if (hasOpenModal()) return; // don't stack dialogs
         e.preventDefault();
         setShowModal(true);
       }
@@ -762,6 +764,7 @@ export default function App() {
   // (必须放在 closeTab 定义之后;焦点在 xterm 内时不拦截,留给终端程序)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (hasOpenModal()) return; // dialogs own keyboard handling
       const target = e.target as HTMLElement | null;
       if (target && target.closest && target.closest('.xterm')) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
@@ -1310,6 +1313,7 @@ export default function App() {
   // Render
   return (
     <div style={{ ...styles.container, ...(isElectronShell ? null : { zoom: `${zoom / 100}` }) }}>
+      <OverlayRoot />
       {/* 导入文件输入(隐藏)+ 全局 toast */}
       <input ref={fileInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImportFile} />
       {toastMsg && (
@@ -1761,7 +1765,6 @@ export default function App() {
         <NewConnectionModal
           activeTab={activeTab}
           form={form}
-          setForm={setForm}
           availableComPorts={availableComPorts}
           setAvailableComPorts={setAvailableComPorts}
           onSave={async (conn) => {
@@ -2366,13 +2369,15 @@ function MenuButton({ label, shortcut, icon, onClick }: { label: string; shortcu
 
 type ModalForm = Omit<SavedConn, 'id' | 'type'>;
 
-function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAvailableComPorts, onSave, onClose }: {
-  activeTab: TabType; form: ModalForm; setForm: React.Dispatch<React.SetStateAction<ModalForm>>; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => void; onClose: () => void;
+function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableComPorts, onSave, onClose }: {
+  activeTab: TabType; form: ModalForm; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => Promise<void> | void; onClose: () => void;
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
   const [localForm, setLocalForm] = useState(form);
   const [refreshing, setRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const refreshPorts = useCallback(() => {
     if (activeTab !== 'serial') return;
@@ -2386,28 +2391,40 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
     if (activeTab === 'serial') {
       refreshPorts();
     }
-    setLocalForm(form);
-  }, [activeTab, form, refreshPorts]);
+  }, [activeTab, refreshPorts]);
 
-  const handleSave = () => {
+  const dirty = JSON.stringify(localForm) !== JSON.stringify(form);
+
+  const handleSave = async () => {
     const conn: SavedConn = {
       id: `conn-${Date.now()}`, name: localForm.name || `${localForm.host || localForm.serialPort || localForm.url}`,
       type: activeTab as SavedConn['type'], host: localForm.host, port: localForm.port, username: localForm.username, password: localForm.password,
       serialPort: localForm.serialPort, baudRate: localForm.baudRate, url: localForm.url,
     };
-    onSave(conn);
+    setSaving(true);
+    setSaveError('');
+    try {
+      await onSave(conn);
+    } catch (e: any) {
+      setSaveError(e?.message || '保存失败');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
-    // 点击遮罩不再关闭:编辑过程中误点外部会丢失输入,只允许 Save / Cancel 关闭
-    <div style={styles.modal} role="dialog" aria-modal="true" aria-labelledby="modal-title">
-      <div
-        className="scale-in"
-        style={{ ...styles.modalContent, boxShadow: 'var(--shadow-lg)', border: `1px solid ${colors.border}` }}
-        onClick={e => e.stopPropagation()}
-      >
-        <h2 id="modal-title" style={styles.modalTitle}>New Connection</h2>
-
+    <FormDialog
+      open
+      title="New Connection"
+      size="lg"
+      dirty={dirty}
+      onClose={onClose}
+      onSubmit={handleSave}
+      submitLabel="Save"
+      cancelLabel="Cancel"
+      submitting={saving}
+      error={saveError}
+    >
         <SimpleInput label="Name" icon={<Activity size={11} />} value={localForm.name} onChange={v => setLocalForm({ ...localForm, name: v })} placeholder="My Server" />
 
         {(activeTab === 'ssh' || activeTab === 'websocket') && (
@@ -2468,13 +2485,7 @@ function NewConnectionModal({ activeTab, form, setForm, availableComPorts, setAv
             <SimpleInput label="Password" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
           </>
         )}
-
-        <div style={styles.modalFooter}>
-          <button type="button" style={styles.buttonSecondary} onClick={onClose}>Cancel</button>
-          <button type="button" style={styles.buttonPrimary} onClick={handleSave}>Save</button>
-        </div>
-      </div>
-    </div>
+    </FormDialog>
   );
 }
 

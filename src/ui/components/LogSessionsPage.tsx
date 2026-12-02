@@ -14,9 +14,10 @@ import React, { useState, useCallback, useEffect } from 'react';
 import { useTheme, textColorForBg } from '../themes';
 import {
   FolderOpen, Trash2, RefreshCw, AlertTriangle, HardDrive, FileText,
-  Save, Folder as FolderIcon, X,
+  Save, Folder as FolderIcon,
 } from 'lucide-react';
 import type { LogSessionListResult, LogSessionEntry } from '../types';
+import { ConfirmDialog } from './ui';
 
 const white = (bg: string) => textColorForBg(bg);
 const MB = 1024 * 1024;
@@ -220,22 +221,16 @@ export const LogSessionsPage: React.FC = () => {
 
       {/* delete confirmation */}
       {deleting && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 50 }}>
-          <div style={{ background: colors.bgSecondary || colors.bg, border: `1px solid ${colors.border}`, borderRadius: 12, padding: 20, width: 360, color: fg }}>
-            <div style={{ fontWeight: 600, marginBottom: 8 }}>删除日志会话</div>
-            <div style={{ fontSize: 13, opacity: 0.8, marginBottom: 16 }}>
-              确定删除 <b>{deleting.session}</b>（{fmtSize(deleting.sizeMb)}）吗？此操作不可恢复。
-            </div>
-            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
-              <button onClick={() => setDeleting(null)} style={{
-                padding: '6px 14px', borderRadius: 8, background: 'transparent', border: `1px solid ${colors.border}`, color: fg, cursor: 'pointer',
-              }}>取消</button>
-              <button onClick={confirmDelete} style={{
-                padding: '6px 14px', borderRadius: 8, background: '#ff6b6b', border: 'none', color: '#fff', cursor: 'pointer', fontWeight: 600,
-              }}>删除</button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          open
+          title="删除日志会话"
+          message={<>确定删除 <b>{deleting.session}</b>（{fmtSize(deleting.sizeMb)}）吗？此操作不可恢复。</>}
+          confirmLabel="删除"
+          cancelLabel="取消"
+          danger
+          onConfirm={confirmDelete}
+          onCancel={() => setDeleting(null)}
+        />
       )}
     </div>
   );

@@ -29,6 +29,7 @@
 
 ### 2026-12 稳定性 / macOS / 安全
 
+- [x] 统一弹层原语：`Modal`/`FormDialog`/`ConfirmDialog`/`PromptDialog` + OverlayRoot/焦点陷阱/dirty guard；迁移 NewConnection、Serial 预设、IR 四个表单、日志删除确认、主题画廊、FTP 新建目录
 - [x] FTP 同名下载自动 `(1)(2)` 编号、`.part` 落盘后改名、支持随时取消
 - [x] FTP/连接弹窗密码框增加显示/隐藏；未设置下载目录时改用原生目录选择器
 - [x] Serial 预设按钮改为全局共享（`data.serialPresets.__global__`），旧配置自动迁移，多标签实时同步

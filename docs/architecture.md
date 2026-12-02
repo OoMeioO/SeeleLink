@@ -77,6 +77,21 @@ TerminalPanel ──► handle.write(data)
 TerminalCore ──► xterm.js 渲染
 ```
 
+## 2.1 Renderer 弹层原语（`src/ui/components/ui/`）
+
+```
+OverlayRoot（App 根容器内，兼容 Web UI 的 CSS zoom）
+  └── Modal（portal / 遮罩 / 焦点陷阱 / ARIA / z-index 栈 / scroll lock）
+        ├── FormDialog      表单：遮罩不关闭，dirty 时 Esc/X/Cancel 二次确认
+        ├── ConfirmDialog   确认：遮罩/Esc = 取消，默认焦点“取消”
+        ├── PromptDialog    单输入：替代 window.prompt
+        └── Modal           信息/选择：显式 closeOnBackdrop / closeOnEscape
+```
+
+- 菜单/右键菜单/折叠面板不属于 Modal，不加 focus trap。
+- 所有弹窗通过 `OverlayRoot` 渲染，禁止在组件内手写 `position:fixed` 遮罩。
+- 全局快捷键（Ctrl+N/W/F/Tab）在弹窗打开时由 `hasOpenModal()` 拦截。
+
 ## 3. 终端 Tab 渲染架构（Mount-All）
 
 ```

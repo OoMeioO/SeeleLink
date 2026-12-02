@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { FtpFileEntry, FtpProgressEvent } from '../types';
 import { useTransferStore } from '../store/transferStore';
+import { PromptDialog } from './ui';
 
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
@@ -80,6 +81,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [downloadDir, setDownloadDir] = useState('');
   const [showDownDir, setShowDownDir] = useState(false);
+  const [mkdirOpen, setMkdirOpen] = useState(false);
   // 连接名(保存到左侧连接列表)
   const [profileName, setProfileName] = useState('');
   const progressCbRef = useRef<(evt: FtpProgressEvent) => void | null>(null);
@@ -267,14 +269,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     await navigateTo(parent);
   }, [cwd, navigateTo]);
 
-  const makeDir = useCallback(async () => {
-    const name = window.prompt('新建目录名称:');
-    if (!name || !name.trim()) return;
-    const target = (cwd === '/' ? '' : cwd) + '/' + name.trim();
+  const createDir = useCallback(async (name: string) => {
+    const target = (cwd === '/' ? '' : cwd) + '/' + name;
     const res = await window.electronAPI.ftpMkdir(connId, target);
     if (!res.ok) setError(res.error || '创建目录失败');
     await refreshDir(cwd);
   }, [connId, cwd, refreshDir]);
+
+  const makeDir = useCallback(() => setMkdirOpen(true), []);
 
   // ── Transfers ───────────────────────────────────────────────────────
   const onPickFiles = useCallback((files: FileList | null) => {
@@ -612,6 +614,22 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
           </div>
         </div>
       </div>
+
+      {mkdirOpen && (
+        <PromptDialog
+          open
+          title="新建目录"
+          label="目录名称"
+          placeholder="目录名"
+          submitLabel="创建"
+          cancelLabel="取消"
+          onCancel={() => setMkdirOpen(false)}
+          onSubmit={(name) => {
+            setMkdirOpen(false);
+            createDir(name);
+          }}
+        />
+      )}
     </div>
   );
 };

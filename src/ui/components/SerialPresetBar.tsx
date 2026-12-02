@@ -12,8 +12,9 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTheme } from '../themes';
-import { Plus, Settings2, Trash2, ChevronUp, ChevronDown, X, Zap } from 'lucide-react';
+import { Plus, Settings2, Trash2, ChevronUp, ChevronDown, Zap } from 'lucide-react';
 import type { SerialPresetButton } from '../types';
+import { FormDialog } from './ui';
 
 interface SerialPresetBarProps {
   connId: string;
@@ -39,11 +40,12 @@ function newPreset(): SerialPresetButton {
 }
 
 export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active = true }) => {
-  const { theme, styles } = useTheme();
+  const { theme } = useTheme();
   const colors = theme.colors;
 
   const [presets, setPresets] = useState<SerialPresetButton[]>([]);
   const [sending, setSending] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [showConfig, setShowConfig] = useState(false);
   const [draft, setDraft] = useState<SerialPresetButton[]>([]);
 
@@ -84,6 +86,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
   // ── 配置弹窗 ──
   const openConfig = () => {
     setDraft(presets.map(p => ({ ...p, lines: [...p.lines] })));
+    setSaveError('');
     setShowConfig(true);
   };
 
@@ -102,13 +105,16 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
   };
 
   const saveConfig = async () => {
+    setSaveError('');
     const r = await window.electronAPI?.serialPresetsSave?.(GLOBAL_PRESET_KEY, draft);
     if (r && r.ok) {
       const next = r.presets || [];
       setPresets(next);
       broadcastPresets(next); // 其它已打开的 serial 标签即时同步
+      setShowConfig(false);
+      return;
     }
-    setShowConfig(false);
+    setSaveError('保存失败，请重试');
   };
 
   const inputStyle: React.CSSProperties = {
@@ -150,59 +156,64 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
 
       {/* ── 配置弹窗 ── */}
       {showConfig && (
-        // 点击遮罩不再关闭:编辑过程中误点外部会丢失本次输入,只允许 保存/取消 关闭
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-          <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 18, width: 620, maxHeight: '82vh', display: 'flex', flexDirection: 'column' }}>
-            <div style={{ fontWeight: 600, fontSize: 15, color: colors.text, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Settings2 size={15} style={{ verticalAlign: 'middle' }} /> 预设指令按钮
-            </div>
-            <div style={{ fontSize: 11, color: colors.textTertiary, marginBottom: 12 }}>
-              每个按钮 = 一组指令行,点击后逐行发送并自动回车;如两行 "su"、"logcat | grep -iE "myapp"" 即实现 su ⏎ logcat ⏎。按钮数量不限。
-              <br />
-              配置对所有 Serial 会话全局共享,保存后其它已打开的 Serial 标签立即同步。
-            </div>
-            <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {draft.length === 0 && (
-                <div style={{ fontSize: 12, color: colors.textTertiary, textAlign: 'center', padding: 20 }}>还没有按钮,点下方「+ 添加按钮」</div>
-              )}
-              {draft.map((p, idx) => (
-                <div key={p.id} style={{ border: `1px solid ${colors.border}`, borderRadius: 6, padding: 10, background: colors.surface }}>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
-                    <span style={{ fontSize: 11, color: colors.textTertiary, flexShrink: 0, width: 22 }}>{idx + 1}.</span>
-                    <input
-                      value={p.label}
-                      onChange={e => update(p.id, { label: e.target.value })}
-                      placeholder="按钮显示文字(如: logcat)"
-                      style={{ ...inputStyle, flex: 1, minWidth: 0 }}
-                    />
-                    <button onClick={() => move(idx, -1)} title="上移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronUp size={13} /></button>
-                    <button onClick={() => move(idx, 1)} title="下移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronDown size={13} /></button>
-                    <button onClick={() => setDraft(prev => prev.filter(x => x.id !== p.id))} title="删除" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0, color: colors.error }}><Trash2 size={13} /></button>
-                  </div>
-                  <textarea
-                    value={p.lines.join('\n')}
-                    onChange={e => update(p.id, { lines: e.target.value.split('\n') })}
-                    rows={2}
-                    placeholder={'每行一条指令,自动回车\n示例:\nsu\nlogcat | grep -iE "myapp"'}
-                    style={{ ...inputStyle, resize: 'vertical' as const, fontFamily: 'monospace' }}
-                  />
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, marginTop: 6, cursor: 'pointer' }}>
-                    <input type="checkbox" checked={p.sendEnter !== false} onChange={e => update(p.id, { sendEnter: e.target.checked })} style={{ margin: 0 }} />
-                    最后一行发送后回车(关掉可用于纯文本粘贴)
-                  </label>
-                </div>
-              ))}
-            </div>
-            <div style={{ display: 'flex', gap: 6, marginTop: 12, alignItems: 'center' }}>
-              <button onClick={() => setDraft(prev => [...prev, newPreset()])} style={{ ...btnBase, background: colors.primary, color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Plus size={13} /> 添加按钮
-              </button>
-              <div style={{ flex: 1 }} />
-              <button onClick={() => setShowConfig(false)} style={btnBase}>取消</button>
-              <button onClick={saveConfig} style={{ ...btnBase, background: colors.success, color: '#fff', border: 'none' }}>保存</button>
-            </div>
+        <FormDialog
+          open
+          title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Settings2 size={15} /> 预设指令按钮</span>}
+          size="lg"
+          dirty={JSON.stringify(draft) !== JSON.stringify(presets)}
+          onClose={() => setShowConfig(false)}
+          onSubmit={saveConfig}
+          submitLabel="保存"
+          cancelLabel="取消"
+          error={saveError}
+          footerLeft={(
+            <button
+              type="button"
+              onClick={() => setDraft(prev => [...prev, newPreset()])}
+              style={{ ...btnBase, background: colors.primary, color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+            >
+              <Plus size={13} /> 添加按钮
+            </button>
+          )}
+        >
+          <div style={{ fontSize: 11, color: colors.textTertiary, marginBottom: 12 }}>
+            每个按钮 = 一组指令行,点击后逐行发送并自动回车;如两行 "su"、"logcat | grep -iE "myapp"" 即实现 su ⏎ logcat ⏎。按钮数量不限。
+            <br />
+            配置对所有 Serial 会话全局共享,保存后其它已打开的 Serial 标签立即同步。
           </div>
-        </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {draft.length === 0 && (
+              <div style={{ fontSize: 12, color: colors.textTertiary, textAlign: 'center', padding: 20 }}>还没有按钮,点下方「+ 添加按钮」</div>
+            )}
+            {draft.map((p, idx) => (
+              <div key={p.id} style={{ border: `1px solid ${colors.border}`, borderRadius: 6, padding: 10, background: colors.surface }}>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 11, color: colors.textTertiary, flexShrink: 0, width: 22 }}>{idx + 1}.</span>
+                  <input
+                    value={p.label}
+                    onChange={e => update(p.id, { label: e.target.value })}
+                    placeholder="按钮显示文字(如: logcat)"
+                    style={{ ...inputStyle, flex: 1, minWidth: 0 }}
+                  />
+                  <button type="button" onClick={() => move(idx, -1)} title="上移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronUp size={13} /></button>
+                  <button type="button" onClick={() => move(idx, 1)} title="下移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronDown size={13} /></button>
+                  <button type="button" onClick={() => setDraft(prev => prev.filter(x => x.id !== p.id))} title="删除" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0, color: colors.error }}><Trash2 size={13} /></button>
+                </div>
+                <textarea
+                  value={p.lines.join('\n')}
+                  onChange={e => update(p.id, { lines: e.target.value.split('\n') })}
+                  rows={2}
+                  placeholder={'每行一条指令,自动回车\n示例:\nsu\nlogcat | grep -iE "myapp"'}
+                  style={{ ...inputStyle, resize: 'vertical' as const, fontFamily: 'monospace' }}
+                />
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, marginTop: 6, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={p.sendEnter !== false} onChange={e => update(p.id, { sendEnter: e.target.checked })} style={{ margin: 0 }} />
+                  最后一行发送后回车(关掉可用于纯文本粘贴)
+                </label>
+              </div>
+            ))}
+          </div>
+        </FormDialog>
       )}
     </div>
   );

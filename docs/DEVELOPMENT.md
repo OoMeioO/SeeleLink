@@ -195,6 +195,47 @@ kill <pid>
 
 ---
 
+## 弹窗 / 浮层规范
+
+所有弹层必须使用 `src/ui/components/ui/` 的原语，**禁止再手写 `position:fixed` 遮罩**。
+
+| 类型 | 组件 | 遮罩点击 | Esc | 未保存输入 | 焦点 |
+|---|---|---|---|---|---|
+| 表单弹窗 | `FormDialog` | 不关闭 | 有改动→放弃确认 | 内置 dirty guard | 首个输入框 |
+| 确认弹窗 | `ConfirmDialog` | 取消 | 取消 | 不适用 | 默认“取消” |
+| 单输入弹窗 | `PromptDialog` | 不关闭 | 有输入→放弃确认 | 内置 | 输入框 |
+| 信息/选择弹窗 | `Modal` | 由 `closeOnBackdrop` 决定 | 由 `closeOnEscape` 决定 | 可选 `dirty` | 首个可聚焦 |
+| 菜单/右键菜单 | `Popover`/`ContextMenu`（后续） | 外部点击关闭 | 关闭 | 不适用 | 不做 focus trap |
+| 内联面板 | `Collapsible`（后续） | 不适用 | 不适用 | 不适用 | 不适用 |
+
+约定：
+
+- `FormDialog` 默认遮罩不关闭、Esc 走 dirty guard；新表单直接用它，不要自己处理关闭逻辑。
+- `ConfirmDialog` 的遮罩/Esc 只代表“取消”，绝不执行确认；危险操作使用 `danger`。
+- `PromptDialog` 替代 `window.prompt`；有输入时关闭会二次确认。
+- 需要即时生效的信息/选择弹窗用 `Modal`，显式传 `closeOnBackdrop`/`closeOnEscape`；有未保存输入时传 `dirty`。
+- 菜单、右键菜单、折叠面板不是 Modal：不要加遮罩、focus trap 或 body scroll lock。
+- 所有弹窗都通过 `OverlayRoot` 渲染；它位于 App 根容器内，保证 Web UI 的 CSS zoom 下尺寸/位置正确。
+- 弹窗打开期间全局快捷键（Ctrl+N/Ctrl+W/Ctrl+F/Ctrl+Tab）由 `hasOpenModal()` 拦截。
+
+示例：
+
+```tsx
+<FormDialog
+  open={open}
+  title="新建连接"
+  dirty={dirty}
+  onClose={() => setOpen(false)}
+  onSubmit={handleSave}
+  submitLabel="保存"
+  error={saveError}
+>
+  {/* fields */}
+</FormDialog>
+```
+
+---
+
 ## 前端约定（2026-09 工作台统一改造后）
 
 **工作台结构（所有会话型页面统一）：**

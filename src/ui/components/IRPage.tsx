@@ -14,6 +14,7 @@ import type { IRDevice, IRCommandDef, IRDeviceType, IRSequence, IRData } from '.
 import type { Theme } from '../themes/types';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { IrBoardRemote } from './IrBoardRemote';
+import { FormDialog } from './ui';
 
 export type IRView = 'remote' | 'commands' | 'sequences' | 'types';
 
@@ -520,7 +521,6 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
-  const coloredBtn = modalBtn;
   const [name, setName] = useState('');
   const [connType, setConnType] = useState<'usb-serial' | 'usb-adb' | 'network-adb'>('usb-adb');
   const [port, setPort] = useState('');
@@ -528,9 +528,34 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
   const [deviceTypeId, setDeviceTypeId] = useState(data.deviceTypes[0]?.id || '');
 
   const availableAdb = [...adbDevices, ...lanDiscovered];
+  const dirty = !!name.trim() || connType !== 'usb-adb' || !!port || !!adbDeviceId
+    || deviceTypeId !== (data.deviceTypes[0]?.id || '');
+  const submitDisabled = !name.trim()
+    || (connType !== 'usb-serial' && !adbDeviceId)
+    || (connType === 'usb-serial' && !port);
+
+  const handleAdd = () => {
+    if (submitDisabled) return;
+    onAdd({
+      id: '', name: name.trim(), connectionType: connType,
+      port: connType === 'usb-serial' ? port : undefined,
+      adbDeviceId: (connType === 'usb-adb' || connType === 'network-adb') ? adbDeviceId : undefined,
+      deviceTypeId,
+    });
+  };
 
   return (
-    <Modal title="添加 IR 设备" onClose={onClose} theme={theme}>
+    <FormDialog
+      open
+      title="添加 IR 设备"
+      size="md"
+      dirty={dirty}
+      onClose={onClose}
+      onSubmit={handleAdd}
+      submitLabel="添加"
+      cancelLabel="取消"
+      submitDisabled={submitDisabled}
+    >
       <Field label="设备名称">
         <input value={name} onChange={e => setName(e.target.value)} placeholder="如：客厅空调" style={inputStyle(theme)} />
       </Field>
@@ -562,18 +587,7 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
           {data.deviceTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.name} ({dt.category})</option>)}
         </select>
       </Field>
-      <ModalFooter>
-        <button onClick={onClose} style={{ ...btnBase(theme), background: colors.bgTertiary }}>取消</button>
-        <button
-          onClick={() => {
-            if (!name.trim()) return;
-            onAdd({ id: '', name: name.trim(), connectionType: connType, port: connType === 'usb-serial' ? port : undefined, adbDeviceId: (connType === 'usb-adb' || connType === 'network-adb') ? adbDeviceId : undefined, deviceTypeId });
-          }}
-          disabled={!name.trim() || (connType !== 'usb-serial' && !adbDeviceId) || (connType === 'usb-serial' && !port)}
-          style={coloredBtn(colors.primary, { padding: '7px 16px', fontSize: 13 })}
-        >添加</button>
-      </ModalFooter>
-    </Modal>
+    </FormDialog>
   );
 }
 
@@ -594,7 +608,6 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
-  const coloredBtn = modalBtn;
   const [name, setName] = useState(initial?.name || '');
   const [category, setCategory] = useState(initial?.category || '');
   const [deviceTypeId, setDeviceTypeId] = useState(initial?.deviceTypeId || '');
@@ -637,8 +650,33 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
     flexShrink: 0,
   });
 
+  const initialValues = {
+    name: initial?.name || '',
+    category: initial?.category || '',
+    deviceTypeId: initial?.deviceTypeId || '',
+    sendMode: initial?.adbArgs?.length ? 'adb' : 'broadcast',
+    adbCmd: initial?.adbArgs ? initial.adbArgs.join(' ') : '',
+    frequency: initial?.frequency?.toString() || '38000',
+    pattern: initial?.pattern || '',
+    protocol: initial?.protocol || 'nec',
+    repeat: initial?.repeat?.toString() || '1',
+    description: initial?.description || '',
+  };
+  const dirty = JSON.stringify({ name, category, deviceTypeId, sendMode, adbCmd, frequency, pattern, protocol, repeat, description })
+    !== JSON.stringify(initialValues);
+
   return (
-    <Modal title={initial ? '编辑指令' : '添加指令'} onClose={onClose} theme={theme}>
+    <FormDialog
+      open
+      title={initial ? '编辑指令' : '添加指令'}
+      size="md"
+      dirty={dirty}
+      onClose={onClose}
+      onSubmit={handleAdd}
+      submitLabel={initial ? '保存' : '添加'}
+      cancelLabel="取消"
+      submitDisabled={!name.trim() || !category.trim()}
+    >
       <Field label="指令名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：电源、制冷" style={inputStyle(theme)} /></Field>
       <Field label="类别">
         <select value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
@@ -694,11 +732,7 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
         </>
       )}
       <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明(按键指令可写 keyevent 名)" style={inputStyle(theme)} /></Field>
-      <ModalFooter>
-        <button onClick={onClose} style={{ ...btnBase(theme), background: colors.bgTertiary }}>取消</button>
-        <button onClick={handleAdd} disabled={!name.trim() || !category.trim()} style={coloredBtn(colors.primary, { padding: '7px 16px', fontSize: 13 })}>{initial ? '保存' : '添加'}</button>
-      </ModalFooter>
-    </Modal>
+    </FormDialog>
   );
 }
 
@@ -709,13 +743,35 @@ function AddTypeModal({ initial, onAdd, onClose }: {
 }) {
   const { theme } = useTheme();
   const colors = theme.colors;
-  const coloredBtn = modalBtn;
   const [name, setName] = useState(initial?.name || '');
   const [category, setCategory] = useState(initial?.category || '');
   const [description, setDescription] = useState(initial?.description || '');
+  const dirty = name !== (initial?.name || '')
+    || category !== (initial?.category || '')
+    || description !== (initial?.description || '');
+  const submitDisabled = !name.trim() || !category.trim();
+  const handleAdd = () => {
+    if (submitDisabled) return;
+    onAdd({
+      id: initial?.id || '',
+      name: name.trim(),
+      category: category.trim(),
+      description: description || undefined,
+    });
+  };
 
   return (
-    <Modal title={initial ? '编辑类型' : '添加类型'} onClose={onClose} theme={theme}>
+    <FormDialog
+      open
+      title={initial ? '编辑类型' : '添加类型'}
+      size="md"
+      dirty={dirty}
+      onClose={onClose}
+      onSubmit={handleAdd}
+      submitLabel={initial ? '保存' : '添加'}
+      cancelLabel="取消"
+      submitDisabled={submitDisabled}
+    >
       <Field label="类型名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：格力空调" style={inputStyle(theme)} /></Field>
       <Field label="类别">
         <select value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
@@ -724,11 +780,7 @@ function AddTypeModal({ initial, onAdd, onClose }: {
         </select>
       </Field>
       <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明" style={inputStyle(theme)} /></Field>
-      <ModalFooter>
-        <button onClick={onClose} style={{ ...btnBase(theme), background: colors.bgTertiary }}>取消</button>
-        <button onClick={() => { if (name.trim() && category.trim()) onAdd({ id: initial?.id || '', name: name.trim(), category: category.trim(), description: description || undefined }); }} disabled={!name.trim() || !category.trim()} style={coloredBtn(colors.primary, { padding: '7px 16px', fontSize: 13 })}>{initial ? '保存' : '添加'}</button>
-      </ModalFooter>
-    </Modal>
+    </FormDialog>
   );
 }
 
@@ -761,9 +813,21 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
     if (!name.trim() || !deviceId || steps.length === 0) return;
     onAdd({ id: '', name: name.trim(), deviceId, steps });
   };
+  const dirty = !!name.trim() || steps.length > 0;
+  const submitDisabled = !name.trim() || !deviceId || steps.length === 0;
 
   return (
-    <Modal title="创建序列" onClose={onClose} theme={theme}>
+    <FormDialog
+      open
+      title="创建序列"
+      size="md"
+      dirty={dirty}
+      onClose={onClose}
+      onSubmit={handleSave}
+      submitLabel="创建"
+      cancelLabel="取消"
+      submitDisabled={submitDisabled}
+    >
       <Field label="序列名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：开空调-制冷25度" style={inputStyle(theme)} /></Field>
       <Field label="目标设备">
         <select value={deviceId} onChange={e => setDeviceId(e.target.value)} style={inputStyle(theme)}>
@@ -777,48 +841,24 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
               {commands.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
             <input type="number" value={step.delayMs} onChange={e => updateStep(i, 'delayMs', parseInt(e.target.value) || 0)} placeholder="延迟ms" style={{ ...inputStyle(theme), flex: 1 }} />
-            <button onClick={() => removeStep(i)} style={coloredBtn(colors.error, { padding: '4px 10px', fontSize: 13 })}>×</button>
+            <button type="button" onClick={() => removeStep(i)} style={coloredBtn(colors.error, { padding: '4px 10px', fontSize: 13 })}>×</button>
           </div>
         ))}
-        <button onClick={addStep} style={{ ...btnBase(theme), marginTop: 4 }}>+ 添加步骤</button>
+        <button type="button" onClick={addStep} style={{ ...btnBase(theme), marginTop: 4 }}>+ 添加步骤</button>
       </Field>
-      <ModalFooter>
-        <button onClick={onClose} style={{ ...btnBase(theme), background: colors.bgTertiary }}>取消</button>
-        <button onClick={handleSave} disabled={!name.trim() || !deviceId || steps.length === 0} style={coloredBtn(colors.primary, { padding: '7px 16px', fontSize: 13 })}>创建</button>
-      </ModalFooter>
-    </Modal>
+    </FormDialog>
   );
 }
 
 // ============================================================
-// Modal / Field Helpers
+// Form field helpers
 // ============================================================
-
-function Modal({ title, onClose, theme, children }: { title: string; onClose: () => void; theme: Theme; children: React.ReactNode }) {
-  const tc = theme.colors;
-  return (
-    // 点击遮罩不再关闭:添加/编辑表单里误点外部会丢失本次输入,只允许 取消/关闭 按钮退出
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: tc.bgSecondary, border: `1px solid ${tc.border}`, borderRadius: 8, padding: 20, width: 420, maxHeight: '80vh', overflow: 'auto' }}>
-        <div style={{ fontWeight: 600, fontSize: 15, color: tc.text, marginBottom: 16 }}>{title}</div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>
-      </div>
-    </div>
-  );
-}
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  const { theme } = useTheme();
   return (
-    <div>
-      <div style={{ fontSize: 11, fontWeight: 500, color: '#999', marginBottom: 4 }}>{label}</div>
-      {children}
-    </div>
-  );
-}
-
-function ModalFooter({ children }: { children: React.ReactNode }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 16 }}>
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 11, fontWeight: 500, color: theme.colors.textSecondary, marginBottom: 4 }}>{label}</div>
       {children}
     </div>
   );
