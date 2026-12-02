@@ -9,8 +9,13 @@
  *
  * 用法：
  *   node scripts/publish-github.cjs                 # 预演（只扫描 + 统计，不推送）
+ *   node scripts/publish-github.cjs --check         # 对比当前工作树与 GitHub main（漂移时退出码 1）
  *   node scripts/publish-github.cjs --push          # 推送单条提交到 GitHub main
  *   node scripts/publish-github.cjs --push --tag    # 同时创建并推送 v<version> tag
+ *
+ * 防呆：
+ *   --push 默认要求工作树干净、且本地 HEAD 与 Gitee origin/main 一致；
+ *   确需跳过时用 --allow-dirty / --allow-unpushed。
  *
  * 环境变量：
  *   SEELELINK_GITHUB_URL  目标仓库，默认 https://github.com/OoMeioO/SeeleLink.git
@@ -25,6 +30,9 @@ const ROOT = path.resolve(__dirname, '..');
 const REMOTE = process.env.SEELELINK_GITHUB_URL || 'https://github.com/OoMeioO/SeeleLink.git';
 const DO_PUSH = process.argv.includes('--push');
 const DO_TAG = process.argv.includes('--tag');
+const DO_CHECK = process.argv.includes('--check');
+const ALLOW_DIRTY = process.argv.includes('--allow-dirty');
+const ALLOW_UNPUSHED = process.argv.includes('--allow-unpushed');
 const KEEP = process.argv.includes('--keep');
 
 // macOS 上若 xcode-select 指向未同意许可的 Xcode，git 会直接报错。
@@ -65,6 +73,29 @@ const version = String(pkg.version || '').trim();
 if (!version) fail('package.json 缺少 version');
 const tag = `v${version}`;
 
+// 2b) 防呆：GitHub 只能是 Gitee 已提交内容的镜像。
+//   - --push 默认要求工作树干净（未提交改动会先出现在 GitHub、却没进 Gitee 历史）
+//   - --push 默认要求本地 HEAD 与 Gitee origin/main 一致（未 push 的提交同理）
+if (DO_PUSH && !ALLOW_DIRTY) {
+  const dirty = sh('git', ['status', '--porcelain']).split('\n').map((s) => s.trim()).filter(Boolean);
+  if (dirty.length) {
+    fail('工作树有未提交改动，先提交并 push 到 Gitee（或加 --allow-dirty 显式覆盖）：\n  ' + dirty.join('\n  '));
+  }
+}
+if (DO_PUSH && !ALLOW_UNPUSHED) {
+  try {
+    const upstream = sh('git', ['rev-parse', '--verify', 'origin/main']);
+    const counts = sh('git', ['rev-list', '--left-right', '--count', 'HEAD...origin/main']).split(/\s+/).map(Number);
+    const [ahead, behind] = counts;
+    if (ahead > 0 || behind > 0) {
+      fail(`本地 HEAD 与 Gitee origin/main 不一致（ahead ${ahead || 0}, behind ${behind || 0}）。先 push/pull Gitee，或加 --allow-unpushed 显式覆盖。\n  HEAD ${sh('git', ['rev-parse', '--short', 'HEAD'])} / origin/main ${upstream.slice(0, 7)}`);
+    }
+  } catch (e) {
+    // 没有 origin/main 时跳过检查（例如全新克隆/离线）
+    console.warn('[publish-github] 无法检查 Gitee origin/main，跳过上游一致性检查');
+  }
+}
+
 // 3) 收集跟踪文件
 let tracked;
 try {
@@ -102,6 +133,29 @@ console.log(`[publish-github] 版本：${tag}`);
 console.log(`[publish-github] 临时提交：${commit.slice(0, 12)}`);
 console.log(`[publish-github] 目标：${REMOTE} (main)`);
 
+// 4b) --check：对比当前工作树与 GitHub main，不推送
+if (DO_CHECK) {
+  let drift = '';
+  try {
+    run('git', ['remote', 'add', 'origin', REMOTE]);
+    run('git', ['fetch', '-q', 'origin', 'main']);
+    drift = run('git', ['diff', '--name-status', 'HEAD', 'origin/main']).trim();
+  } catch (e) {
+    const detail = (e.stderr || e.stdout || e.message || '').toString().trim();
+    console.error(`\n[publish-github] ❌ 无法对比 GitHub main：${detail || e.message}`);
+    if (!KEEP) fs.rmSync(tmp, { recursive: true, force: true });
+    process.exit(1);
+  }
+  if (drift) {
+    console.log('\n[publish-github] 与 GitHub main 的差异（本地工作树 → GitHub）：\n' + drift);
+    console.log('\n[publish-github] 存在漂移。确认要发布时执行 --push。');
+  } else {
+    console.log('\n[publish-github] ✅ 与 GitHub main 完全一致，无漂移。');
+  }
+  if (!KEEP) fs.rmSync(tmp, { recursive: true, force: true });
+  process.exit(drift ? 1 : 0);
+}
+
 if (!DO_PUSH) {
   console.log('\n[publish-github] 预演完成。确认无误后加 --push 正式推送（会 force-push 覆盖远端 main）。');
   if (!KEEP) fs.rmSync(tmp, { recursive: true, force: true });
@@ -116,7 +170,7 @@ try {
     run('git', ['-c', 'user.name=SeeleLink Release', '-c', 'user.email=release@seelelink.local', 'tag', '-a', tag, '-m', `SeeleLink ${tag}`]);
     run('git', ['push', 'origin', tag]);
   }
-  console.log(`\n[publish-github] ✅ 已推送 ${tag}${DO_TAG ? '（含 tag，已触发 GitHub Actions 发布）' : '（未推 tag，不会触发发布）'}`);
+  console.log(`\n[publish-github] ✅ 已推送 ${tag}${DO_TAG ? '（含 tag；Actions 当前禁用，不会自动构建）' : '（未推 tag）'}`);
   console.log(`[publish-github] https://github.com/${REMOTE.replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '')}/actions`);
 } catch (e) {
   const detail = (e.stderr || e.stdout || e.message || '').toString().trim();
