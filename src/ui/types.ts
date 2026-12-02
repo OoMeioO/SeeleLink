@@ -34,6 +34,8 @@ export interface FtpFileEntry {
 }
 
 export interface FtpProgressEvent {
+  /** 下载任务 id(同一文件并发下载时用它精确匹配进度) */
+  id?: string;
   op: 'upload' | 'download';
   file: string;
   sent: number;
@@ -565,7 +567,8 @@ export interface WindowAPI {
   ftpMkdir: (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
   ftpDelete: (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
   ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
-  ftpDownload: (connId: string, remotePath: string, localDir: string, expectedSize?: number) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
+  ftpDownload: (connId: string, remotePath: string, localDir: string, expectedSize?: number, transferId?: string) => Promise<{ ok: boolean; cancelled?: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
+  ftpCancel: (transferId: string) => Promise<{ ok: boolean; error?: string }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
 
   // SSH 路径跟随 / 统一工作区

@@ -30,7 +30,7 @@ import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
   ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash, HardDrive,
-  Palette, Wrench, Power, Wifi, Download,
+  Palette, Wrench, Power, Wifi, Download, Eye, EyeOff,
 } from 'lucide-react';
 import { useTransferStore } from './store/transferStore';
 
@@ -2483,10 +2483,36 @@ function SimpleInput({ label, value, onChange, placeholder, type = 'text', icon 
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
+  const [reveal, setReveal] = useState(false);
+  const isPassword = type === 'password';
   return (
     <div style={{ marginBottom: 12 }}>
       <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>{icon && <span style={{ opacity: 0.7 }}>{icon}</span>}{label}</div>
-      <input type={type} value={value} onChange={e => onChange(e.target.value)} placeholder={placeholder} style={styles.input} />
+      <div style={{ position: 'relative', display: 'flex' }}>
+        <input
+          type={isPassword && reveal ? 'text' : type}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          placeholder={placeholder}
+          style={{ ...styles.input, paddingRight: isPassword ? 30 : undefined }}
+        />
+        {isPassword && (
+          <button
+            type="button"
+            onClick={() => setReveal(v => !v)}
+            title={reveal ? '隐藏密码' : '显示密码'}
+            aria-label={reveal ? '隐藏密码' : '显示密码'}
+            style={{
+              position: 'absolute', right: 4, top: '50%', transform: 'translateY(-50%)',
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              width: 22, height: 22, padding: 0, border: 'none', borderRadius: 3,
+              background: 'transparent', color: colors.textTertiary, cursor: 'pointer',
+            }}
+          >
+            {reveal ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

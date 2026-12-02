@@ -238,7 +238,8 @@ export interface ElectronAPI {
   ftpMkdir:      (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
   ftpDelete:     (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
   ftpUpload:     (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
-  ftpDownload:   (connId: string, remotePath: string, localDir: string, expectedSize?: number) => Promise<{ ok: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
+  ftpDownload:   (connId: string, remotePath: string, localDir: string, expectedSize?: number, transferId?: string) => Promise<{ ok: boolean; cancelled?: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
+  ftpCancel:     (transferId: string) => Promise<{ ok: boolean; error?: string }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
 
   // --- IR ---

@@ -16,7 +16,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const { FtpClient } = require('../electron/ftp-ipc.cjs');
+const { FtpClient, createFtpOps } = require('../electron/ftp-ipc.cjs');
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-ftp-test-'));
 let passed = 0;
@@ -53,6 +53,8 @@ function createFtpServer(onLog) {
   function server() {
     const srv = net.createServer((sock) => {
       sock.setNoDelay(true);
+      // 客户端可能随时断开(取消下载/关闭控制连接),不要让它冒泡成未捕获异常
+      sock.on('error', () => {});
       let buf = '';
       sock.write('220 SeeleLink-Test FTP ready\r\n');
 
@@ -209,6 +211,7 @@ async function main() {
   console.log('FTP server on 127.0.0.1:' + port + '  root=' + ROOT);
   const client = new FtpClient((...a) => {});
   client.ftpDebug = true;
+  let ops = null;
 
   try {
     // connect + login
@@ -262,6 +265,28 @@ async function main() {
     const dlBytes = fs.readFileSync(localDl);
     ok(dlBytes.equals(rand), 'downloaded bytes match source (binary integrity)');
 
+    // ops download: 同名文件下载两次 → 第二次自动加 " (1)" 后缀,不覆盖
+    ops = createFtpOps({ log: () => {} });
+    const connRes = await ops.connect('t-ops', { host: '127.0.0.1', port, username: 'tester', password: 'secret' });
+    ok(connRes.ok === true, 'ops connect ok');
+    const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-dl-'));
+    const r1 = await ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-a');
+    const r2 = await ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-b');
+    ok(r1.ok && path.basename(r1.localPath) === 'payload.bin', 'first download keeps original name');
+    ok(r2.ok && path.basename(r2.localPath) === 'payload (1).bin',
+      'second same-name download gets (1) suffix, got ' + (r2.localPath && path.basename(r2.localPath)));
+    ok(r1.ok && r2.ok && fs.readFileSync(r1.localPath).equals(rand) && fs.readFileSync(r2.localPath).equals(rand),
+      'both same-name copies intact');
+    ok(!fs.readdirSync(dlDir).some((n) => n.endsWith('.part')), 'no .part left after downloads');
+
+    // 取消下载:立即取消,返回 cancelled 且不残留 .part
+    const pCancel = ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-cancel');
+    const cancelRes = ops.cancel('dl-cancel');
+    const rCancel = await pCancel;
+    ok(cancelRes.ok === true && rCancel.cancelled === true, 'cancel download returns cancelled=true');
+    ok(!fs.readdirSync(dlDir).some((n) => n.endsWith('.part')), 'cancelled download leaves no .part');
+    try { fs.rmSync(dlDir, { recursive: true, force: true }); } catch (e) {}
+
     // delete file + dir
     const delRes = await client.delFile('/payload.bin');
     ok(delRes.code === 250, 'delete file ok');
@@ -275,6 +300,7 @@ async function main() {
   } catch (e) {
     ok(false, 'EXCEPTION: ' + e.stack);
   } finally {
+    try { if (ops) ops.cleanupAll(); } catch (e) {}
     try { client.disconnect(); } catch (e) {}
     try { srv.close(); } catch (e) {}
     try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch (e) {}

@@ -213,7 +213,7 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
           }}
         >
           {tab.conn.type === 'serial' && (
-            <SerialPresetBar connId={tab.connId} connKey={tab.conn?.id || tab.connId} active={tab.id === activeConnTabId} />
+            <SerialPresetBar connId={tab.connId} active={tab.id === activeConnTabId} />
           )}
           <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
             <TerminalCore

@@ -5,8 +5,10 @@
  * ("\r",与手工按回车一致)。例如:
  *     按钮「logcat」 lines = ["su", "logcat | grep -iE \"myapp\""]
  *   点击后依次写入:su⏎ logcat | grep -iE "myapp"⏎
- * 按钮可增删/排序/改名,数量不限(≥10 无压力);配置按连接(connId)存
- * config.yaml 的 data.serialPresets,应用重启仍在。
+ *
+ * 配置是「全局」的:所有打开的 serial 会话共享同一组按钮,任意标签里
+ * 增删/修改后其它标签即时同步。存 config.yaml 的 data.serialPresets
+ * (__global__ 键),应用重启仍在。
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTheme } from '../themes';
@@ -15,11 +17,19 @@ import type { SerialPresetButton } from '../types';
 
 interface SerialPresetBarProps {
   connId: string;
-  /** 预设配置的稳定主键:用连接(SavedConn).id,重开会话也能找回同一组预设;
-   *  没有稳定连接 id 时退回 connId(临时会话不跨会话保留) */
-  connKey?: string;
   /** 仅在激活标签页渲染时 true(非激活标签页整条 display:none,由外层控制) */
   active?: boolean;
+}
+
+// 全局共享键:与 electron/main.cjs 的 SERIAL_PRESETS_GLOBAL_KEY 保持一致
+const GLOBAL_PRESET_KEY = '__global__';
+
+// 同进程内所有已挂载的预设条:一个标签保存后,其它标签立即刷新按钮
+const presetListeners = new Set<(presets: SerialPresetButton[]) => void>();
+function broadcastPresets(presets: SerialPresetButton[]) {
+  for (const fn of presetListeners) {
+    try { fn(presets); } catch (e) { /* ignore */ }
+  }
 }
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
@@ -28,10 +38,9 @@ function newPreset(): SerialPresetButton {
   return { id: 'sp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), label: '新指令', lines: [''], sendEnter: true };
 }
 
-export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKey, active = true }) => {
+export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active = true }) => {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
-  const presetKey = connKey || connId;
 
   const [presets, setPresets] = useState<SerialPresetButton[]>([]);
   const [sending, setSending] = useState(false);
@@ -39,11 +48,18 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKe
   const [draft, setDraft] = useState<SerialPresetButton[]>([]);
 
   const load = useCallback(async () => {
-    const r = await window.electronAPI?.serialPresetsGet?.(presetKey);
+    const r = await window.electronAPI?.serialPresetsGet?.(GLOBAL_PRESET_KEY);
     if (r && r.ok) setPresets(r.presets || []);
-  }, [presetKey]);
+  }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  // 其它 serial 标签保存配置后,本标签同步更新
+  useEffect(() => {
+    const fn = (next: SerialPresetButton[]) => setPresets(next);
+    presetListeners.add(fn);
+    return () => { presetListeners.delete(fn); };
+  }, []);
 
   // ── 按钮条:发送预设(逐行 + 回车) ──
   const sendPreset = async (p: SerialPresetButton) => {
@@ -86,8 +102,12 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKe
   };
 
   const saveConfig = async () => {
-    const r = await window.electronAPI?.serialPresetsSave?.(presetKey, draft);
-    if (r && r.ok) setPresets(r.presets || []);
+    const r = await window.electronAPI?.serialPresetsSave?.(GLOBAL_PRESET_KEY, draft);
+    if (r && r.ok) {
+      const next = r.presets || [];
+      setPresets(next);
+      broadcastPresets(next); // 其它已打开的 serial 标签即时同步
+    }
     setShowConfig(false);
   };
 
@@ -130,15 +150,16 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, connKe
 
       {/* ── 配置弹窗 ── */}
       {showConfig && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-          onClick={() => setShowConfig(false)}>
-          <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 18, width: 620, maxHeight: '82vh', display: 'flex', flexDirection: 'column' }}
-            onClick={e => e.stopPropagation()}>
+        // 点击遮罩不再关闭:编辑过程中误点外部会丢失本次输入,只允许 保存/取消 关闭
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+          <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 18, width: 620, maxHeight: '82vh', display: 'flex', flexDirection: 'column' }}>
             <div style={{ fontWeight: 600, fontSize: 15, color: colors.text, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Settings2 size={15} style={{ verticalAlign: 'middle' }} /> 预设指令按钮
             </div>
             <div style={{ fontSize: 11, color: colors.textTertiary, marginBottom: 12 }}>
               每个按钮 = 一组指令行,点击后逐行发送并自动回车;如两行 "su"、"logcat | grep -iE "myapp"" 即实现 su ⏎ logcat ⏎。按钮数量不限。
+              <br />
+              配置对所有 Serial 会话全局共享,保存后其它已打开的 Serial 标签立即同步。
             </div>
             <div style={{ flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
               {draft.length === 0 && (

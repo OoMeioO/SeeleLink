@@ -797,10 +797,9 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
 function Modal({ title, onClose, theme, children }: { title: string; onClose: () => void; theme: Theme; children: React.ReactNode }) {
   const tc = theme.colors;
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}
-      onClick={onClose}>
-      <div style={{ background: tc.bgSecondary, border: `1px solid ${tc.border}`, borderRadius: 8, padding: 20, width: 420, maxHeight: '80vh', overflow: 'auto' }}
-        onClick={e => e.stopPropagation()}>
+    // 点击遮罩不再关闭:添加/编辑表单里误点外部会丢失本次输入,只允许 取消/关闭 按钮退出
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: tc.bgSecondary, border: `1px solid ${tc.border}`, borderRadius: 8, padding: 20, width: 420, maxHeight: '80vh', overflow: 'auto' }}>
         <div style={{ fontWeight: 600, fontSize: 15, color: tc.text, marginBottom: 16 }}>{title}</div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>{children}</div>
       </div>

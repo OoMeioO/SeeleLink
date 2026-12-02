@@ -246,6 +246,49 @@ class FtpClient {
 // ── Session store & ops ─────────────────────────────────────────────
 const ftpSessions = new Map();   // connId -> { client, webContents }
 
+// 正在下载的任务:transferId -> { connId, client, localPath, partPath, cancelled }
+// 每个下载使用独立 FTP 控制连接,因此可以并发下载同名文件、单独取消,
+// 取消某个下载不会影响文件浏览或其它传输。
+const activeTransfers = new Map();
+
+// 已被本次进程预留的本地路径(小写),用于并发下载同名文件时去重。
+const reservedLocalPaths = new Set();
+
+/**
+ * 为 localDir/base 生成不冲突的本地路径:
+ *   已存在 payload.bin 时依次尝试 "payload (1).bin"、"payload (2).bin"…
+ * 同时避开其它正在下载、尚未落盘的同名文件(并发下载同一文件)。
+ */
+function reserveUniqueLocalPath(localDir, base) {
+  const safe = String(base || 'download').replace(/[/\\]/g, '_');
+  const ext = path.extname(safe);
+  const stem = ext ? safe.slice(0, -ext.length) : safe;
+  let candidate = path.join(localDir, safe);
+  let n = 1;
+  while (fs.existsSync(candidate) || reservedLocalPaths.has(candidate.toLowerCase())) {
+    candidate = path.join(localDir, stem + ' (' + n + ')' + ext);
+    n++;
+  }
+  reservedLocalPaths.add(candidate.toLowerCase());
+  return candidate;
+}
+
+function releaseLocalPath(p) {
+  if (p) reservedLocalPaths.delete(p.toLowerCase());
+}
+
+/** .part 下载完成后再改成正式文件名;目标被抢占时再换一个不冲突的名字 */
+function commitPartFile(partPath, desiredPath) {
+  try {
+    fs.renameSync(partPath, desiredPath);
+    return desiredPath;
+  } catch (e) {
+    const alt = reserveUniqueLocalPath(path.dirname(desiredPath), path.basename(desiredPath));
+    fs.renameSync(partPath, alt);
+    return alt;
+  }
+}
+
 function resolveRemoteDir(client, dir) {
   if (!dir) return client.cwd || '/';
   if (dir.startsWith('/')) return dir;
@@ -357,19 +400,71 @@ function createFtpOps(deps) {
     return { ok: res.ok, error: res.error || undefined, file: base, remotePath };
   }
 
-  async function download(connId, remotePath, localDir, expectedSize) {
-    const client = await getClient(connId);
+  async function download(connId, remotePath, localDir, expectedSize, transferId) {
+    const session = ftpSessions.get(connId);
+    if (!session || !session.client) throw new FtpError('Not connected (connId ' + connId + ')', 0);
+    const src = session.client;
+    const tid = transferId || ('dl-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
     const base = path.posix.basename(remotePath);
     if (!fs.existsSync(localDir)) fs.mkdirSync(localDir, { recursive: true });
-    const localPath = path.join(localDir, base.replace(/[/\\]/g, '_'));
-    const res = await client.run(() => client.download(remotePath, localPath, (received, total) => {
-      const t = total || expectedSize || received;
-      emitProgress(connId, { op: 'download', file: base, sent: received, total: t, size: sizeStr(t), pct: t ? Math.min(100, Math.round((received / t) * 100)) : 0 });
-    }, expectedSize));
-    return { ok: res.ok, error: res.error || undefined, file: base, localPath };
+
+    // 同名文件不覆盖:自动使用 "name (1).ext" / "name (2).ext"…
+    const reservedPath = reserveUniqueLocalPath(localDir, base);
+    // 先写 .part,成功后才改成正式文件名 → 取消/失败不会留下半截的正式文件
+    const partPath = reservedPath + '.part';
+    const dlClient = new FtpClient(log);
+    const entry = { connId, client: dlClient, localPath: reservedPath, partPath, cancelled: false };
+    activeTransfers.set(tid, entry);
+    let committedPath = null;
+
+    try {
+      if (entry.cancelled) throw new FtpError('已取消', 0);
+      await dlClient.connect(src.host, src.port);
+      await dlClient.login(
+        (src._auth && src._auth.user) || 'anonymous',
+        (src._auth && src._auth.password) || '',
+      );
+      if (entry.cancelled) throw new FtpError('已取消', 0);
+      await dlClient.download(remotePath, partPath, (received, total) => {
+        const t = total || expectedSize || received;
+        emitProgress(connId, {
+          id: tid, op: 'download', file: base, sent: received, total: t,
+          size: sizeStr(t), pct: t ? Math.min(100, Math.round((received / t) * 100)) : 0,
+        });
+      }, expectedSize);
+      if (entry.cancelled) throw new FtpError('已取消', 0);
+
+      const localPath = commitPartFile(partPath, reservedPath);
+      committedPath = localPath;
+      const received = (() => { try { return fs.statSync(localPath).size; } catch (e) { return 0; } })();
+      return { ok: true, file: path.basename(localPath), localPath, received };
+    } catch (e) {
+      try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch (e2) { /* ignore */ }
+      if (entry.cancelled) return { ok: false, cancelled: true, error: '已取消', file: base };
+      return { ok: false, error: (e && e.message) || '下载失败', file: base };
+    } finally {
+      activeTransfers.delete(tid);
+      releaseLocalPath(reservedPath);
+      // commitPartFile 在目标被抢占时会换名,释放那个预留名
+      if (committedPath && committedPath !== reservedPath) releaseLocalPath(committedPath);
+      try { dlClient.disconnect(); } catch (e) { /* ignore */ }
+    }
+  }
+
+  /** 取消一个正在下载的任务(只关闭该下载自己的连接,不影响会话) */
+  function cancel(transferId) {
+    const t = activeTransfers.get(transferId);
+    if (!t) return { ok: false, error: 'transfer not found' };
+    t.cancelled = true;
+    try { t.client.disconnect(); } catch (e) { /* ignore */ }
+    return { ok: true };
   }
 
   function disconnect(connId) {
+    // 关标签/断开连接时,把该会话下正在下载的任务一并取消
+    for (const [tid, t] of activeTransfers) {
+      if (t.connId === connId) cancel(tid);
+    }
     const s = ftpSessions.get(connId);
     if (s) { try { s.client.disconnect(); } catch (e) {} ftpSessions.delete(connId); }
     return { ok: true };
@@ -396,13 +491,15 @@ if (typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref();
 
 function cleanupAll() {
     clearInterval(keepaliveTimer);
+    for (const tid of Array.from(activeTransfers.keys())) cancel(tid);
     for (const [, s] of ftpSessions) { try { s.client.disconnect(); } catch (e) {} }
     ftpSessions.clear();
   }
 
   return {
-    connect, list, pwd, cwd, mkdir, del, upload, download, disconnect,
+    connect, list, pwd, cwd, mkdir, del, upload, download, cancel, disconnect,
     emitProgress, cleanupAll, sessions: ftpSessions, getClient,
+    activeTransfers,
   };
 }
 
@@ -473,8 +570,13 @@ function registerFtpIpc(deps) {
     const connId = params && params.connId;
     if (!connId) return { ok: false, error: 'connId required' };
     trackSender(event, connId);
-    try { return await ops.download(connId, params && params.remotePath, params && params.localDir, params && params.expectedSize); }
+    try { return await ops.download(connId, params && params.remotePath, params && params.localDir, params && params.expectedSize, params && params.transferId); }
     catch (e) { return { ok: false, error: e.message, ftpCode: e.ftpCode || 0 }; }
+  });
+
+  ipcMain.handle('ftp:cancel', (event, params) => {
+    try { return ops.cancel(params && params.transferId); }
+    catch (e) { return { ok: false, error: e.message }; }
   });
 
   ipcMain.handle('ftp:disconnect', (event, params) => ops.disconnect(params && params.connId));

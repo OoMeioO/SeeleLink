@@ -214,7 +214,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ftpMkdir: (connId, dir) => ipcRenderer.invoke('ftp:mkdir', { connId, dir }),
   ftpDelete: (connId, path) => ipcRenderer.invoke('ftp:delete', { connId, path }),
   ftpUpload: (connId, localPath, remoteDir) => ipcRenderer.invoke('ftp:upload', { connId, localPath, remoteDir }),
-  ftpDownload: (connId, remotePath, localDir, expectedSize) => ipcRenderer.invoke('ftp:download', { connId, remotePath, localDir, expectedSize }),
+  ftpDownload: (connId, remotePath, localDir, expectedSize, transferId) => ipcRenderer.invoke('ftp:download', { connId, remotePath, localDir, expectedSize, transferId }),
+  ftpCancel: (transferId) => ipcRenderer.invoke('ftp:cancel', { transferId }),
   onFtpProgress: (connId, callback) => {
     const ch = 'ftp:progress:' + connId;
     ipcRenderer.removeAllListeners(ch);

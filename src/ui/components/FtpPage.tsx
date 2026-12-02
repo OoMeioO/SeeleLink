@@ -11,7 +11,7 @@ import { useTheme, textColorForBg } from '../themes';
 import {
   RefreshCw, Upload, Download, Folder, FolderOpen, File, ArrowLeft, Home,
   Plus, Trash2, Loader, Globe, Lock, User, KeyRound, X, Check, HardDrive,
-  ChevronRight, ChevronDown,
+  ChevronRight, ChevronDown, Eye, EyeOff,
 } from 'lucide-react';
 import type { FtpFileEntry, FtpProgressEvent } from '../types';
 import { useTransferStore } from '../store/transferStore';
@@ -35,6 +35,12 @@ interface TransferItem {
   total: number;
   /** 下载完成后本地文件完整路径(用于"打开所在文件夹") */
   localPath?: string;
+  /** 下载完成后的实际文件名(同名时可能是 "name (1).ext") */
+  localName?: string;
+  /** 用户主动取消 */
+  cancelled?: boolean;
+  /** 取消请求已发出,等待后端收尾 */
+  cancelling?: boolean;
 }
 
 const whiteTxt = (bg: string) => textColorForBg(bg);
@@ -52,6 +58,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const [port, setPort] = useState(prefill?.port || '21');
   const [username, setUsername] = useState(prefill?.username || '');
   const [password, setPassword] = useState(prefill?.password || '');
+  const [showPassword, setShowPassword] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connected, setConnected] = useState(false);
   const [connId] = useState(() => connIdProp || 'ftp-' + Date.now().toString(36));
@@ -117,11 +124,11 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   useEffect(() => {
     if (!window.electronAPI?.onFtpProgress) return;
     progressCbRef.current = (evt: FtpProgressEvent) => {
-      setTransfers(prev => prev.map(t =>
-        t.file === evt.file && t.op === evt.op && !t.done
-          ? { ...t, sent: evt.sent, total: evt.total }
-          : t
-      ));
+      setTransfers(prev => prev.map(t => {
+        // 优先按任务 id 匹配:同一个文件可以同时下载多次,各自独立进度
+        const match = evt.id ? t.id === evt.id : (t.file === evt.file && t.op === evt.op);
+        return match && !t.done ? { ...t, sent: evt.sent, total: evt.total } : t;
+      }));
     };
     window.electronAPI.onFtpProgress(connId, (evt) => progressCbRef.current?.(evt));
     return () => {
@@ -307,19 +314,29 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     const item: TransferItem = { id: 'dl-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), op: 'download', file: entry.name, done: false, sent: 0, total: entry.size };
     setTransfers(prev => [...prev, item]);
     try {
-      const res = await window.electronAPI.ftpDownload(connId, target, localDir, entry.size);
+      // 传 transferId:同名文件可重复下载,进度/取消都按任务 id 精确匹配
+      const res = await window.electronAPI.ftpDownload(connId, target, localDir, entry.size, item.id);
       setTransfers(prev => prev.map(t => t.id === item.id ? {
         ...t,
         done: true,
+        cancelled: !!res.cancelled,
+        cancelling: false,
         sent: res.ok ? (res.received || entry.size || 1) : 0,
         localPath: res.ok ? res.localPath : undefined,
-        error: res.ok ? '' : (res.error || '下载失败'),
+        localName: res.ok ? res.file : undefined,
+        error: res.ok || res.cancelled ? '' : (res.error || '下载失败'),
       } : t));
-      if (!res.ok) setError(res.error || '下载失败');
+      if (!res.ok && !res.cancelled) setError(res.error || '下载失败');
     } catch (e: any) {
-      setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, error: e.message || '下载失败' } : t));
+      setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, cancelling: false, error: e.message || '下载失败' } : t));
     }
   }, [connId, cwd, downloadDir, navigateTo]);
+
+  // 取消一个正在下载的任务(后端会关闭该下载自己的连接并清理 .part)
+  const cancelTransfer = useCallback(async (id: string) => {
+    setTransfers(prev => prev.map(t => (t.id === id ? { ...t, cancelling: true } : t)));
+    try { await window.electronAPI.ftpCancel?.(id); } catch (e) { /* ignore */ }
+  }, []);
 
   const removeTransfer = useCallback((id: string) => {
     setTransfers(prev => prev.filter(t => t.id !== id));
@@ -362,9 +379,32 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
           <span style={fieldLabel}><User size={10} /> 用户</span>
           <input type="text" value={username} onChange={e => setUsername(e.target.value)} placeholder="anonymous" style={inputStyle} disabled={connected} />
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 120 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 140 }}>
           <span style={fieldLabel}><Lock size={10} /> 密码</span>
-          <input type="password" value={password} onChange={e => setPassword(e.target.value)} placeholder="••••••" style={inputStyle} disabled={connected} />
+          <div style={{ position: 'relative', display: 'flex' }}>
+            <input
+              type={showPassword ? 'text' : 'password'}
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              placeholder="••••••"
+              style={{ ...inputStyle, paddingRight: 26 }}
+              disabled={connected}
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword(v => !v)}
+              title={showPassword ? '隐藏密码' : '显示密码'}
+              aria-label={showPassword ? '隐藏密码' : '显示密码'}
+              style={{
+                position: 'absolute', right: 3, top: '50%', transform: 'translateY(-50%)',
+                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                width: 20, height: 20, padding: 0, border: 'none', borderRadius: 3,
+                background: 'transparent', color: colors.textTertiary, cursor: 'pointer',
+              }}
+            >
+              {showPassword ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          </div>
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 110 }}>
           <span style={fieldLabel}><KeyRound size={10} /> 配置名(可选)</span>
@@ -515,13 +555,46 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
               transfers.map(t => (
                 <div key={t.id} style={{ padding: '8px 10px', background: colors.surface, borderRadius: 4, marginBottom: 6, border: `1px solid ${colors.border}` }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    {t.op === 'upload' ? <Upload size={12} style={{ color: colors.primary }} /> : <Download size={12} style={{ color: colors.success }} />}
-                    <span style={{ flex: 1, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.file}>{t.file}</span>
-                    {t.done && !t.error && t.op === 'download' && t.localPath && (
+                    {t.op === 'upload' ? <Upload size={12} style={{ color: colors.primary }} /> : <Download size={12} style={{ color: t.cancelled ? colors.textTertiary : colors.success }} />}
+                    <span
+                      style={{ flex: 1, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.cancelled ? colors.textTertiary : colors.text }}
+                      title={t.localPath || t.file}
+                    >{t.localName || t.file}</span>
+                    {t.done && !t.error && !t.cancelled && t.op === 'download' && t.localPath && (
                       <FolderOpen size={12} style={{ color: colors.primary, cursor: 'pointer' }} aria-label="在文件管理器中显示所在文件夹"
                         onClick={() => { window.electronAPI?.showItemInFolder?.(t.localPath || ''); }} />
                     )}
-                    {t.done && (t.error ? <Trash2 size={12} style={{ color: colors.error, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} /> : <Check size={12} style={{ color: colors.success }} />)}
+                    {/* 下载中可随时取消:关闭该下载连接并清理 .part 半截文件 */}
+                    {!t.done && t.op === 'download' && (
+                      <button
+                        type="button"
+                        title={t.cancelling ? '正在取消…' : '取消下载'}
+                        aria-label="取消下载"
+                        disabled={!!t.cancelling}
+                        onClick={() => cancelTransfer(t.id)}
+                        style={{
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                          width: 20, height: 20, padding: 0, border: 'none', borderRadius: 3,
+                          background: 'transparent', color: t.cancelling ? colors.textTertiary : colors.error,
+                          cursor: t.cancelling ? 'wait' : 'pointer', flexShrink: 0,
+                        }}
+                      ><X size={13} /></button>
+                    )}
+                    {t.done && t.cancelled && (
+                      <>
+                        <span style={{ fontSize: 10, color: colors.textTertiary, flexShrink: 0 }}>已取消</span>
+                        <Trash2 size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
+                      </>
+                    )}
+                    {t.done && !t.cancelled && t.error && (
+                      <Trash2 size={12} style={{ color: colors.error, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
+                    )}
+                    {t.done && !t.cancelled && !t.error && (
+                      <>
+                        <Check size={12} style={{ color: colors.success }} />
+                        <X size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} aria-label="从列表移除" onClick={() => removeTransfer(t.id)} />
+                      </>
+                    )}
                     {!t.done && <Loader size={12} style={{ animation: 'spin 1s linear infinite', color: colors.textTertiary }} />}
                   </div>
                   {t.done && t.error && <div style={{ fontSize: 10, color: colors.error, marginTop: 3, wordBreak: 'break-all' }}>{t.error}</div>}

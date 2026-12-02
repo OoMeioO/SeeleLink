@@ -933,6 +933,10 @@ const MAX_CONNECTIONS = {
 // Multiple SSH connections support - map of connection id -> { client, stream }
 const sshConnections = new Map();
 
+// Serial 预设指令按钮:全局共享配置在 data.serialPresets 下使用这个键,
+// 所有打开的 serial 会话都读写同一份(旧版按连接 id 存储,首次读取时迁移)。
+const SERIAL_PRESETS_GLOBAL_KEY = '__global__';
+
 // Serial connections - Map of connId -> { port, portPath, connId, baudRate, logId }
 // Shared-port guard: serialPortRefCount tracks how many connIds share each port path
 const serialConnections = new Map();
@@ -3197,7 +3201,9 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'ftp:upload':
         return await ftpOps.upload(rest.connId, rest.localPath, rest.remoteDir);
       case 'ftp:download':
-        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir, rest.expectedSize);
+        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir, rest.expectedSize, rest.transferId);
+      case 'ftp:cancel':
+        return ftpOps.cancel(rest.transferId);
       case 'ftp:disconnect':
         return ftpOps.disconnect(rest.connId);
       case 'shell:showItemInFolder':
@@ -6349,12 +6355,24 @@ async function handleControlCommand(req) {
       });
     }
 
-    // ── Serial 预设指令按钮(data.serialPresets[connId]) ───────────────
+    // ── Serial 预设指令按钮(data.serialPresets) ────────────────────────
+    // 预设按钮是全局共享的:所有 serial 会话读写同一个 __global__ 键。
+    // 旧版本按连接 id 存储,首次读取全局配置时自动迁移一份(之后各会话一致)。
     // 参数形状兼容两种调用:IPC [connId,(presets)] 与 WebBridge [{connId,(presets)}]
     case 'serial:presets:get': {
       const first = args[0];
       const connId = (first && typeof first === 'object' && first.connId != null) ? first.connId : first;
       const all = getUserData('serialPresets') || {};
+      if (connId === SERIAL_PRESETS_GLOBAL_KEY && all && typeof all === 'object') {
+        if (!Object.prototype.hasOwnProperty.call(all, SERIAL_PRESETS_GLOBAL_KEY)) {
+          // 迁移旧版按连接保存的预设(取第一份非空配置)
+          const legacyKey = Object.keys(all).find(k => k !== SERIAL_PRESETS_GLOBAL_KEY && Array.isArray(all[k]) && all[k].length > 0);
+          if (legacyKey) {
+            all[SERIAL_PRESETS_GLOBAL_KEY] = all[legacyKey];
+            setUserData('serialPresets', all);
+          }
+        }
+      }
       const presets = (all && typeof all === 'object' && Array.isArray(all[connId])) ? all[connId] : [];
       return { ok: true, presets, count: presets.length };
     }
@@ -6363,7 +6381,7 @@ async function handleControlCommand(req) {
       const first = args[0];
       const connId = (first && typeof first === 'object' && first.connId != null) ? first.connId : first;
       const presets = (first && typeof first === 'object' && Array.isArray(first.presets)) ? first.presets : args[1];
-      const all = getUserData('serialPresets') || {};
+      let all = getUserData('serialPresets') || {};
       if (!all || typeof all !== 'object') all = {};
       all[connId] = Array.isArray(presets) ? presets : [];
       setUserData('serialPresets', all);
