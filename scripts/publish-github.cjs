@@ -105,6 +105,18 @@ try {
 }
 if (tracked.length === 0) fail('没有可发布的文件');
 
+// 保留 git 索引中的可执行位（例如 build/pkg-scripts/postinstall）。
+// Windows 上 fs.stat 不一定会报告 execute bit，必须从 Gitee 仓库的索引读取。
+const execFiles = new Set();
+try {
+  for (const line of sh('git', ['ls-files', '-s', '-z']).split('\0')) {
+    const m = line.match(/^100755\s+\w+\s+\d+\t(.+)$/);
+    if (m) execFiles.add(m[1]);
+  }
+} catch (e) {
+  console.warn('[publish-github] 无法读取可执行位，按普通文件发布');
+}
+
 // 4) 导出到临时仓库
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-public-'));
 let totalBytes = 0;
@@ -125,6 +137,10 @@ const run = (cmd, args, cwd = tmp) => execFileSync(cmd, args, { cwd, env: ENV, e
 
 run('git', ['init', '-q', '-b', 'main']);
 run('git', ['add', '-A']);
+if (execFiles.size) {
+  const list = [...execFiles].filter((f) => fs.existsSync(path.join(tmp, f)));
+  if (list.length) run('git', ['update-index', '--chmod=+x', ...list]);
+}
 run('git', ['-c', 'user.name=SeeleLink Release', '-c', 'user.email=release@seelelink.local', 'commit', '-q', '-m', `SeeleLink ${tag}`]);
 const commit = run('git', ['rev-parse', 'HEAD']).trim();
 
