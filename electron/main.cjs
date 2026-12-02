@@ -4641,6 +4641,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'ps_connect': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             if (!adapter.capabilities().features.powershell) {
               return { content: [{ type: 'text', text: 'PowerShell is only available on Windows' }], isError: true };
             }
@@ -4662,6 +4663,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'ps_execute': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             const conn = psConnections.get(args.id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const cmdText = args.command + '\r';
@@ -4670,12 +4672,14 @@ async function startMcpServer(cfg) {
           }
 
           case 'ps_disconnect': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             const conn = psConnections.get(args.id);
             if (conn) { try { conn.pty.kill(); } catch (e) {} psConnections.delete(args.id); }
             return { content: [{ type: 'text', text: 'disconnected' }] };
           }
 
           case 'cmd_connect': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             const ptyLib = ensureNodePty();
             if (!ptyLib) return { content: [{ type: 'text', text: 'node-pty not available' }], isError: true };
             if (cmdConnections.has(args.id)) return { content: [{ type: 'text', text: 'already connected' }] };
@@ -4694,6 +4698,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'cmd_execute': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             const conn = cmdConnections.get(args.id);
             if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             conn.pty.write(args.command + '\r');
@@ -4701,6 +4706,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'cmd_disconnect': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             const conn = cmdConnections.get(args.id);
             if (conn) { try { conn.pty.kill(); } catch (e) {} cmdConnections.delete(args.id); }
             return { content: [{ type: 'text', text: 'disconnected' }] };
