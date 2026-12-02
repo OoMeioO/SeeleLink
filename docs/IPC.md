@@ -1,6 +1,8 @@
 # IPC 通道注册表
 
-本文档是 `electron/preload.js` 中所有 `contextBridge` 暴露 API 的完整索引。
+本文档是 `electron/preload.js` 中 `contextBridge` 暴露 API 的**核心子集索引**，不是完整清单。
+
+> 2026-09/11 之后新增的 `ftp:*`、`presets:*`、`log-session:*`、`adb-bridge:*`、`startup:*`、`workspace:*`、`update:*`、`irboard:*`、`android:stream:*`、`window:hide` / `window:isFullScreen`、`app:getCapabilities` 等通道，请以 `electron/preload.js` 与 `electron/main.cjs` 的 `ipcMain.handle/on` 为准；命令/工具清单见 [generated-api-inventory.md](generated-api-inventory.md)。
 
 ## 传输层
 

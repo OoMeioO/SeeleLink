@@ -6,17 +6,17 @@
 
 ### 关键模块
 
-| 模块 | 行号 | 职责 |
-|------|------|------|
-| 密码加密 | ~29-75 | AES-256-GCM 加密连接密码（密钥派生：机器信息） |
-| 配置管理 | ~78-114 | `config.yaml` 读写（Control API、MCP、截图模式、日志、工作区、UI） |
-| node-pty 懒加载 | ~133-151 | `ensureNodePty()` 首次使用时加载，避免启动开销 |
-| 平台控制 | electron/platform/ | Windows/Linux/Darwin 控制(2026-09 起 main.cjs 内联) |
-| IPC handler | ~168-401 | 全部 40+ 个 ipcMain.handle 注册 |
-| 连接管理 | ~403+ | 7 种协议的连接池（ssh/ps/cmd/serial/ws/android） |
-| 会话日志 | ~404-450 | ANSI 脱色，4KB/100ms 缓冲写入 |
-| Control API | ~startControlApi() | TCP JSON 服务器（端口 9380） |
-| MCP Server | ~startMcpServer() | HTTP+SSE 服务器（端口 9381） |
+| 模块 | 职责 |
+|------|------|
+| 密码加密 | AES-256-GCM 加密连接密码（密钥派生：机器信息） |
+| 配置管理 | `config.yaml` 读写（Control API、MCP、截图模式、日志、工作区、UI） |
+| node-pty 懒加载 | `ensureNodePty()` 首次使用时加载，避免启动开销 |
+| 平台控制 | `electron/platform/` 适配层（Windows 完整；macOS/Linux 有限实现） |
+| IPC handler | 主进程 + 各模块共约 160 个 `ipcMain.handle/on` 注册 |
+| 连接管理 | 7 种协议的连接池（ssh/ps/cmd/serial/ws/android/ftp） |
+| 会话日志 | ANSI 脱色，4KB/100ms 缓冲写入 |
+| Control API | TCP JSON 服务器（端口 9380，126 条命令） |
+| MCP Server | HTTP+SSE 服务器（端口 9381，94 个工具） |
 
 ### 连接池 Map
 
@@ -130,8 +130,8 @@ dialogOpenDirectory / appGetInfo / irLoad / irSave / consoleLog
 electron/platform/
 ├── index.cjs          平台检测 + createControl()
 ├── WindowsControl.cjs Win32 GDI + user32
-├── LinuxControl.cjs   X11 + uinput
-└── DarwinControl.cjs  CGEvent + HID
+├── LinuxControl.cjs   xdotool（有限实现）
+└── DarwinControl.cjs  AppleScript + cliclick + screencapture（有限实现）
 
 接口:
   mouse.getPosition() / setPosition(x, y) / click(x, y, button)
@@ -320,7 +320,7 @@ IRData = {
 
 ---
 
-## 9. 插件系统 (`src/core/PluginManager.ts`)
+## 9. 插件系统（main.cjs 内联）
 
 **职责：** 插件发现、加载、启用/禁用、隔离子进程管理
 
@@ -329,28 +329,26 @@ IRData = {
 ├── plugin.json   // id, name, version, type, entry
 └── index.js     // 插件入口
 
-PluginManager {
+main.cjs 插件管理 {
   plugins: Map<id, LoadedPlugin>
-  processes: Map<id, PluginProcess>
+  pluginProcesses: Map<id, ChildProcess>
   enabledPlugins: Set<id>
   discover()      // 扫描插件目录
-  load(id)        // fork 子进程
-  enable(id)      // 加入 enabled.json
-  disable(id)     // 从 enabled.json 移除
+  load(id)        // 主进程动态 import + 子进程运行
+  enable(id)      // 写入 config.yaml data.plugins
+  disable(id)     // 从 config.yaml data.plugins 移除
 }
 ```
 
+> 子进程使用 `spawn(process.execPath, [entry], { env: { ELECTRON_RUN_AS_NODE: '1' } })`，
+> 因为打包版不附带独立 `node` 二进制。
+
 ---
 
-## 10. CLI (`src/cli/`)
+## 10. CLI
 
-```bash
-uc connect -t ssh -h 192.0.2.10 -u admin -P secret
-uc list
-uc status
-```
-
-基于 `commander`，通过 `connectionManager`（非 Electron 模式）连接。
+当前仓库**没有** `src/cli/`，也没有 `uc` 命令；`package.json` 未声明 `bin`。
+如需 CLI，建议单独新增 `scripts/cli.cjs` 并通过 WebBridge/Control API 连接运行中的 SeeleLink。
 
 ---
 

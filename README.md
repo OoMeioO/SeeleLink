@@ -1,6 +1,6 @@
 # SeeleLink ⚡
 
-统一连接工具 — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR
+统一连接工具 — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR · FTP
 
 ---
 
@@ -11,13 +11,15 @@
 | 类别 | 功能 |
 |------|------|
 | **多协议** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
-| **外部控制** | Control API（115 命令，TCP `:9380`）· MCP Server（96 工具，HTTP `:9381`）|
-| **窗口自动化** | 鼠标、键盘、截图、拖拽 — 绝对坐标控制 |
+| **FTP** | 双栏浏览、上传/下载、同名自动编号、随时取消、断线保活/重连 |
+| **外部控制** | Control API（126 命令，TCP `:9380`）· MCP Server（94 工具，HTTP `:9381`）|
+| **窗口自动化** | 鼠标、键盘、截图、拖拽 — 绝对坐标控制（Windows） |
 | **AI 集成** | 原生 MCP/JSON-RPC 2.0 端点，OpenClaw 开箱即用 |
 | **会话日志** | SSH/Serial/PS/Bash/WS 自动日志，ANSI 脱色，缓冲写入 |
-| **安全** | 密码 AES-256-GCM 加密、Shell 注入防护、坐标范围校验 |
+| **设备工具** | Android 实时投屏（scrcpy）· ADB Bridge 反向隧道 · 操作预设 · 串口预设按钮（全局共享）|
+| **安全** | 密码 AES-256-GCM 加密、Shell 注入防护、坐标范围校验、MCP/Control 访问收紧 |
 | **插件** | 子进程隔离架构（`~/.seelelink/plugins/`）|
-| **UI** | React + TypeScript、无边框窗口、深浅主题、VSCode 风格布局 |
+| **UI** | React + TypeScript、无边框窗口、深浅主题、VSCode 风格布局、macOS 原生红绿灯 |
 | **Web UI** | 浏览器访问（`:9383`）、WebBridge 多端同步（`:9382`）|
 
 ---
@@ -32,7 +34,7 @@ npm run dist:win        # Windows 安装包（NSIS exe）
 npm run dist:mac        # macOS 安装包（pkg + dmg）
 ```
 
-> 发布流程、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)。
+> 发布流程、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)；macOS 安装、权限（屏幕录制/辅助功能）、Gatekeeper 与构建说明见 [docs/macos.md](docs/macos.md)。
 >
 > 截图黑屏？用 `npm run electron:dev -- --debug-gpu` 禁用硬件加速，或在 Settings 配置截图模式（auto / foreground / gdi）。
 
@@ -48,7 +50,7 @@ npm run dist:mac        # macOS 安装包（pkg + dmg）
 const net = require('net');
 const client = new net.Socket();
 client.connect(9380, '127.0.0.1', () => {
-  client.write(JSON.stringify({ cmd: 'control:mouse:position' }) + '\n');
+  client.write(JSON.stringify({ cmd: 'app:getInfo' }) + '\n');
 });
 client.on('data', d => console.log(JSON.parse(d.toString())));
 ```
@@ -100,11 +102,12 @@ Settings 页可查看/打开该文件;旧 config.json / connections.json / ir-da
 |------|---|------|
 | SSH | `ssh2` | TCP 直连 |
 | Serial | `serialport` | 可配置波特率 |
-| PowerShell | `node-pty` | ConPTY 伪终端 |
-| Bash | `node-pty` | MSYS2/Git Bash |
+| PowerShell | `node-pty` | ConPTY 伪终端（仅 Windows） |
+| Bash | `node-pty` | Windows: Git Bash；macOS: zsh；Linux: bash |
 | WebSocket | `ws` | TCP 套接字 |
 | Android | `adb`（spawn）| WiFi ADB / USB |
 | IR | 内置 | 串口或网络 |
+| FTP | `basic-ftp` | 明文 FTP（不支持 TLS），支持 PASV/EPSV |
 
 ---
 
@@ -112,9 +115,9 @@ Settings 页可查看/打开该文件;旧 config.json / connections.json / ir-da
 
 | 平台 | 状态 |
 |------|------|
-| Windows | ✅ 完整 |
-| macOS | ✅ 编译通过 / ⚠️ 功能待验证 |
-| Linux | ✅ 编译通过 / ⚠️ 功能待验证 |
+| Windows | ✅ 完整（窗口自动化/托盘/NSIS） |
+| macOS | ✅ 核心功能可用（arm64 + x64，免签；桌面自动化受限，见 [docs/macos.md](docs/macos.md)） |
+| Linux | 🟡 编译通过 / 功能待验证 |
 
 ---
 

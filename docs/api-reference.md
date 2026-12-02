@@ -1,7 +1,9 @@
 # SeeleLink API Reference
 
-> **Last updated:** 2026-04-11
+> **Last updated:** 2026-12-02
 > **Three layers:** MCP (HTTP+SSE/9381) | Control API (TCP JSON/9380) | IPC (Electron/internal)
+>
+> **Note:** this coverage matrix predates some newer features (FTP, presets, log sessions, scrcpy, ADB Bridge). The authoritative command/tool list is [generated-api-inventory.md](generated-api-inventory.md) (126 Control API commands / 94 MCP tools). Treat ✅/❌ below as a legacy snapshot for the listed features.
 
 ---
 
@@ -11,11 +13,11 @@
 |-------|----------|-------------|----------------|
 | **MCP** | HTTP + SSE + POST (JSON-RPC 2.0) | 9381 | `electron/main.cjs` |
 | **Control API** | TCP JSON (newline-delimited) | 9380 | `electron/main.cjs` |
-| **IPC** | Electron `ipcMain`/`ipcRenderer` | internal | `electron/main.cjs` + `controlHandlers.cjs` |
+| **IPC** | Electron `ipcMain`/`ipcRenderer` | internal | `electron/main.cjs` + `electron/preload.js` |
 
 **Full feature list:**
-- **Control API:** 115 commands (see [control-api.md](control-api.md))
-- **MCP:** 96 tools (see [mcp.md](mcp.md))
+- **Control API:** 126 commands (see [control-api.md](control-api.md) and [generated-api-inventory.md](generated-api-inventory.md))
+- **MCP:** 94 tools (see [mcp.md](mcp.md) and [generated-api-inventory.md](generated-api-inventory.md))
 
 ---
 

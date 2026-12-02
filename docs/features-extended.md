@@ -17,13 +17,14 @@
 - **新设备快速发现**:Android 左栏订阅推送后静默重扫设备列表(不闪"扫描中"),插拔 USB 设备即时出现,不必等局域网自动扫描。
 - **掉线即断开**:推送同时同步到 `androidStore.syncAdbDevices()`。设备从列表消失 / `offline` / `unauthorized` 时,对应会话立即标记 `connected=false`:头部徽标变红「已断开」、画面显示「设备已断开」、停止自动截屏、控制按钮置灰;设备回插后自动恢复「已连接」并继续刷新(会话标签保留,不丢上下文)。
 - 手动 IP 连接保留(Android 左栏「手动 IP」)。
-- Control API:`adb:getStatus`(快照);MCP:`android_devices`。
+- WebBridge/IPC:`adb:getStatus`(快照);MCP:`android_devices`。
 - 依赖 PATH 中的 `adb`;缺失时仅记录警告,不影响其他功能。
 
 ## ADB Bridge(ADB 反向隧道)
 
 `adb-bridge.cjs` 把本机 adb server 经 **SSH 反向隧道**暴露给远程 Linux(调试机/面板机
-`adb devices` / Android Studio 直接看到 Windows 上的设备)。UI 在 **Settings → ADB Bridge**。
+`adb devices` / Android Studio 直接看到本机设备)。UI 在 **Settings → ADB Bridge**。
+Windows/macOS/Linux 均可用（macOS 自动使用系统 `/usr/bin/ssh`）。
 
 | 命令 | 说明 |
 |---|---|
@@ -41,25 +42,25 @@
 
 `electron/presets.cjs` + `electron/presets/*.json`:把"操作手法"固化为可复用步骤,支持多通道变体(adb/serial/ssh),步骤里可做变量替换,执行时逐条下发并回显。
 
-- Control API:`presets:list` / `presets:get`。
+- WebBridge:`presets:list` / `presets:get`（Control API 不暴露）。
 - UI:顶部标签 **操作预设**(左侧预设列表 + 右侧步骤预览/执行输出)。
 - 预设可放 `~/.seelelink/plugins/<id>/presets/*.json` 随插件分发。
+- JSON schema 见 [`electron/presets/_schema.md`](../electron/presets/_schema.md)。
 
 ## 日志会话(Log Sessions)
 
 `electron/log-session.cjs`:SSH/Serial/PS/Bash/WS 自动会话日志,落盘到 `~/.seelelink/logs/<Type>/`。
 
 - 配额:单文件滚动 + 总配额(默认 500MB)LRU 清理;UI LogSessions 页按设备分组、配额进度条超 85% 变红、删除二次确认。
-- Control API:`log-session:start/stop/list/cleanup/delete/open/config`;MCP:`log_get_config/log_set_config/log_get_dir/log_open_folder`。
+- WebBridge:`log-session:start/stop/list/cleanup/delete/open/config`;MCP:`log_get_config/log_set_config/log_get_dir/log_open_folder`。
 - 日志按连接自动建立(`logId` 与连接绑定);预设里的 logcat 步骤可对 Android 做定向抓取。
 
 ## FTP 客户端
 
 `electron/ftp-ipc.cjs`:零依赖内置 FTP 客户端(不支持 TLS)。
 
-- Control API:`ftp:connect/list/pwd/cwd/mkdir/delete/upload/download/disconnect`。
-- MCP:`ftp_*` 系列工具。
-- UI:页面标签 **FTP**;e2e 测试见 `tests/ftp-e2e.cjs`(自带迷你 FTP 服务器,验证二进制完整性)。
+- WebBridge/IPC:`ftp:connect/list/pwd/cwd/mkdir/delete/upload/download/cancel/disconnect`（Control API 与 MCP **没有** FTP 工具）。
+- UI:页面标签 **FTP**;同名下载自动 `(1)(2)` 编号、`.part` 落盘后改名、可随时取消;e2e 测试见 `tests/ftp-e2e.cjs`(自带迷你 FTP 服务器,验证二进制完整性)。
 
 ### 路径地址栏与跳转(2026-11 修复)
 
@@ -115,7 +116,8 @@ IR 页左栏新增「红外小板 (USB)」:自动探测串口中的红外发射�
 - 每个按钮 = 一组指令行(lines),点击后**逐行发送并自动补回车**(与手工按回车一致),
   例如两行 `su` / `logcat | grep -iE "myapp"` 即实现 `su⏎ logcat⏎`;
 - 按钮显示名与指令内容分开配置,可增删/排序,数量不限(≥10 无压力);
-- 落盘:`config.yaml` 的 `data.serialPresets[<连接id>]`,按稳定连接 id 关联,重开会话/重启应用都在。
+- **全局共享**:所有打开的串口会话读写同一组按钮,任意标签保存后其它标签即时同步;
+- 落盘:`config.yaml` 的 `data.serialPresets.__global__`;旧版按连接 id 保存的配置首次读取时自动迁移。
 
 ## IR:电视 ADB 按键指令(2026-09 新增)
 

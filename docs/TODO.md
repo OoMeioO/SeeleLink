@@ -4,7 +4,8 @@
 
 - [x] Serial 口热插拔检测(2026-11:Serial 页左栏 2s 后台刷新 COM 口,点击 115200 直连)
 - [ ] 连接超时自动重连(SSH/WS/Serial 待做;FTP 已完成 30s 保活 + 断线自动重连)
-- [ ] macOS / Linux 版本适配测试
+- [x] macOS 适配：平台适配层、zsh、`/dev/cu.*`、arm64+x64 打包、ADB Bridge ssh 发现、原生菜单/红绿灯（2026-12）
+- [ ] macOS 真机回归：安装/权限/串口/ADB/FTP/IR/更新（按 [macos.md](macos.md) 清单）
 - [ ] **Bash 终端切换清空** — Bash 开启后，切换到 Android/IR 再切换回 Bash，终端显示内容被清空
 - [ ] **接口功能验证** — MCP、Control API 各协议功能完整性验证
 
@@ -25,6 +26,17 @@
 ---
 
 ## 已完成
+
+### 2026-12 稳定性 / macOS / 安全
+
+- [x] FTP 同名下载自动 `(1)(2)` 编号、`.part` 落盘后改名、支持随时取消
+- [x] FTP/连接弹窗密码框增加显示/隐藏；未设置下载目录时改用原生目录选择器
+- [x] Serial 预设按钮改为全局共享（`data.serialPresets.__global__`），旧配置自动迁移，多标签实时同步
+- [x] Serial/IR/新建连接弹窗点击遮罩不再关闭，避免输入丢失
+- [x] macOS：ADB Bridge 平台感知 ssh 发现、DarwinControl 修复/门禁、MCP shell 走平台适配、macOS 登录项隐藏启动、原生菜单/红绿灯、arm64+x64 打包与权限描述
+- [x] 安全：日志/MCP/Control 返回连接时移除明文密码；MCP CORS/非回环 token 限制；Control API 非回环需显式 opt-in；WebBridge deny 绕过修复
+- [x] 修复 `disconnectSerial` 未定义、日志清理 `mtimeMs.getTime()`、`loadConfig` 丢失 `update`、浏览器模式双 WebSocket 连接
+- [x] Android Control API/MCP 的 adb 调用改为 `spawn(adbPath, args)`，消除 shell 拼接并适配 mac 路径
 
 ### 2026-11 终端复制粘贴 / 文件拖放
 
@@ -88,9 +100,9 @@
 ### 安全
 
 - [x] Control API 模板注入漏洞修复
-- [x] ADB 命令注入（validateAdbArgs 白名单校验）
+- [x] ADB 命令注入（改为 `spawn(adbPath, args)` + `sanitizeDeviceId`）
 - [x] Android keycode 范围校验（0-255）
-- [x] Shell 环境变量最小化（createMinimalEnv）
+- [x] Shell 环境变量最小化（插件子进程只传必要 env）
 - [x] 密码 AES-256-GCM 加密存储
 - [x] IPC handler 空值校验
 - [x] `ELECTRON_RUN_AS_NODE` 启动脚本修复

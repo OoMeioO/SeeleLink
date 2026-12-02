@@ -1,66 +1,74 @@
 # SeeleLink Documentation
 
-This section provides the complete English documentation index for SeeleLink.
+This is the single English documentation index. The Chinese index is [README.md](README.md).
+
+> **Language convention**: unsuffixed API docs (`api-reference.md`, `control-api.md`, `mcp.md`) are English; `-zh.md` files are Chinese translations. The old `-en.md` duplicates have been removed.
 
 ## Documentation Index
 
 ```
 docs/
-├── README.md              # Documentation index (Chinese)
-├── README_EN.md          # Documentation index (English)
-├── index.md              # Chinese Documentation Directory
-├── index-en.md           # English Documentation Directory
-├── architecture.md        # Architecture Overview (Chinese)
-├── architecture-en.md     # Architecture Overview (English)
-├── modules.md           # Modules Details (Chinese)
-├── modules-en.md        # Modules Details (English)
-├── api-reference.md      # API Reference (Chinese)
-├── api-reference-en.md   # API Reference (English)
-├── control-api.md        # Control API Guide (Chinese)
-├── control-api-en.md     # Control API Reference (English)
-├── mcp.md               # MCP Server Guide (Chinese)
-├── mcp-en.md            # MCP Server Reference (English)
-├── openclaw.md          # OpenClaw Integration Guide (Chinese)
-├── openclaw-en.md       # OpenClaw Integration Guide (English)
-├── TERMINAL.md          # Terminal System Design (Chinese)
-├── TERMINAL-en.md       # Terminal System Design (English)
-├── IPC.md               # IPC Channel Registry (Chinese)
-├── IPC-en.md            # IPC Channel Registry (English)
-├── DEVELOPMENT.md       # Development Guide (Chinese)
-├── DEVELOPMENT-en.md    # Development Guide (English)
-└── TODO.md             # Todo List
+├── README.md                  # Chinese documentation index
+├── README_EN.md               # English documentation index (this file)
+├── architecture.md            # Architecture overview (Chinese)
+├── modules.md                 # Module deep dive (Chinese)
+├── DEVELOPMENT.md             # Development guide (Chinese)
+├── RELEASE.md                 # Packaging, release and auto-update (Chinese)
+├── macos.md                   # macOS install/permissions/build notes (Chinese)
+├── TERMINAL.md                # Terminal mount-all design (Chinese)
+├── IPC.md                     # IPC registry (core subset, Chinese)
+├── api-reference.md           # API coverage matrix (English)
+├── api-reference-zh.md        # API coverage matrix (Chinese)
+├── control-api.md             # Control API reference (English)
+├── control-api-zh.md          # Control API reference (Chinese)
+├── mcp.md                     # MCP Server reference (English)
+├── mcp-zh.md                  # MCP Server reference (Chinese)
+├── generated-api-inventory.md # Generated command/tool inventory (do not edit)
+├── openclaw.md                # OpenClaw integration
+├── webbridge.md               # WebBridge and Web UI
+├── background-autostart.md    # Background mode, tray and auto-launch
+├── features-extended.md       # ADB Bridge / presets / logs / FTP / serial presets
+├── scrcpy-streaming.md        # scrcpy streaming
+└── TODO.md                    # TODO and completed work
 ```
 
 ## Quick Links
 
 | Document | Description |
 |----------|-------------|
-| [index-en.md](index-en.md) | English documentation directory |
-| [architecture-en.md](architecture-en.md) | Architecture overview |
-| [modules-en.md](modules-en.md) | Modules details |
-| [api-reference-en.md](api-reference-en.md) | Full API coverage matrix |
-| [control-api-en.md](control-api-en.md) | Control API reference (115 commands) |
-| [mcp-en.md](mcp-en.md) | MCP Server reference (96 tools) |
-| [openclaw-en.md](openclaw-en.md) | OpenClaw integration |
-| [TERMINAL-en.md](TERMINAL-en.md) | Terminal system design |
-| [IPC-en.md](IPC-en.md) | IPC channel registry |
-| [DEVELOPMENT-en.md](DEVELOPMENT-en.md) | Development guide |
+| [api-reference.md](api-reference.md) | API coverage matrix (English) |
+| [control-api.md](control-api.md) | Control API reference (English) |
+| [mcp.md](mcp.md) | MCP Server reference (English) |
+| [generated-api-inventory.md](generated-api-inventory.md) | **Authoritative command/tool list** (generated) |
+| [openclaw.md](openclaw.md) | OpenClaw integration |
+| [webbridge.md](webbridge.md) | WebBridge and Web UI |
+| [features-extended.md](features-extended.md) | ADB Bridge / presets / logs / FTP / serial presets |
+| [scrcpy-streaming.md](scrcpy-streaming.md) | scrcpy streaming |
+| [TERMINAL.md](TERMINAL.md) | Terminal system design |
+| [IPC.md](IPC.md) | IPC registry (core subset) |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | Development guide |
+| [RELEASE.md](RELEASE.md) | Packaging, release and auto-update |
+| [macos.md](macos.md) | macOS install/permissions/build notes |
+| [TODO.md](TODO.md) | TODO and completed work |
 
 ## Core Service Ports
 
 | Service | Port | Protocol |
 |---------|------|----------|
-| Control API | 9380 | TCP JSON |
-| MCP Server | 9381 | HTTP+SSE |
-| WebBridge | 9382 | WebSocket |
-| Web UI | 9383 | HTTP |
+| Control API | 9380 | TCP JSON (loopback by default) |
+| MCP Server | 9381 | HTTP+SSE (disabled by default) |
+| WebBridge | 9382 | WebSocket (token auth) |
+| Web UI | 9383 | HTTP (`?token=`) |
 
-## Quick Start
+## Common Commands
 
 ```bash
 npm install
-npm run electron:dev   # Development mode
-npm run build          # Build
-npm run package        # Package
-npm test               # Run tests
+npm run electron:dev   # development
+npm run build          # build only
+npm run dist:win       # Windows NSIS installer
+npm run dist:mac       # macOS pkg + dmg (arm64 + x64)
+npm test               # unit + offline/integration tests
+npm run check:public   # public-repo secret/vendor scan
+npm run gen:api        # regenerate generated-api-inventory.md
 ```

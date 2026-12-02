@@ -1,8 +1,11 @@
 # MCP Server 参考
 
-> **更新时间：** 2026-04-11
+> **更新时间：** 2026-12-02
 > **端口：** `9381`（HTTP + SSE）
 > **协议：** JSON-RPC 2.0 over HTTP POST
+>
+> 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 94 个）。
+> 绑定非回环地址时必须配置 token；鼠标/键盘自动化工具在 macOS 上返回“未实现”。
 
 ## 概述
 

@@ -1,9 +1,9 @@
 # 自动生成的 API 清单(勿手改)
 
-> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-11-26。
+> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-02。
 > 修改命令/工具后请重跑: `node scripts/gen-api-inventory.cjs`
 
-## Control API 命令(124)
+## Control API 命令(126)
 
 ```
 adb-bridge:delete-tunnel
@@ -29,6 +29,7 @@ android:tap
 android:text
 app:debugIframes
 app:focusTab
+app:getCapabilities
 app:getConnections
 app:getFocus
 app:getInfo
@@ -117,6 +118,7 @@ window:capture
 window:click
 window:eval
 window:getBounds
+window:isFullScreen
 window:isMaximized
 window:maximize
 window:minimize
@@ -132,10 +134,9 @@ ws:disconnect
 ws:send
 ```
 
-## MCP 工具(96)
+## MCP 工具(94)
 
 ```
-SeeleLink
 android_connect
 android_devices
 android_disconnect
@@ -230,5 +231,4 @@ ws_connect
 ws_disconnect
 ws_read_output
 ws_send
-xterm-256color
 ```

@@ -1,7 +1,10 @@
 # Control API 参考
 
-> **更新时间：** 2026-04-11
+> **更新时间：** 2026-12-02
 > **端口：** `9380`（TCP JSON，换行分隔）
+>
+> 本文为中文翻译，部分表格可能滞后；**权威命令清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 126 条）。
+> 截图命令基于应用窗口 `webContents.capturePage()`，返回 `screen:"app"`，不是系统全屏。
 
 ## 概述
 

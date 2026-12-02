@@ -5,8 +5,9 @@
 | 平台 | 安装包 | 说明 |
 |---|---|---|
 | Windows | `SeeleLink-Setup-<version>.exe` | NSIS，当前用户安装（`%LOCALAPPDATA%\Programs\SeeleLink`），自动创建桌面 + 开始菜单快捷方式 |
-| macOS | `SeeleLink-<version>-mac-arm64.pkg` | 安装到 `/Applications/SeeleLink.app`，Dock/启动台图标 |
-| macOS | `SeeleLink-<version>-mac-arm64.dmg` | 可选的手动分发格式 |
+| macOS | `SeeleLink-<version>-mac-arm64.pkg` | Apple Silicon，安装到 `/Applications/SeeleLink.app` |
+| macOS | `SeeleLink-<version>-mac-x64.pkg` | Intel Mac，安装到 `/Applications/SeeleLink.app` |
+| macOS | `SeeleLink-<version>-mac-<arch>.dmg` | 可选的手动分发格式 |
 
 配套清单：Windows 的 `latest.yml` 由 electron-builder 生成并随 Release 上传。
 
@@ -38,33 +39,39 @@
    npm run build
    ```
 
-3. 推送公开仓库（单条脱敏提交 + 可选 tag）：
+3. 推送公开仓库（GitHub 是 Gitee 的脱敏单提交镜像）：
 
    ```bash
    node scripts/publish-github.cjs              # 预演：扫描 + 统计，不推送
-   node scripts/publish-github.cjs --push --tag # 推送并打 v<version> tag
+   node scripts/publish-github.cjs --check      # 对比当前工作树与 GitHub main 的差异
+   node scripts/publish-github.cjs --push       # 推送单条提交到 GitHub main
    ```
 
+   - **顺序必须是：先提交并 push 到 Gitee `main`，再 publish GitHub**。
+   - `--push` 默认要求工作树干净、且本地 `HEAD` 与 Gitee `origin/main` 一致；否则拒绝（`--allow-dirty` / `--allow-unpushed` 可显式覆盖）。
    - 脚本只导出 **git 已跟踪** 的文件；新增文件请先在本地 `git add`。
    - 推送使用 force-push 覆盖 GitHub `main`，不会携带 Gitee 历史。
    - 需要本地已有 GitHub 凭据（`gh auth login` 或 credential helper）。
 
-4. 推 tag 后 GitHub Actions 自动执行：
-   - `verify`：脱敏扫描 + 构建 + 单测
-   - `build-windows` / `build-macos`：出 NSIS / pkg + dmg
-   - `publish`：创建 Release 并上传全部产物
+4. **GitHub Actions 当前是禁用状态**（工作流在 `.github/workflows-disabled/`）。
+   因此 `--tag` 不会自动构建/发布安装包；需要自动发布时，先把 `ci.yml` / `release.yml`
+   移回 `.github/workflows/` 再打 tag。手动出包见下一节。
 
 ## 本地出包
 
-macOS（Apple Silicon）：
+macOS（Apple Silicon 或 Intel）：
 
 ```bash
 # electron-builder 的 nsis / winCodeSign 等工具走国内镜像
 export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
 
-# GitHub 直连不稳时，复用本机已装好的 Electron 运行包
-npx electron-builder --mac pkg -c.electronDist=node_modules/electron/dist
+# 出 arm64 + x64 的 pkg + dmg（package.json 已配置双架构）
+npx electron-builder --mac pkg dmg -c.electronDist=node_modules/electron/dist
 ```
+
+> `node-pty` 与 `@serialport/bindings-cpp` 的 darwin-arm64 / darwin-x64 prebuild 都已随
+> `node_modules` 提供；`npmRebuild:false` 不会重新编译。若你删过 `node_modules` 或只安装了
+> 单架构依赖，先在目标架构上 `npm ci` 再打包。
 
 Windows exe（在 macOS 上交叉构建）：
 
@@ -104,11 +111,26 @@ GitHub Actions 工作流目前放在 `.github/workflows-disabled/`（未启用�
 - Windows：设置环境变量 `SEELELINK_UPDATE_BASE` 指向含 `latest.yml` 的目录。
 - 仓库地址：设置 `SEELELINK_GITHUB_REPO=owner/repo`。
 
+## macOS 免签与 Gatekeeper
+
+当前 macOS 产物是**免签**的，从浏览器/Release 下载后会被 Gatekeeper 标记为“未识别开发者”：
+
+- 右键 App → **打开**，或在“系统设置 → 隐私与安全性”里点“仍要打开”。
+- 命令行清除隔离属性：
+
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/SeeleLink.app
+  ```
+
+- `.pkg` 安装需要管理员密码；安装脚本会先结束正在运行的旧版本。
+- 首次使用截图/自动化时，按提示授予“屏幕录制”“辅助功能”“自动化/Apple Events”权限；
+  详细步骤见 [macos.md](macos.md)。
+
 ## 签名（可选）
 
 当前配置为免签（`mac.identity: null`）。拿到证书后：
 
 - macOS：配置 `CSC_LINK` / `CSC_KEY_PASSWORD`，移除 `mac.identity: null`，
   并在 `mac.target` 中加回 `zip`（electron-updater 的 mac 静默升级需要 zip），
-  即可启用 Squirrel 自动替换。
+  即可启用 Squirrel 自动替换。启用签名后建议同时配置 `mac.notarize` 和 hardened runtime/entitlements。
 - Windows：配置 `CSC_LINK` / `CSC_KEY_PASSWORD`，消除 SmartScreen 提示。

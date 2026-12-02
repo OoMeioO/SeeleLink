@@ -33,8 +33,8 @@
 │  ┌────────────────────────┴──────────────────────────────┐         │
 │  │  electron/platform/ — 平台控制层                        │         │
 │  │  WindowsControl.cjs (Win32 GDI/user32)                │         │
-│  │  LinuxControl.cjs (X11/uinput)                        │         │
-│  │  DarwinControl.cjs (CGEvent/HID)                      │         │
+│  │  LinuxControl.cjs (xdotool, 有限实现)                  │         │
+│  │  DarwinControl.cjs (AppleScript/cliclick/screencapture)│         │
 │  └────────────────────────────────────────────────────────┘         │
 │                                                                     │
 │  ┌─────────────────────────────────────────────────────────────┐    │
@@ -139,7 +139,7 @@ ThemeProvider ──► useTheme() ──► { theme, styles, designTheme, setDe
 ## 6. ControlService 跨平台架构
 
 ```
-ControlService (src/services/control/ControlService.ts)
+electron/platform/index.cjs ──► createControl({ log })
   │
   ├── MouseControl (move / click / drag / doubleClick)
   ├── KeyboardControl (type / press / pressKeys / copy / paste)
@@ -149,9 +149,11 @@ ControlService (src/services/control/ControlService.ts)
 electron/platform/
   │
   ├── WindowsControl.cjs ──► Win32 API (user32.dll, gdi32.dll)
-  ├── LinuxControl.cjs ──► X11 / uinput
-  └── DarwinControl.cjs ──► CGEvent / IOKit
+  ├── LinuxControl.cjs ──► xdotool（有限实现，未在 Linux 实测）
+  └── DarwinControl.cjs ──► AppleScript + cliclick + screencapture（有限实现）
 
+能力位 features.automation 决定主进程是否放行 control:mouse/keyboard;
+macOS 当前为 false，相关命令统一返回“未实现”，屏幕截图仍可用。
 IPC 层: main.cjs initControlIPC() ──► ipcMain.handle('control:*')
 ```
 
@@ -162,15 +164,16 @@ IPC 层: main.cjs initControlIPC() ──► ipcMain.handle('control:*')
   ├── plugin.json   (manifest: id, name, version, type, entry)
   └── index.js      (插件入口)
 
-PluginManager (src/core/PluginManager.ts)
+main.cjs 内的插件管理
   │
   ├── 插件发现 (scan ~/.seelelink/plugins/)
-  ├── 插件加载 (fork child_process)
-  ├── 插件启用/禁用 (enabled.json)
-  └── 通信 (IPC via PLUGIN_CHANNELS)
-
-PluginProcess (src/plugins/PluginProcess.ts) ──► 隔离子进程，最小化 env
+  ├── 插件加载 (动态 import 执行 onLoad/onActivate)
+  ├── 插件启用/禁用 (config.yaml data.plugins)
+  └── 子进程: spawn(process.execPath, [entry], { env: { ELECTRON_RUN_AS_NODE: '1' } })
 ```
+
+> 注意：当前插件生命周期回调仍在主进程内执行；子进程用于插件运行期任务。
+> 打包版没有独立 `node` 二进制，因此子进程必须复用 Electron 可执行文件。
 
 ## 8. 数据存储架构
 
@@ -215,7 +218,7 @@ PluginProcess (src/plugins/PluginProcess.ts) ──► 隔离子进程，最小�
                                  └── @modelcontextprotocol/sdk
                                        │
                                        ▼
-                                 60+ 工具
+                                 94 工具
                                    │
                                    ├── 连接: ssh/ps/cmd/serial/ws/android
                                    ├── 窗口: capture/click/move/sendKeys
