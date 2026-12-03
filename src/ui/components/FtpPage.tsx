@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { FtpFileEntry, FtpProgressEvent } from '../types';
 import { useTransferStore } from '../store/transferStore';
-import { PromptDialog } from './ui';
+import { ConfirmDialog, PromptDialog } from './ui';
 
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
@@ -82,6 +82,8 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const [downloadDir, setDownloadDir] = useState('');
   const [showDownDir, setShowDownDir] = useState(false);
   const [mkdirOpen, setMkdirOpen] = useState(false);
+  // 远端同名文件冲突:弹窗提示,不发起覆盖上传
+  const [uploadConflict, setUploadConflict] = useState<string | null>(null);
   // 连接名(保存到左侧连接列表)
   const [profileName, setProfileName] = useState('');
   const progressCbRef = useRef<(evt: FtpProgressEvent) => void | null>(null);
@@ -282,12 +284,23 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const onPickFiles = useCallback((files: FileList | null) => {
     if (!files || files.length === 0) return;
     for (const file of Array.from(files)) {
+      // 当前目录已有同名文件:直接弹窗,不再发起上传(避免 STOR 覆盖/挂起)
+      if (items.some(i => i.type === 'file' && i.name === file.name)) {
+        setUploadConflict(file.name);
+        continue;
+      }
       const item: TransferItem = { id: 'up-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), op: 'upload', file: file.name, done: false, sent: 0, total: file.size };
       setTransfers(prev => [...prev, item]);
       if (window.electronAPI?.ftpUpload) {
         const filePath = (file as any).path || file.name;
         window.electronAPI.ftpUpload(connId, filePath, cwd)
           .then(res => {
+            // 后端兜底:列表可能过期,服务器侧仍可能已有同名文件
+            if (!res.ok && (res.code === 'EEXIST' || /同名文件/.test(res.error || ''))) {
+              setTransfers(prev => prev.filter(t => t.id !== item.id));
+              setUploadConflict(file.name);
+              return;
+            }
             setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, error: res.ok ? '' : (res.error || '上传失败') } : t));
             if (res.ok) refreshDir(cwd);
             else setError(res.error || '上传失败');
@@ -299,7 +312,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         setTransfers(prev => prev.map(t => t.id === item.id ? { ...t, done: true, error: '上传不可用' } : t));
       }
     }
-  }, [connId, cwd, refreshDir]);
+  }, [connId, cwd, refreshDir, items]);
 
   const downloadFile = useCallback(async (entry: FtpFileEntry) => {
     if (entry.type === 'dir') { await navigateTo((cwd === '/' ? '' : cwd) + '/' + entry.name); return; }
@@ -628,6 +641,17 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
             setMkdirOpen(false);
             createDir(name);
           }}
+        />
+      )}
+      {uploadConflict && (
+        <ConfirmDialog
+          open
+          title="无法上传"
+          message={`远端当前目录已存在同名文件「${uploadConflict}」。为避免覆盖，本次上传已取消。`}
+          confirmLabel="知道了"
+          cancelLabel="关闭"
+          onConfirm={() => setUploadConflict(null)}
+          onCancel={() => setUploadConflict(null)}
         />
       )}
     </div>

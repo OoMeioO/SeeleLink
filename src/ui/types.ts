@@ -566,7 +566,7 @@ export interface WindowAPI {
   ftpCwd: (connId: string, dir: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
   ftpMkdir: (connId: string, dir: string) => Promise<{ ok: boolean; error?: string }>;
   ftpDelete: (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
-  ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; file?: string; remotePath?: string }>;
+  ftpUpload: (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; code?: string; file?: string; remotePath?: string }>;
   ftpDownload: (connId: string, remotePath: string, localDir: string, expectedSize?: number, transferId?: string) => Promise<{ ok: boolean; cancelled?: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
   ftpCancel: (transferId: string) => Promise<{ ok: boolean; error?: string }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;

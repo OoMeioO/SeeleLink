@@ -269,6 +269,12 @@ async function main() {
     ops = createFtpOps({ log: () => {} });
     const connRes = await ops.connect('t-ops', { host: '127.0.0.1', port, username: 'tester', password: 'testpass' });
     ok(connRes.ok === true, 'ops connect ok');
+
+    // 同名上传:必须直接返回 EEXIST,不能覆盖,也不能让 STOR 挂起
+    const upConflict = await ops.upload('t-ops', src, '/');
+    ok(upConflict.ok === false && upConflict.code === 'EEXIST', 'same-name upload rejected (EEXIST)');
+    ok(fs.readFileSync(path.join(ROOT, 'payload.bin')).equals(rand), 'same-name upload did not overwrite remote file');
+
     const dlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-dl-'));
     const r1 = await ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-a');
     const r2 = await ops.download('t-ops', '/payload.bin', dlDir, rand.length, 'dl-b');

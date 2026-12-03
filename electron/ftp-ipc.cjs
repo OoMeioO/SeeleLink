@@ -394,6 +394,31 @@ function createFtpOps(deps) {
     const base = path.basename(localPath);
     const targetDir = resolveRemoteDir(client, remoteDir);
     const remotePath = (targetDir === '/' ? '/' : targetDir + '/') + base;
+
+    // 同名文件不覆盖:先列目录确认,存在就直接返回明确错误。
+    // 之前直接 STOR,部分 FTP 服务器遇到已存在文件会一直挂起,UI 看起来"没响应"。
+    let exists = false;
+    try {
+      const entries = await client.list(targetDir);
+      exists = entries.some((e) => e.name === base);
+    } catch (e) {
+      return {
+        ok: false,
+        error: '无法检查远端目录: ' + ((e && e.message) || e),
+        file: base,
+        remotePath,
+      };
+    }
+    if (exists) {
+      return {
+        ok: false,
+        code: 'EEXIST',
+        error: '同名文件已存在，无法上传',
+        file: base,
+        remotePath,
+      };
+    }
+
     const res = await client.run(() => client.upload(localPath, remotePath, (sent, total) => {
       emitProgress(connId, { op: 'upload', file: base, sent, total, size: sizeStr(total || sent), pct: total ? Math.round((sent / total) * 100) : 0 });
     }));

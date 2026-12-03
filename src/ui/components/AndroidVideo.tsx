@@ -16,6 +16,8 @@ interface AndroidVideoProps {
   onSession?: (width: number, height: number) => void;
   onStats?: (stats: { fps: number; width: number; height: number }) => void;
   onError?: (message: string) => void;
+  /** 第一帧真正画到 canvas 后触发(用于切换标签时的淡入) */
+  onFirstFrame?: () => void;
 }
 
 const KEY_MAP: Record<string, number> = {
@@ -76,18 +78,19 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   return out;
 }
 
-export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession, onStats, onError }) => {
+export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession, onStats, onError, onFirstFrame }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
   const configRef = useRef<Uint8Array | null>(null);
   const needKeyframeRef = useRef(true);
   const gotKeyframeRef = useRef(false);
+  const firstFrameRef = useRef(false);
   const sizeRef = useRef({ width: 0, height: 0 });
   const framesRef = useRef(0);
   const scrollAccumRef = useRef({ x: 0, y: 0 });
   const pointersRef = useRef<Set<number>>(new Set());
-  const cbRef = useRef({ onSession, onStats, onError });
-  cbRef.current = { onSession, onStats, onError };
+  const cbRef = useRef({ onSession, onStats, onError, onFirstFrame });
+  cbRef.current = { onSession, onStats, onError, onFirstFrame };
 
   const send = (event: AndroidControlEvent) => {
     window.electronAPI?.androidStreamControl?.(deviceId, event);
@@ -115,6 +118,7 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
 
   // ── 订阅视频事件 + 解码 ───────────────────────────────────────
   useEffect(() => {
+    firstFrameRef.current = false;
     if (typeof VideoDecoder === 'undefined') {
       cbRef.current.onError?.('当前环境不支持 WebCodecs, 无法实时投屏');
       return;
@@ -147,6 +151,10 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
               if (ctx) ctx.drawImage(frame, 0, 0);
             }
             framesRef.current += 1;
+            if (!firstFrameRef.current) {
+              firstFrameRef.current = true;
+              cbRef.current.onFirstFrame?.();
+            }
           } finally {
             frame.close();
           }

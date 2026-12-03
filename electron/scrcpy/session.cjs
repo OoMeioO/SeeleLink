@@ -234,6 +234,18 @@ class ScrcpySession extends EventEmitter {
     return port;
   }
 
+  /** 删除 forward 规则;adb server 忙时重试一次,避免规则泄漏。 */
+  async _removeForward(port) {
+    if (!port) return;
+    const args = ['-s', this.serial, 'forward', '--remove', `tcp:${port}`];
+    try {
+      await execAdb(this.adbPath, args, 10000);
+    } catch (e) {
+      try { await execAdb(this.adbPath, args, 10000); }
+      catch (e2) { this._log('forward cleanup failed:', e2.message); }
+    }
+  }
+
   _spawnServer() {
     const args = [
       '-s', this.serial, 'shell',
@@ -270,6 +282,7 @@ class ScrcpySession extends EventEmitter {
     let lastError = null;
     while (Date.now() < deadline) {
       if (this._fatalError) throw this._fatalError;
+      if (this.stopping) throw new Error('已取消');
       let socket;
       try {
         socket = await connectTcp(this.forwardPort, 3000);
@@ -338,6 +351,7 @@ class ScrcpySession extends EventEmitter {
 
   async start() {
     if (this.started) return this.info;
+    if (this.stopping) throw new Error('已取消');
     this._log('starting');
 
     const sdkOut = await this._adb(['shell', 'getprop', 'ro.build.version.sdk'], 10000);
@@ -347,20 +361,42 @@ class ScrcpySession extends EventEmitter {
     }
 
     await this._ensureServer();
+    if (this.stopping) throw new Error('已取消');
     // 未显式指定 display_id 时,自动选当前 ON 的显示(USB TV 的 display 0 可能关着)
     if (this.options.displayId === undefined) {
       const displayId = await detectActiveDisplay(this.adbPath, this.serial, this._log);
       if (displayId !== undefined) this.options.displayId = displayId;
     }
     this.forwardPort = await this._forward();
+    // 启动过程中用户已经 stop:刚创建的 forward 必须自己删掉,否则规则泄漏
+    if (this.stopping) {
+      await this._removeForward(this.forwardPort);
+      this.forwardPort = 0;
+      throw new Error('已取消');
+    }
     this._spawnServer();
+    if (this.stopping) {
+      try { if (this.proc) this.proc.kill(); } catch (e) { /* ignore */ }
+      this.proc = null;
+      throw new Error('已取消');
+    }
 
     const video = await this._connectVideo();
+    if (this.stopping) {
+      try { video.reader.destroy(); } catch (e) { /* ignore */ }
+      try { video.socket.destroy(); } catch (e) { /* ignore */ }
+      throw new Error('已取消');
+    }
     this.videoSocket = video.socket;
     this.videoReader = video.reader;
 
     // 关键: 先连 control, server 才会发设备名
     this.controlSocket = await this._connectControl();
+    if (this.stopping) {
+      try { this.controlSocket.destroy(); } catch (e) { /* ignore */ }
+      this.controlSocket = null;
+      throw new Error('已取消');
+    }
 
     const nameBuf = await this._readVideo(64, 8000);
     const deviceName = proto.parseDeviceName(nameBuf);
@@ -369,12 +405,14 @@ class ScrcpySession extends EventEmitter {
     const codec = proto.codecName(codecId) || 'unknown';
     this._log('device', deviceName, 'codec', codec);
 
+    if (this.stopping) throw new Error('已取消');
     const firstSession = new Promise((resolve, reject) => {
       this._firstSession = { resolve, reject };
     });
     this._loop();
     const size = await withTimeout(firstSession, 10000, '等待视频流超时');
 
+    if (this.stopping) throw new Error('已取消');
     this.started = true;
     this.info = { deviceName, codec, width: size.width, height: size.height };
     return this.info;
@@ -413,7 +451,7 @@ class ScrcpySession extends EventEmitter {
     }
   }
 
-  async stop() {
+  async stop(options = {}) {
     if (this.stopping) return;
     this.stopping = true;
     this._log('stopping');
@@ -436,13 +474,19 @@ class ScrcpySession extends EventEmitter {
     if (this.forwardPort) {
       const port = this.forwardPort;
       this.forwardPort = 0;
-      // 用同步调用: will-quit 里异步清理来不及执行, 会留下 adb forward 泄漏
-      try {
-        const { execFileSync } = require('child_process');
-        execFileSync(this.adbPath, ['-s', this.serial, 'forward', '--remove', `tcp:${port}`], {
-          timeout: 5000, windowsHide: true, stdio: 'ignore',
-        });
-      } catch (e) { /* ignore */ }
+      const args = ['-s', this.serial, 'forward', '--remove', `tcp:${port}`];
+      if (options.sync) {
+        // will-quit 里异步清理来不及执行, 保留同步路径
+        try {
+          const { execFileSync } = require('child_process');
+          execFileSync(this.adbPath, args, { timeout: 8000, windowsHide: true, stdio: 'ignore' });
+        } catch (e) {
+          this._log('forward cleanup (sync) failed:', e.message);
+        }
+      } else {
+        // 正常 stop 用异步: 不阻塞主线程; adb server 忙时重试一次,避免 forward 泄漏
+        await this._removeForward(port);
+      }
     }
     this._emit({ type: 'closed' });
   }
@@ -490,15 +534,21 @@ class ScrcpyManager {
       if (this.sessions.get(deviceId) !== session) return;
       this.onEvent(deviceId, ev);
       if (ev.type === 'error' || ev.type === 'closed') {
-        this.sessions.delete(deviceId);
+        // 旧会话被新会话替换后,它的 closed/error 不能把新会话从 map 里删掉
+        if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
       }
     });
 
     try {
       const info = await session.start();
+      // 启动期间被另一个 start() 替换:旧会话自己收尾,不要返回 ok 让调用方误以为在用旧会话
+      if (this.sessions.get(deviceId) !== session) {
+        try { await session.stop(); } catch (err) { /* ignore */ }
+        return { ok: false, error: '投屏会话已被新的启动请求替换' };
+      }
       return { ok: true, ...info };
     } catch (e) {
-      this.sessions.delete(deviceId);
+      if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
       try { await session.stop(); } catch (err) { /* ignore */ }
       return { ok: false, error: e.message };
     }
@@ -534,7 +584,7 @@ class ScrcpyManager {
   stopAll() {
     for (const [deviceId, session] of this.sessions) {
       this.sessions.delete(deviceId);
-      try { session.stop(); } catch (e) { /* ignore */ }
+      try { session.stop({ sync: true }); } catch (e) { /* ignore */ }
     }
   }
 }

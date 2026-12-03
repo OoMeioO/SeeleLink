@@ -18,7 +18,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
 import {
   RefreshCw, Cable, Wifi, Smartphone, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  CornerDownLeft, Home, LayoutGrid, Download, ChevronDown, ChevronRight, Power,
+  CornerDownLeft, Home, LayoutGrid, Download, ChevronDown, ChevronRight, Power, Loader,
 } from 'lucide-react';
 import { useAndroidStore } from '../store/androidStore';
 import { QuickKeys } from './QuickKeys';
@@ -55,18 +55,71 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   const [liveEnabled, setLiveEnabled] = useState(() => localStorage.getItem('seelelink-android-live') !== '0');
   useEffect(() => { localStorage.setItem('seelelink-android-live', liveEnabled ? '1' : '0'); }, [liveEnabled]);
 
+  // 投屏卡死看门狗:scrcpy 静止画面本来就会 0fps,但如果电视画面已经变化、
+  // 这里连续 8 秒还没有新帧,就给用户一个明确的"重试"入口,而不是一直黑着。
+  const [streamStalled, setStreamStalled] = useState(false);
+  const zeroFpsTicksRef = useRef(0);
+  // 切 tab / 重新起流时,先显示占位层;第一帧真正画到 canvas 后再淡入
+  const [videoReady, setVideoReady] = useState(false);
+  useEffect(() => { setVideoReady(false); }, [activeTabId, activeTab?.streaming]);
+  useEffect(() => {
+    if (!activeTab?.streaming) {
+      zeroFpsTicksRef.current = 0;
+      setStreamStalled(false);
+      return;
+    }
+    if ((activeTab.videoFps || 0) > 0) {
+      zeroFpsTicksRef.current = 0;
+      setStreamStalled(false);
+    } else {
+      zeroFpsTicksRef.current += 1;
+      if (zeroFpsTicksRef.current >= 8) setStreamStalled(true);
+    }
+  }, [activeTab?.streaming, activeTab?.videoFps]);
+
+  const retryStream = () => {
+    if (!activeTab) return;
+    zeroFpsTicksRef.current = 0;
+    setStreamStalled(false);
+    stopStream(activeTab.id);
+    setTimeout(() => startStream(activeTab.id), 150);
+  };
+
   const imageRef = useRef<HTMLImageElement>(null);
   // 避免 setInterval / 异步回调里读到旧 tab 的 stale closure
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
-  // 切 tab 时停掉上一个 tab 的投屏
+  // 切 tab 时停掉上一个 tab 的投屏;延迟 20s 再停,切回来时流还活着,
+// 可以直接用 bootstrap 关键帧恢复,不用重新起 scrcpy(避免黑屏/卡顿)。
   const prevTabIdRef = useRef<string | null>(null);
+  const pendingStopsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   useEffect(() => {
     const prev = prevTabIdRef.current;
-    if (prev && prev !== activeTabId) stopStream(prev);
+    if (prev && prev !== activeTabId) {
+      const existing = pendingStopsRef.current.get(prev);
+      if (existing) clearTimeout(existing);
+      const timer = setTimeout(() => {
+        pendingStopsRef.current.delete(prev);
+        stopStream(prev);
+      }, 20000);
+      pendingStopsRef.current.set(prev, timer);
+    }
+    if (activeTabId) {
+      const timer = pendingStopsRef.current.get(activeTabId);
+      if (timer) { clearTimeout(timer); pendingStopsRef.current.delete(activeTabId); }
+    }
     prevTabIdRef.current = activeTabId;
   }, [activeTabId, stopStream]);
+
+  useEffect(() => () => {
+    for (const timer of pendingStopsRef.current.values()) clearTimeout(timer);
+    pendingStopsRef.current.clear();
+    // 页面真正卸载时,把还在 grace period 里的投屏也停掉,避免后台残留
+    for (const tab of useAndroidStore.getState().tabs) {
+      if (tab.streaming) stopStream(tab.id);
+    }
+  }, [stopStream]);
 
   // 实时投屏生命周期:可见 + 开关打开 + 设备在线 → 启动;否则停止
   // streamError 时不再自动重试(避免失败循环),用户点「重试」再启动
@@ -275,6 +328,20 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
                 {activeTab.videoFps ? ` · ${activeTab.videoFps}fps` : ''}
               </span>
             )}
+            {streamStalled && !activeTab.streamError && (
+              <button
+                type="button"
+                onClick={retryStream}
+                title="如果电视画面已经变化但这里没更新，点此重试投屏；静态画面出现 0fps 属正常"
+                style={{
+                  padding: '3px 8px', fontSize: 11, borderRadius: 4, cursor: 'pointer',
+                  background: colors.bgTertiary, color: colors.text,
+                  border: `1px solid ${colors.border}`, display: 'inline-flex', alignItems: 'center', gap: 4,
+                }}
+              >
+                <RefreshCw size={11} /> 画面无更新 · 重试
+              </button>
+            )}
             {activeTab.streamError && (
               <span style={{ fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 4, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 投屏失败: {activeTab.streamError}
@@ -315,7 +382,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
             <div
               style={{
                 flex: 1, minWidth: 0, display: 'flex', alignItems: 'center',
-                justifyContent: 'center', padding: 12, background: '#000000',
+                justifyContent: 'center', padding: 12, background: '#000000', position: 'relative',
               }}
             >
               {activeTab.connected === false ? (
@@ -328,22 +395,43 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
                   </div>
                 </div>
               ) : activeTab.streaming ? (
-                <AndroidVideo
-                  deviceId={activeTab.deviceId}
-                  onSession={(w, h) => {
-                    useAndroidStore.setState(s => ({
-                      tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, videoWidth: w, videoHeight: h } : t)),
-                    }));
-                  }}
-                  onStats={(stats) => setStreamStats(activeTab.id, stats)}
-                  onError={(msg) => {
-                    // 解码/连接失败: 停流并回退到截图模式; 用户点「重试」再启动
-                    useAndroidStore.setState(s => ({
-                      tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, streaming: false, streamError: msg } : t)),
-                    }));
-                    window.electronAPI?.androidStreamStop?.(activeTab.deviceId);
-                  }}
-                />
+                <div style={{ position: 'relative', width: '100%', height: '100%' }}>
+                  {activeTab.screenshot && (
+                    <img
+                      src={`data:image/png;base64,${activeTab.screenshot}`}
+                      draggable={false}
+                      alt=""
+                      style={{
+                        position: 'absolute', inset: 0, width: '100%', height: '100%',
+                        objectFit: 'contain', pointerEvents: 'none',
+                        opacity: videoReady ? 0 : 1, transition: 'opacity 0.25s',
+                      }}
+                    />
+                  )}
+                  <div style={{
+                    position: 'absolute', inset: 0,
+                    opacity: videoReady ? 1 : 0, transition: 'opacity 0.25s',
+                  }}>
+                    <AndroidVideo
+                      key={activeTab.id}
+                      deviceId={activeTab.deviceId}
+                      onFirstFrame={() => setVideoReady(true)}
+                      onSession={(w, h) => {
+                        useAndroidStore.setState(s => ({
+                          tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, videoWidth: w, videoHeight: h } : t)),
+                        }));
+                      }}
+                      onStats={(stats) => setStreamStats(activeTab.id, stats)}
+                      onError={(msg) => {
+                        // 解码/连接失败: 停流并回退到截图模式; 用户点「重试」再启动
+                        useAndroidStore.setState(s => ({
+                          tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, streaming: false, streamError: msg } : t)),
+                        }));
+                        window.electronAPI?.androidStreamStop?.(activeTab.deviceId);
+                      }}
+                    />
+                  </div>
+                </div>
               ) : activeTab.screenshot ? (
                 <img
                   ref={imageRef}
@@ -361,6 +449,24 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
               ) : (
                 <div style={{ color: colors.textTertiary }}>
                   {loading ? '正在截屏...' : '无截图'}
+                </div>
+              )}
+
+              {/* 切 tab / 起流过渡层:遮住上一帧和黑屏,第一帧到了再淡出 */}
+              {activeTab.connected !== false && liveEnabled && visible && !activeTab.streamError && (
+                <div
+                  style={{
+                    position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                    background: 'rgba(0,0,0,0.45)', transition: 'opacity 0.25s',
+                    opacity: videoReady ? 0 : 1, pointerEvents: videoReady ? 'none' : 'auto',
+                  }}
+                >
+                  <div style={{ textAlign: 'center', color: '#fff' }}>
+                    <Loader size={26} style={{ animation: 'spin 1s linear infinite', color: colors.primary }} />
+                    <div style={{ marginTop: 8, fontSize: 12, opacity: 0.9 }}>
+                      {activeTab.streaming ? '正在恢复画面…' : '正在启动投屏…'}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
