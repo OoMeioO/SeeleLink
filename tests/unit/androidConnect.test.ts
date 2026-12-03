@@ -7,15 +7,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const USB_ID = '6P6TVOGMJB75EYTC';
-const DEVICES_OUT = `List of devices attached\n${USB_ID}\tdevice product:Hisense_TV model:Hisense_TV device:MTK8195 transport_id:41\n`;
+const DEVICES_OUT = `List of devices attached\n${USB_ID}\tdevice product:TestTV model:TestTV device:MTK0000 transport_id:41\n`;
 
 function mockApi(devicesOut = DEVICES_OUT) {
   const execAdb = vi.fn(async (args: string[]) => {
     let stdout = '';
     if (args[0] === 'devices') stdout = devicesOut;
     else if (args[0] === '-s' && args[2] === 'shell' && args[3] === 'getprop') {
-      if (args[4] === 'ro.product.model') stdout = 'Hisense_TV\n';
-      else if (args[4] === 'ro.product.manufacturer') stdout = 'Hisense\n';
+      if (args[4] === 'ro.product.model') stdout = 'TestTV\n';
+      else if (args[4] === 'ro.product.manufacturer') stdout = 'TestVendor\n';
       else if (args[4] === 'ro.build.version.release') stdout = '14\n';
     }
     return { ok: true, stdout, stderr: '', code: 0 };
@@ -39,7 +39,7 @@ describe('androidStore USB 连接', () => {
       id: USB_ID,
       type: 'usb',
       status: 'connected',
-      model: 'Hisense_TV',
+      model: 'TestTV',
     } as any);
 
     const s = useAndroidStore.getState();
