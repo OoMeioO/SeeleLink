@@ -2489,33 +2489,44 @@ function runAdbBuffer(args, timeoutMs = 10000) {
 }
 
 /** 把一份设备列表落到 lastAdbStatus;集合/状态变化时才向渲染层推送。 */
+let adbStatusSeq = 0; // tracker/快照每次写入自增,用于丢弃过期的快照结果
 function applyAdbDevices(devices) {
+  adbStatusSeq += 1;
   const prevKey = JSON.stringify(lastAdbStatus.map(d => d.id + '/' + d.state));
   const newKey = JSON.stringify(devices.map(d => d.id + '/' + d.state));
+  const changed = newKey !== prevKey;
   lastAdbStatus = devices;
-  updateTray();
-  if (newKey !== prevKey && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('adb:status-changed', devices);
+  if (changed) {
+    updateTray();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('adb:status-changed', devices);
+    }
   }
   return devices;
 }
 
-/** 轮询快照(兜底 + adb:getStatus 用)。 */
-async function pollAdbStatus() {
+/** 轮询快照(兜底 + adb:getStatus 用)。
+ *  force=true: 即使 tracker 长连接在线也真跑一次 adb devices -l。
+ *  Android 页会 3s 调一次,用来兜底 tracker 长连接僵死/漏推的情况。 */
+async function pollAdbStatus(force = false) {
   // tracker 长连接在线时以它为准:避免 UI 挂载时的一次快照轮询
   // 用更旧/不同来源的结果覆盖刚推来的设备列表。
-  if (adbTracker && adbTracker.connected) return lastAdbStatus;
+  if (adbTracker && adbTracker.connected && !force) return lastAdbStatus;
   try {
     const { execFile } = require('child_process');
     const adbPath = cachedFindAdbPath();
+    const seqAtStart = adbStatusSeq;
     const devices = await new Promise((resolve) => {
       execFile(adbPath, ['devices', '-l'], { timeout: 8000 }, (err, stdout) => {
-        if (err) return resolve([]);
+        // 查询失败时不要当成"设备全没了":保留上一次列表,避免 adb 短暂
+        // 卡顿/重启时把 UI 清空、把已开会话误标成断开。
+        if (err) return resolve(null);
         resolve(parseAdbDeviceLines(stdout));
       });
     });
-    // 轮询期间 tracker 已连上 → 丢弃本次快照,以推送结果为准
-    if (adbTracker && adbTracker.connected) return lastAdbStatus;
+    if (!devices) return lastAdbStatus;
+    // 轮询期间 tracker 已推来更新 → 丢弃本次快照,以推送结果为准
+    if (adbTracker && adbTracker.connected && adbStatusSeq !== seqAtStart) return lastAdbStatus;
     return applyAdbDevices(devices);
   } catch (e) { return []; }
 }
@@ -3424,7 +3435,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // ADB status snapshot (realtime device list)
       case 'adb:getStatus':
-        return await pollAdbStatus();
+        return await pollAdbStatus(true);
 
       // Real exit (remote agent can stop the background service)
       case 'app:quit':
@@ -8115,7 +8126,7 @@ ipcMain.handle('startup:setConfig', async (event, next) => {
 
 // ── ADB status snapshot (Settings UI / status bar) ────────────────────
 ipcMain.handle('adb:getStatus', async () => {
-  return pollAdbStatus();
+  return pollAdbStatus(true);
 });
 
 // ============================================================
@@ -8412,7 +8423,9 @@ async function scanAndroidNetwork(options = {}) {
     log(`[AndroidScan] Scanning ${scanCount} IPs across ${subnetsToScan.length} subnet(s), timeout=${scanTimeout}ms`);
 
     // Scan all IPs concurrently with a limit
-    const concurrency = 50;
+    // 50 → 128:自动轮询时 /24 网段扫描从 ~24s 降到 ~6-8s,
+    // 否则"正在更新"提示几乎一直挂着,反而像卡住。
+    const concurrency = 128;
     for (const subnetInfo of subnetsToScan) {
       const ips = [];
       for (let i = subnetInfo.start; i <= subnetInfo.end; i++) {

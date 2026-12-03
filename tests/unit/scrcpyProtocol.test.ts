@@ -98,19 +98,29 @@ describe('scrcpy protocol — 控制消息字节布局', () => {
     expect(b.readUInt32BE(10)).toBe(0);
   });
 
-  it('INJECT_SCROLL_EVENT: 25 字节, scroll 为 s32', () => {
+  it('INJECT_SCROLL_EVENT: 21 字节, scroll 为 i16 定点(scrcpy 4.1)', () => {
     const b = proto.encodeScroll({
       x: 1, y: 2, width: 1280, height: 720, scrollX: -1, scrollY: 2, buttons: 0,
     });
-    expect(b.length).toBe(25);
+    expect(b.length).toBe(21);
     expect(b[0]).toBe(3);
     expect(b.readUInt32BE(1)).toBe(1);
     expect(b.readUInt32BE(5)).toBe(2);
     expect(b.readUInt16BE(9)).toBe(1280);
     expect(b.readUInt16BE(11)).toBe(720);
-    expect(b.readInt32BE(13)).toBe(-1);
-    expect(b.readInt32BE(17)).toBe(2);
-    expect(b.readInt32BE(21)).toBe(0);
+    // scroll / 16 归一化后写 i16 定点: -1 → -2048, 2 → 4096
+    expect(b.readInt16BE(13)).toBe(-2048);
+    expect(b.readInt16BE(15)).toBe(4096);
+    expect(b.readInt32BE(17)).toBe(0);
+  });
+
+  it('INJECT_SCROLL_EVENT: 滚动量按 [-16,16] 截断并写满量程定点', () => {
+    const max = proto.encodeScroll({ x: 0, y: 0, width: 1, height: 1, scrollX: 16, scrollY: 100 });
+    expect(max.readInt16BE(13)).toBe(0x7fff);
+    expect(max.readInt16BE(15)).toBe(0x7fff);
+    const min = proto.encodeScroll({ x: 0, y: 0, width: 1, height: 1, scrollX: -16, scrollY: -100 });
+    expect(min.readInt16BE(13)).toBe(-0x8000);
+    expect(min.readInt16BE(15)).toBe(-0x8000);
   });
 
   it('BACK_OR_SCREEN_ON / SET_DISPLAY_POWER / ROTATE_DEVICE', () => {
@@ -149,5 +159,10 @@ describe('scrcpy protocol — server 启动参数', () => {
   it('默认 h264 不显式下发', () => {
     const args = proto.buildServerArgs({ scid: '00000001' });
     expect(args.some(a => a.startsWith('video_codec='))).toBe(false);
+  });
+
+  it('多显示器电视显式下发 display_id', () => {
+    const args = proto.buildServerArgs({ scid: '00000001', displayId: 2 });
+    expect(args).toContain('display_id=2');
   });
 });

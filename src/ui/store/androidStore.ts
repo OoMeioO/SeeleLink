@@ -82,6 +82,8 @@ interface AndroidState {
   lanScanProgress: string;
   localIps: NetworkInterface[];
   scanning: boolean;
+  /** 进入页面/轮询时正在校验并刷新全部设备列表(USB + WiFi + 局域网发现) */
+  refreshingDevices: boolean;
   connecting: boolean;
   connectingId: string | null;
   error: string;
@@ -99,6 +101,8 @@ interface AndroidState {
   setRefreshInterval: (v: number) => void;
   toggleAutoScan: (on: boolean) => void;
   scanDevices: (quiet?: boolean) => Promise<void>;
+  /** 校验并刷新全部设备列表:adb 设备 + 局域网发现(进入页面/自动轮询共用) */
+  refreshDevices: (quiet?: boolean) => Promise<void>;
   handleLanDiscovery: () => Promise<void>;
   backgroundScan: () => Promise<void>;
   manualConnect: () => Promise<void>;
@@ -119,6 +123,11 @@ interface AndroidState {
 
 export const useAndroidStore = create<AndroidState>((set, get) => {
   const execAdb = async (args: string[]): Promise<string> => execAdbRaw(args);
+
+  // 投屏启动去重 + 代际:effect 在 streaming 变 true 前可能重复触发 startStream,
+  // 第二次会先 stop 掉第一次的 scrcpy server,导致编码器争用/连接异常。
+  const streamStarts = new Set<string>();
+  const streamEpoch = new Map<string, number>();
 
   async function getDeviceProperties(deviceId: string): Promise<Partial<AndroidDevice>> {
     try {
@@ -164,16 +173,24 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   // ── scrcpy 实时投屏 ─────────────────────────────────────────
   async function startStream(tabId: string) {
     const tab = get().tabs.find(t => t.id === tabId);
-    if (!tab || tab.connected === false || tab.streaming) return;
+    if (!tab || tab.connected === false || tab.streaming || streamStarts.has(tabId)) return;
     const api = window.electronAPI;
     if (!api?.androidStreamStart) return;
 
+    streamStarts.add(tabId);
+    const epoch = streamEpoch.get(tabId) || 0;
     try {
+      // TV 上 1080p60 / 8Mbps 容易触发 MediaCodec 异常,默认降到 720p30 / 4Mbps
       const r = await api.androidStreamStart(tab.deviceId, {
-        maxSize: 1920,
-        maxFps: 60,
-        videoBitRate: 8000000,
+        maxSize: 1280,
+        maxFps: 30,
+        videoBitRate: 4000000,
       });
+      // 启动期间用户关了实时/切走/设备掉线:把刚起来的会话停掉,不要回写 streaming
+      if ((streamEpoch.get(tabId) || 0) !== epoch) {
+        try { await api.androidStreamStop?.(tab.deviceId); } catch { /* ignore */ }
+        return;
+      }
       if (r.ok) {
         set(s => ({
           tabs: s.tabs.map(t => (t.id === tabId
@@ -188,15 +205,21 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
         }));
       }
     } catch (e: any) {
-      set(s => ({
-        tabs: s.tabs.map(t => (t.id === tabId
-          ? { ...t, streaming: false, streamError: e.message || '投屏启动失败' }
-          : t)),
-      }));
+      if ((streamEpoch.get(tabId) || 0) === epoch) {
+        set(s => ({
+          tabs: s.tabs.map(t => (t.id === tabId
+            ? { ...t, streaming: false, streamError: e.message || '投屏启动失败' }
+            : t)),
+        }));
+      }
+    } finally {
+      streamStarts.delete(tabId);
     }
   }
 
   async function stopStream(tabId: string) {
+    // 代际 +1:让还在启动中的 startStream 结果失效
+    streamEpoch.set(tabId, (streamEpoch.get(tabId) || 0) + 1);
     const tab = get().tabs.find(t => t.id === tabId);
     if (!tab) return;
     set(s => ({ tabs: s.tabs.map(t => (t.id === tabId ? { ...t, streaming: false } : t)) }));
@@ -367,37 +390,76 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     }
   }
 
-  /** 后台静默扫描(自动扫描调度用):不碰界面反馈状态,只更新发现结果 */
-  async function backgroundScan() {
-    if (lanScanBusy) return;
-    lanScanBusy = true;
+  // 进入页面 / 自动轮询:先跑 adb devices 校验 USB/WiFi,再扫局域网。
+  // 局域网扫描成功但无结果时 doLanScan 会清空旧列表,失联设备不会一直挂着。
+  // 并发调用共享同一次刷新;refreshingDevices 让侧栏显示"正在更新"小圈。
+  let refreshInFlight: Promise<void> | null = null;
+  async function refreshDevices(quiet = false) {
+    if (!quiet) set({ error: '' });
+    set({ refreshingDevices: true });
+    if (!refreshInFlight) {
+      refreshInFlight = (async () => {
+        try {
+          await scanDevices(true);
+          await doLanScan(true);
+        } finally {
+          refreshInFlight = null;
+        }
+      })();
+    }
     try {
-      await doLanScan(true);
+      await refreshInFlight;
     } finally {
-      lanScanBusy = false;
+      set({ refreshingDevices: false });
     }
   }
 
-  // 连接网络设备(设备项按钮 / 手动 IP 都走这里)
+  /** 后台轮询(自动扫描调度用):与进入页面同一套校验,失败不弹错误 */
+  async function backgroundScan() {
+    await refreshDevices(true);
+  }
+
+  // 连接设备:USB 直接用 adb serial,网络设备先 adb connect
   async function connect(device: AndroidDevice) {
+    const isUsb = device.type === 'usb';
     const ip = device.ip;
     const port = device.port || 5555;
-    if (!ip) { set({ error: '设备没有 IP 地址' }); return; }
+    const deviceId = isUsb ? device.id : (ip ? `${ip}:${port}` : '');
+    if (!deviceId) { set({ error: '设备没有 IP 地址' }); return; }
 
-    set({ connecting: true, connectingId: `${ip}:${port}`, error: '' });
+    // 已经开过这个设备的会话 → 直接切过去,不要重复开 tab
+    const existing = get().tabs.find(t => t.deviceId === deviceId);
+    if (existing) {
+      set({ activeTabId: existing.id, error: '' });
+      return;
+    }
+
+    set({ connecting: true, connectingId: deviceId, error: '' });
 
     try {
-      await execAdb(['connect', `${ip}:${port}`]);
-      await new Promise(r => setTimeout(r, 1000));
-      const output = await execAdb(['devices', '-l']);
-
-      const deviceId = `${ip}:${port}`;
-      if (!output.includes(deviceId)) {
-        throw new Error('连接失败，请确认设备已开启无线ADB');
+      if (isUsb) {
+        // USB 设备没有 IP,不能走 adb connect;确认 adb 里是 device 状态即可
+        const output = await execAdb(['devices', '-l']);
+        const line = output.split('\n').find(l => l.trim().split(/\s+/)[0] === deviceId);
+        const state = line ? line.trim().split(/\s+/)[1] : '';
+        if (state !== 'device') {
+          throw new Error(state === 'unauthorized'
+            ? 'USB 设备未授权，请在电视上允许 USB 调试'
+            : 'USB 设备未连接或已离线，请检查数据线');
+        }
+      } else {
+        await execAdb(['connect', deviceId]);
+        await new Promise(r => setTimeout(r, 1000));
+        const output = await execAdb(['devices', '-l']);
+        if (!output.includes(deviceId)) {
+          throw new Error('连接失败，请确认设备已开启无线ADB');
+        }
       }
 
       const props = await getDeviceProperties(deviceId);
-      const deviceFull: AndroidDevice = { id: deviceId, type: 'network', ip, port, status: 'connected', ...props };
+      const deviceFull: AndroidDevice = isUsb
+        ? { ...device, status: 'connected', ...props }
+        : { id: deviceId, type: 'network', ip, port, status: 'connected', ...props };
 
       // 从发现列表移除已连接的设备
       set(s => ({ lanDiscoveredDevices: s.lanDiscoveredDevices.filter(d => d.id !== deviceId) }));
@@ -433,8 +495,8 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   function disconnectTab(tabId: string) {
     const s = get();
     const tab = s.tabs.find(t => t.id === tabId);
-    // 停掉实时投屏(先停流再删 tab)
-    if (tab?.streaming) stopStream(tabId);
+    // 停掉实时投屏(先停流再删 tab);streaming 还是启动中也要停,避免迟到的启动结果回写
+    if (tab) stopStream(tabId);
     // 后端会话注册断开(WebBridge 同步),本地 execAdb 连接不在后端跟踪
     try {
       if (tab && window.electronAPI?.androidDisconnect) window.electronAPI.androidDisconnect(tab.id);
@@ -476,10 +538,12 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     lanScanProgress: '',
     localIps: [],
     scanning: false,
+    refreshingDevices: false,
     connecting: false,
     connectingId: null,
     error: '',
-    autoScan: localStorage.getItem('seelelink-adb-autoscan') === '1',
+    // 默认开启自动扫描;只有用户显式关过('0')才保持关闭
+    autoScan: localStorage.getItem('seelelink-adb-autoscan') !== '0',
     manualIp: '',
 
     // 会话区初始
@@ -497,6 +561,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     },
 
     scanDevices,
+    refreshDevices,
     handleLanDiscovery,
     backgroundScan,
     manualConnect,

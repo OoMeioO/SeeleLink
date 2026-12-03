@@ -67,6 +67,7 @@ function buildServerArgs(opts = {}) {
     videoBitRate = 0,
     videoCodec = 'h264',
     logLevel = 'info',
+    displayId,
   } = opts;
 
   const args = [
@@ -80,6 +81,11 @@ function buildServerArgs(opts = {}) {
   if (maxFps > 0) args.push(`max_fps=${maxFps}`);
   if (videoBitRate > 0) args.push(`video_bit_rate=${videoBitRate}`);
   if (videoCodec && videoCodec !== 'h264') args.push(`video_codec=${videoCodec}`);
+  // 多显示器电视(内置屏 + HDMI):默认 display 0 可能处于 OFF,画面全黑。
+  // 由上层探测当前 ON 的显示 id,显式传给 scrcpy server。
+  if (displayId !== undefined && displayId !== null && Number.isFinite(Number(displayId))) {
+    args.push(`display_id=${Number(displayId)}`);
+  }
   return args;
 }
 
@@ -186,18 +192,35 @@ function encodeKey(msg) {
   return buf;
 }
 
-/** INJECT_SCROLL_EVENT (type 3), 25 字节, 大端 */
+/**
+ * INJECT_SCROLL_EVENT (type 3), 21 字节, 大端
+ *
+ * scrcpy 4.1 的 scroll 是 **16 位定点数**, 不是 32 位整数:
+ *   app/src/control_msg.c: hscroll_norm = hscroll / 16; sc_float_to_i16fp()
+ *   server/ControlMessageReader.java: i16FixedPointToFloat(readShort()) * 16
+ * 之前写成 25 字节(u32 scrollX/scrollY)会让 server 多读 4 个字节,
+ * 下一条消息类型错位成 128 → "Unknown event type: 128" 并断开投屏。
+ */
+function floatToI16FixedPoint(n) {
+  if (n >= 1) return 0x7fff;
+  if (n <= -1) return -0x8000;
+  return Math.round(n * 0x8000);
+}
+
 function encodeScroll(msg) {
   const { x, y, width, height, scrollX = 0, scrollY = 0, buttons = 0 } = msg;
-  const buf = Buffer.alloc(25);
+  const buf = Buffer.alloc(21);
   let o = 0;
   buf.writeUInt8(3, o); o += 1;
   buf.writeUInt32BE(toU32(x), o); o += 4;
   buf.writeUInt32BE(toU32(y), o); o += 4;
   buf.writeUInt16BE(clamp(width, 0, 0xffff), o); o += 2;
   buf.writeUInt16BE(clamp(height, 0, 0xffff), o); o += 2;
-  buf.writeInt32BE(scrollX | 0, o); o += 4;
-  buf.writeInt32BE(scrollY | 0, o); o += 4;
+  // scrcpy 接受 [-16, 16] 的滚动量, 内部按 [-1,1] 归一化后写 i16 定点
+  const h = clamp(Number(scrollX) / 16, -1, 1);
+  const v = clamp(Number(scrollY) / 16, -1, 1);
+  buf.writeInt16BE(floatToI16FixedPoint(h), o); o += 2;
+  buf.writeInt16BE(floatToI16FixedPoint(v), o); o += 2;
   buf.writeInt32BE(buttons | 0, o); o += 4;
   return buf;
 }

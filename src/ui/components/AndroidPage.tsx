@@ -75,7 +75,8 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
     const shouldStream = visible && liveEnabled && activeTab.connected !== false;
     if (shouldStream && !activeTab.streaming && !activeTab.streamError) {
       startStream(activeTab.id);
-    } else if (!shouldStream && activeTab.streaming) {
+    } else if (!shouldStream) {
+      // 包括"启动中还没变 streaming"的情况:stopStream 会让这次启动结果失效
       stopStream(activeTab.id);
     }
   }, [activeTab?.id, activeTab?.connected, activeTab?.streaming, activeTab?.streamError, visible, liveEnabled, startStream, stopStream]);

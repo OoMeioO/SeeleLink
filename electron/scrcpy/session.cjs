@@ -21,6 +21,11 @@ const proto = require('./protocol.cjs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// scrcpy 只在画面变化时发帧:静止画面(电视停在同一个界面)可能几十秒甚至
+// 几分钟没有任何数据。30s 读超时会把健康会话误杀成"连接异常",所以只保留
+// 一个很长的空闲兜底;真正的断线由 socket close/error 立即感知。
+const VIDEO_IDLE_TIMEOUT = 10 * 60 * 1000;
+
 function withTimeout(promise, ms, message) {
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -40,6 +45,35 @@ function execAdb(adbPath, args, timeout = 20000) {
       }
     });
   });
+}
+
+/**
+ * 多显示器电视(如内置屏 + HDMI)上,display 0 可能是 OFF,
+ * 直接抓 display 0 会得到全黑/无帧。这里从 dumpsys display 里
+ * 找第一个 state=ON 且非 VIRTUAL 的显示 id;找不到就回退 undefined(display 0)。
+ */
+function parseActiveDisplay(out) {
+  const blocks = String(out || '').split(/\n\s{2}Display \d+:/).slice(1);
+  const list = [];
+  for (const block of blocks) {
+    const idM = /mDisplayId=(\d+)/.exec(block);
+    const infoM = /mBaseDisplayInfo=DisplayInfo\{[^\n]*?\bstate (ON|OFF|UNKNOWN)[^\n]*?\btype (INTERNAL|EXTERNAL|VIRTUAL)/.exec(block);
+    if (idM && infoM) list.push({ id: Number(idM[1]), state: infoM[1], type: infoM[2] });
+  }
+  const active = list.find((c) => c.state === 'ON' && c.type !== 'VIRTUAL') || list.find((c) => c.state === 'ON');
+  return active ? active.id : undefined;
+}
+
+async function detectActiveDisplay(adbPath, serial, log) {
+  try {
+    const out = await execAdb(adbPath, ['-s', serial, 'shell', 'dumpsys', 'display'], 15000);
+    const id = parseActiveDisplay(out);
+    if (id !== undefined) log('active display', id);
+    return id;
+  } catch (e) {
+    log('detect display failed:', e.message);
+    return undefined;
+  }
 }
 
 /**
@@ -242,8 +276,10 @@ class ScrcpySession extends EventEmitter {
         const reader = new ByteReader(socket);
         try {
           // dummy byte: adb forward 的本地连接会立即成功, 收到它才说明
-          // 真的连到了设备端的 scrcpy server。
-          await withTimeout(reader.read(1), 800, 'dummy byte timeout');
+          // 真的连到了设备端的 scrcpy server。TV 上 app_process 启动较慢,
+          // 800ms 偶尔不够会导致误重连(第二次连接可能被当成 control),
+          // 这里放宽到 2s;整体仍有 15s 的重试窗口。
+          await withTimeout(reader.read(1), 2000, 'dummy byte timeout');
           this._log('video socket ready');
           return { socket, reader };
         } catch (e) {
@@ -274,7 +310,7 @@ class ScrcpySession extends EventEmitter {
   async _loop() {
     try {
       for (;;) {
-        const header = await this._readVideo(12, 30000);
+        const header = await this._readVideo(12, VIDEO_IDLE_TIMEOUT);
         const pkt = proto.parsePacketHeader(header);
         if (pkt.type === 'session') {
           this._log('session', pkt.width + 'x' + pkt.height);
@@ -311,6 +347,11 @@ class ScrcpySession extends EventEmitter {
     }
 
     await this._ensureServer();
+    // 未显式指定 display_id 时,自动选当前 ON 的显示(USB TV 的 display 0 可能关着)
+    if (this.options.displayId === undefined) {
+      const displayId = await detectActiveDisplay(this.adbPath, this.serial, this._log);
+      if (displayId !== undefined) this.options.displayId = displayId;
+    }
     this.forwardPort = await this._forward();
     this._spawnServer();
 
@@ -437,6 +478,9 @@ class ScrcpyManager {
         videoBitRate: Number(options.videoBitRate) || 0,
         videoCodec: options.videoCodec || 'h264',
         logLevel: options.logLevel || 'info',
+        displayId: options.displayId !== undefined && options.displayId !== null
+          ? Number(options.displayId)
+          : undefined,
       },
       log: this.log,
     });

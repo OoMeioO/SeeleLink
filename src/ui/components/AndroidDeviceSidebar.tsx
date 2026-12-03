@@ -33,6 +33,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const lanScanProgress = useAndroidStore(s => s.lanScanProgress);
   const localIps = useAndroidStore(s => s.localIps);
   const scanning = useAndroidStore(s => s.scanning);
+  const refreshingDevices = useAndroidStore(s => s.refreshingDevices);
   const connecting = useAndroidStore(s => s.connecting);
   const connectingId = useAndroidStore(s => s.connectingId);
   const error = useAndroidStore(s => s.error);
@@ -42,14 +43,15 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const setManualIp = useAndroidStore(s => s.setManualIp);
   const toggleAutoScan = useAndroidStore(s => s.toggleAutoScan);
   const scanDevices = useAndroidStore(s => s.scanDevices);
+  const refreshDevices = useAndroidStore(s => s.refreshDevices);
   const handleLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
   const backgroundScan = useAndroidStore(s => s.backgroundScan);
   const manualConnect = useAndroidStore(s => s.manualConnect);
   const connect = useAndroidStore(s => s.connect);
 
-  // ── 自动扫描:开启即扫一次,后台静默(不闪按钮/进度条);完成后按结果自调度
-  // (有设备 30s / 无设备 5s),扫描结果成功替换、失败保留,所以设备会一直显示
-  // 直到确认不可达(成功空结果)才清除。 ──
+  // ── 自动扫描:开启即扫一次,轮询时标题旁显示小圈(不闪主按钮/进度条);
+  // 完成后按结果自调度(有设备 30s / 无设备 5s),扫描结果成功替换、失败保留,
+  // 所以设备会一直显示直到确认不可达(成功空结果)才清除。 ──
   useEffect(() => {
     if (!autoScan) return;
     let cancelled = false;
@@ -81,15 +83,44 @@ export const AndroidDeviceSidebar: React.FC = () => {
     };
   }, [scanDevices]);
 
-  // 初始加载:本机 IP + 设备列表
+  // 兜底轮询:tracker 长连接漏推/僵死时,每 3s 拉一次主进程快照。
+  // 只有设备集合或状态变化才重新跑 scanDevices,避免无谓的 adb 调用。
+  useEffect(() => {
+    const api = window.electronAPI as any;
+    if (!api?.adbGetStatus) return;
+    let cancelled = false;
+    let lastKey: string | null = null;
+    const tick = async () => {
+      try {
+        const devices = await api.adbGetStatus();
+        if (cancelled) return;
+        const key = (Array.isArray(devices) ? devices : [])
+          .map((d: any) => `${d.id}/${d.state}`)
+          .join('|');
+        // 首次快照由进入页面的 refreshDevices 负责,这里只记录基线
+        if (lastKey === null) { lastKey = key; return; }
+        if (key !== lastKey) {
+          lastKey = key;
+          scanDevices(true).catch(() => { /* ignore */ });
+        }
+      } catch { /* ignore */ }
+    };
+    const timer = setInterval(tick, 3000);
+    tick();
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [scanDevices]);
+
+  // 初始加载 / 每次进入 Android 页面:本机 IP + 全量校验设备列表。
+  // 不依赖自动扫描开关:进入页面先检查一遍当前显示的设备,失效的会被替换/清空,
+  // 然后自动轮询再按结果继续刷新。
   useEffect(() => {
     try {
       window.electronAPI?.androidGetLocalIp?.().then(r => {
         if (r.ok && r.ips) useAndroidStore.setState({ localIps: r.ips });
       }).catch(() => { /* ignore */ });
     } catch { /* ignore */ }
-    scanDevices().catch(() => { /* ignore */ });
-  }, [scanDevices]);
+    refreshDevices().catch(() => { /* ignore */ });
+  }, [refreshDevices]);
 
   const discoveredCount = lanDiscoveredDevices.filter(d => d.status === 'discovered').length;
   const unauthorizedCount = lanDiscoveredDevices.filter(d => d.status === 'unauthorized').length;
@@ -152,7 +183,15 @@ export const AndroidDeviceSidebar: React.FC = () => {
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       {/* 标题栏(与 SSH 一致的 16px 左右内边距) */}
       <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
-        <span style={styles.sidebarTitle}>Android</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <span style={styles.sidebarTitle}>Android</span>
+          {refreshingDevices && (
+            <Loader
+              size={12}
+              style={{ animation: 'spin 1s linear infinite', color: colors.primary, flexShrink: 0 }}
+            />
+          )}
+        </div>
         <button style={styles.buttonAdd} onClick={() => setManualIpOpen(o => !o)} title="手动IP连接">
           <Plus size={13} style={{ verticalAlign: 'middle' }} /> {manualIpOpen ? '收起' : '手动IP'}
         </button>
@@ -180,12 +219,20 @@ export const AndroidDeviceSidebar: React.FC = () => {
           >
             <RefreshCw size={12} style={{ verticalAlign: 'middle' }} /> {scanning ? '...' : '刷新 adb'}
           </button>
-          <label title="自动扫描:无设备 5 秒 / 有设备 60 秒" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
+          <label title="自动扫描:无设备 5 秒 / 有设备 30 秒;扫描时标题旁会显示小圈" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
             <input type="checkbox" checked={autoScan} onChange={e => toggleAutoScan(e.target.checked)} style={{ margin: 0 }} />
             自动扫描
           </label>
         </div>
       </div>
+
+      {/* 更新提示:进入页面 / 自动轮询时显示,明确告诉用户列表正在刷新 */}
+      {refreshingDevices && !lanScanning && (
+        <div style={{ padding: '4px 12px', borderBottom: `1px solid ${colors.border}`, fontSize: 11, color: colors.primary, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <Loader size={11} style={{ animation: 'spin 1s linear infinite' }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>正在更新设备列表...</span>
+        </div>
+      )}
 
       {/* 本机 IP */}
       {localIps.length > 0 && (
@@ -258,7 +305,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
         )}
 
         {/* 空态 */}
-        {usbDevices.length === 0 && networkDevices.length === 0 && lanDiscoveredDevices.length === 0 && !scanning && !lanScanning && (
+        {usbDevices.length === 0 && networkDevices.length === 0 && lanDiscoveredDevices.length === 0 && !scanning && !lanScanning && !refreshingDevices && (
           <div style={{ textAlign: 'center', color: colors.textTertiary, padding: '24px 16px' }}>
             <Smartphone size={36} style={{ marginBottom: 10, opacity: 0.4 }} />
             <div style={{ fontSize: 13, marginBottom: 4, color: colors.textSecondary }}>未发现设备</div>
