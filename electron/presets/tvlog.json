@@ -1,0 +1,23 @@
+{
+  "id": "pull-tvlog",
+  "name": "拉取电视日志",
+  "description": "从设备拉回电视日志(su 0 cat)到本地",
+  "category": "tvlog",
+  "icon": "archive",
+  "inputs": [
+    { "key": "outDir", "label": "保存目录 (留空=默认 ~/.seelelink/logs)", "type": "text", "default": "" }
+  ],
+  "variants": [
+    {
+      "id": "adb-pull-tvlog",
+      "label": "ADB su 0 cat",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["su", "0", "cat", "/data/system/log/log.txt"], "name": "取 log.txt" },
+        { "action": "wait", "ms": "500", "name": "等待" },
+        { "action": "adb", "args": ["su", "0", "cat", "/data/system/log/log.txt.1"], "name": "取 log.txt.1" }
+      ]
+    }
+  ]
+}

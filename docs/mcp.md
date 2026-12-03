@@ -1,0 +1,291 @@
+# MCP Server Reference
+
+> **Last updated:** 2026-12-02 (内容与代码有出入,以"与代码对齐说明"为准)
+> **Port:** `9381` (HTTP + SSE)
+> **Protocol:** JSON-RPC 2.0 over HTTP POST
+
+## 与代码对齐说明(2026-12-02)
+
+- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 **94** 个)。
+- **本文下方表格是旧版常用工具表,不是完整清单**;缺失/改名以 `generated-api-inventory.md` 为准。
+- **改名/更正**:串口执行工具实际为 `serial_send`(文档写作 serial_execute);任意 adb 工具为 `exec_adb`(文档写作 android_execute_adb);截图工具为 `android_screenshot` 等。
+- **未实现工具**:`window_get_debug_state`、`control_mouse_doubleclick`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme/app_save_connection/app_delete_connection` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
+- **新增读输出工具**:`ps_read_output` / `cmd_read_output` / `ssh_read_output` / `serial_read_output` / `ws_read_output`(执行命令后用它们取回终端输出),以及 `window_bounds` / `window_switch_tab` / `android_*` 9 条 / `app_open_and_connect` / `app_debug_iframes`。
+- **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;绑定非回环地址时**必须**配置 token。未设置 token 的 MCP 仅允许回环地址,且浏览器 Origin 仅允许 localhost/127.0.0.1。
+- **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings → MCP Server 勾选启用(或直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`)。
+- **macOS**:鼠标/键盘自动化工具返回 `当前平台未实现桌面自动化`;截图类工具仍可用。
+
+## Overview
+
+SeeleLink acts as an MCP (Model Context Protocol) server, allowing AI tools like OpenClaw and Claude Desktop to call its tools via MCP.
+
+**Endpoint:** `http://127.0.0.1:9381/` (POST), `http://127.0.0.1:9381/mcp` (SSE)
+**Health:** `http://127.0.0.1:9381/health`
+
+## Configuration
+
+### Enable MCP Server
+
+1. 打开 SeeleLink → Settings → MCP Server
+2. 勾选「启用」,填写 host / port(默认 `127.0.0.1:9381`)与可选 token
+3. 点「保存」(保存即重启生效,另有「重启服务」按钮)
+4. 也可直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`
+
+### OpenClaw Configuration
+
+Add to `~/.openclaw/config.json`:
+
+```json
+{
+  "mcpServers": {
+    "SeeleLink": {
+      "url": "http://127.0.0.1:9381/"
+    }
+  }
+}
+```
+
+Or use the **Settings → OpenClaw → Copy Config** button.
+
+---
+
+## MCP Tools (96 total)
+
+Tools use `snake_case` naming. Arguments are passed as an object.
+
+### Session / Connection Management
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `list_connections` | — | `[{type,id},...]` | List active connections |
+| `ps_connect` | `{id:string}` | — | Connect PowerShell session |
+| `ps_execute` | `{id,command}` | string | Execute PowerShell command |
+| `ps_disconnect` | `{id}` | — | Disconnect PowerShell |
+| `cmd_connect` | `{id}` | — | Connect CMD/Bash session |
+| `cmd_execute` | `{id,command}` | string | Execute CMD/Bash command |
+| `cmd_disconnect` | `{id}` | — | Disconnect CMD/Bash |
+| `ssh_connect` | `{id,host,username,password}` | — | Connect SSH |
+| `ssh_execute` | `{id,command}` | string | Execute SSH command |
+| `ssh_disconnect` | `{id}` | — | Disconnect SSH |
+| `serial_connect` | `{id,port,baudRate?}` | — | Connect serial port |
+| `serial_execute` | `{id,data,newline?}` | string | Send data to serial |
+| `serial_disconnect` | `{id}` | — | Disconnect serial |
+| `serial_list` | — | `string[]` | List COM ports |
+| `ws_connect` | `{id,url}` | — | Connect WebSocket |
+| `ws_send` | `{id,data}` | — | Send to WebSocket |
+| `ws_disconnect` | `{id}` | — | Disconnect WebSocket |
+
+### Window Control (SeeleLink app)
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `window_minimize` | — | — | Minimize window |
+| `window_maximize` | — | — | Maximize/restore window |
+| `window_close` | — | — | Close window (closes app) |
+| `window_is_maximized` | — | `boolean` | Check if maximized |
+| `window_start_debug` | — | — | Start debug mode |
+| `window_stop_debug` | — | — | Stop debug mode |
+| `window_get_debug_state` | — | object | Get debug state |
+| `window_capture` | — | `{png}` | Capture window as PNG |
+| `window_click` | `{x,y,button?}` | `{absX,absY}` | Click at window-relative coords |
+| `window_move_mouse` | `{x,y}` | `{absX,absY}` | Move cursor to window-relative coords |
+| `window_send_keys` | `{keys:string[]}` | — | Send keys (e.g. `["Ctrl","a"]`) |
+| `window_capture_get_config` | — | `{mode}` | Get capture config |
+| `window_capture_set_config` | `{mode}` | — | Set capture mode |
+
+### Mouse Control (absolute screen coordinates)
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `control_mouse_position` | — | `{x,y}` | Get cursor position |
+| `control_mouse_move` | `{x,y}` | — | Move cursor to absolute coords |
+| `control_mouse_click` | `{x,y,button?}` | — | Click at absolute coords |
+| `control_mouse_doubleclick` | `{x,y}` | — | Double-click |
+| `control_mouse_drag` | `{fromX,fromY,toX,toY}` | — | Drag operation |
+
+### Keyboard Control (absolute screen coordinates)
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `control_keyboard_type` | `{text}` | — | Type text |
+| `control_keyboard_press` | `{key}` | — | Press single key |
+| `control_keyboard_press_keys` | `{keys}` | — | Press key combination |
+| `control_keyboard_copy` | — | — | Send Ctrl+C |
+| `control_keyboard_paste` | — | — | Send Ctrl+V |
+| `control_keyboard_cut` | — | — | Send Ctrl+X |
+| `control_keyboard_select_all` | — | — | Send Ctrl+A |
+
+### Screen Capture (full system screen)
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `control_screen_capture` | — | `{base64,width,height,...}` | Full screen capture |
+| `control_screen_capture_region` | `{x,y,width,height}` | `{base64,...}` | Capture region |
+| `control_screen_capture_window` | `{bounds:{x,y,w,h}}` | `{base64,...}` | Capture window region |
+| `control_screen_capture_and_save` | `{path,format?}` | — | Save to file |
+| `control_screen_list` | — | `Screen[]` | List all screens |
+| `control_screen_bring_to_foreground` | — | — | Bring window to front |
+
+### Debug Log
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `control_debug_get_logs` | `{filter?}` | `Log[]` | Get recent logs |
+| `control_debug_get_stats` | — | `{total,counts}` | Get log stats |
+| `control_debug_clear` | — | — | Clear logs |
+| `control_debug_set_level` | `{level}` | — | Set log level |
+| `control_debug_export` | `{format?}` | string | Export logs |
+
+### Android
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `android_devices` | — | `{devices:[],error?}` | List ADB devices |
+| `android_scan_network` | `{timeout?}` | `Device[]` | Scan for Android devices |
+| `android_get_local_ip` | — | string | Get local IP address |
+| `android_get_local_ip_for_target` | `{targetIp}` | string | Get local IP for target |
+| `android_execute_adb` | `{args}` | string | Execute ADB command |
+| `android_adb_screenshot` | `{deviceId?}` | `{base64}` | Take ADB screenshot |
+
+### App State
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `app_get_state` | — | object | Get app state |
+| `app_get_info` | — | object | Get app metadata |
+| `app_get_connections` | — | `SavedConn[]` | Get saved connections |
+| `app_send_text` | `{text}` | — | Send text to focused terminal |
+| `app_focus_tab` | `{tabId}` | — | Focus a tab |
+| `app_get_focus` | — | object | Get focus info |
+| `app_get_theme` | — | string | Get current theme |
+| `app_set_theme` | `{theme}` | — | Set theme (`dark`\|`light`) |
+| `app_get_zoom` | — | number | Get zoom level |
+| `app_set_zoom` | `{zoom}` | — | Set zoom (percent) |
+| `app_get_color_scheme` | — | string | Get color scheme |
+| `app_set_color_scheme` | `{scheme}` | — | Set color scheme |
+| `app_save_connection` | `{connection}` | — | Save a connection |
+| `app_delete_connection` | `{id}` | — | Delete a connection |
+
+### Config
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `control_api_get_config` | — | object | Get Control API config |
+| `control_api_set_config` | `{config}` | — | Set Control API config |
+| `control_api_find_available_port` | `{host}` | `{port}` | Find available port |
+| `mcp_api_get_config` | — | object | Get MCP config |
+| `mcp_api_set_config` | `{config}` | — | Set MCP config |
+| `mcp_api_find_available_port` | `{host}` | `{port}` | Find available port |
+
+### Session Log
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `log_get_config` | — | object | Get log config |
+| `log_set_config` | `{enabled?,path?}` | — | Set log config |
+| `log_get_dir` | — | string | Get log directory |
+| `log_open_folder` | — | — | Open log folder |
+
+### Plugin
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `plugin_list` | — | `Plugin[]` | List all plugins |
+| `plugin_get` | `{pluginId}` | `Plugin\|null` | Get plugin info |
+| `plugin_enable` | `{pluginId}` | — | Enable a plugin |
+| `plugin_disable` | `{pluginId}` | — | Disable a plugin |
+| `plugin_uninstall` | `{pluginId}` | — | Uninstall a plugin |
+| `plugin_open_folder` | — | — | Open plugin folder |
+
+### Dialog
+
+| Tool | Arguments | Returns | Description |
+|------|-----------|--------|------------|
+| `dialog_open_directory` | — | `string\|null` | Open directory picker |
+
+---
+
+## JSON-RPC 2.0 Format
+
+### Request (POST)
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "window_get_bounds",
+    "arguments": {}
+  }
+}
+```
+
+### Response
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [{ "type": "text", "text": "..." }]
+  }
+}
+```
+
+### Error
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "error": { "code": -32600, "message": "Invalid request" }
+}
+```
+
+---
+
+## Health Check
+
+```bash
+curl http://127.0.0.1:9381/health
+# -> {"status":"ok"}
+```
+
+---
+
+## cURL Examples
+
+```bash
+# Health check
+curl http://127.0.0.1:9381/health
+
+# List tools
+curl -X POST http://127.0.0.1:9381/ \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+
+# Call a tool
+curl -X POST http://127.0.0.1:9381/ \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"window_is_maximized","arguments":{}}}'
+```
+
+---
+
+## OpenClaw Usage
+
+```javascript
+// Window control
+const bounds = await mcpSeeleLink.window_get_bounds();
+await mcpSeeleLink.window_click({ x: 80, y: 50 });
+
+// Mouse automation
+await mcpSeeleLink.control_mouse_click({ x: 100, y: 100 });
+
+// SSH
+await mcpSeeleLink.ssh_connect({ id: 'prod', host: '192.0.2.10', username: 'admin', password: '<password>' });
+const result = await mcpSeeleLink.ssh_execute({ id: 'prod', command: 'ls -la' });
+```

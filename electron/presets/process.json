@@ -1,0 +1,39 @@
+{
+  "id": "control-process",
+  "name": "进程控制",
+  "description": "管理设备常驻进程 (ps / 强停 / 重启)",
+  "category": "tvlog",
+  "icon": "cpu",
+  "inputs": [
+    { "key": "process", "label": "进程名", "type": "text", "default": "com.example.app" }
+  ],
+  "variants": [
+    {
+      "id": "adb-ps",
+      "label": "ADB ps",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ps", "-A", "|", "grep", "{process}"], "name": "查进程" }
+      ]
+    },
+    {
+      "id": "adb-kill-process",
+      "label": "ADB ctl.stop (防守护复活)",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ctl.stop", "{process}"], "name": "ctl.stop" }
+      ]
+    },
+    {
+      "id": "adb-start-process",
+      "label": "ADB ctl.start",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "ctl.start", "{process}"], "name": "ctl.start" }
+      ]
+    }
+  ]
+}
