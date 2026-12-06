@@ -1,6 +1,6 @@
 # 自动生成的 API 清单(勿手改)
 
-> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-02。
+> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-06。
 > 修改命令/工具后请重跑: `node scripts/gen-api-inventory.cjs`
 
 ## Control API 命令(126)
@@ -134,28 +134,42 @@ ws:disconnect
 ws:send
 ```
 
-## MCP 工具(94)
+## MCP 工具(162)
 
 ```
+adb_bridge_start
+adb_bridge_start_server
+adb_bridge_status
+adb_bridge_stop
+adb_bridge_tunnel_status
+adb_get_status
 android_connect
 android_devices
 android_disconnect
 android_get_local_ip
+android_get_local_ip_for_target
 android_hierarchy
 android_key
 android_pageinfo
 android_scan_network
 android_screenshot
+android_stream_control
+android_stream_start
+android_stream_status
+android_stream_stop
 android_swipe
 android_tap
 android_text
 app_debug_iframes
+app_delete_connection
 app_focus_tab
+app_get_capabilities
 app_get_connections
 app_get_focus
 app_get_info
 app_get_state
 app_open_and_connect
+app_save_connection
 app_send_text
 cmd_connect
 cmd_disconnect
@@ -164,7 +178,10 @@ cmd_read_output
 control_api_find_available_port
 control_api_get_config
 control_api_set_config
+control_debug_clear
 control_debug_export
+control_debug_get_logs
+control_debug_get_stats
 control_debug_set_level
 control_keyboard_copy
 control_keyboard_cut
@@ -174,22 +191,58 @@ control_keyboard_press_keys
 control_keyboard_select_all
 control_keyboard_type
 control_mouse_click
+control_mouse_double_click
 control_mouse_drag
 control_mouse_move
 control_mouse_position
+control_platform_info
 control_screen_bring_to_foreground
 control_screen_capture
 control_screen_capture_region
 control_screen_capture_window
 control_screen_list
+device_command
+device_display_image
+device_display_plug
+device_ftp_list
+device_list
+device_serial_close
+device_serial_list
+device_serial_open
+device_serial_write
+device_status
+device_udisk_eject
+device_udisk_mount
 dialog_open_directory
 exec_adb
+ftp_cancel
+ftp_connect
+ftp_cwd
+ftp_delete
+ftp_disconnect
+ftp_download
+ftp_list
+ftp_mkdir
+ftp_pwd
+ftp_upload
 ir_load
 ir_save
+irboard_connect
+irboard_disconnect
+irboard_list
+irboard_send
+irboard_send_raw
 list_connections
 log_get_config
 log_get_dir
 log_open_folder
+log_session_cleanup
+log_session_config
+log_session_delete
+log_session_list
+log_session_open
+log_session_start
+log_session_stop
 log_set_config
 mcp_api_find_available_port
 mcp_api_get_config
@@ -199,6 +252,8 @@ plugin_enable
 plugin_get
 plugin_list
 plugin_uninstall
+presets_get
+presets_list
 ps_connect
 ps_disconnect
 ps_execute
@@ -208,10 +263,21 @@ serial_disconnect
 serial_list
 serial_read_output
 serial_send
+shell_show_item_in_folder
 ssh_connect
 ssh_disconnect
 ssh_execute
 ssh_read_output
+startup_get_config
+startup_set_config
+update_check
+update_download
+update_get_state
+update_install
+web_bridge_get_config
+web_bridge_regenerate_token
+web_bridge_set_enabled
+web_bridge_set_token
 window_bounds
 window_capture
 window_capture_get_config
@@ -219,6 +285,8 @@ window_capture_set_config
 window_click
 window_close
 window_get_bounds
+window_hide
+window_is_fullscreen
 window_is_maximized
 window_maximize
 window_minimize

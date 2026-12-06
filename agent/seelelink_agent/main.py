@@ -1,0 +1,163 @@
+"""Agent entry point: wires the registry, HTTP server and discovery beacon."""
+
+import argparse
+import json
+import logging
+import os
+import signal
+import socket
+import sys
+import time
+
+from . import __version__
+from .core.auth import Auth
+from .core.config import load_config, setup_logging
+from .core.discovery import DiscoveryBeacon
+from .core.registry import Registry
+from .core.server import AgentServer
+
+from .backends.display.x3_fb import X3FbDisplay
+from .backends.display.x11_fullscreen import X11FullscreenDisplay
+from .backends.ftp.server import FtpServerBackend
+from .backends.serial.tty_bridge import SerialBridgeBackend
+from .backends.usb.configfs import UsbGadgetBackend
+
+LOG = logging.getLogger("seelelink_agent")
+
+BACKEND_CLASSES = [
+    X3FbDisplay,
+    X11FullscreenDisplay,
+    UsbGadgetBackend,
+    SerialBridgeBackend,
+    FtpServerBackend,
+]
+
+
+class Agent:
+    def __init__(self, config):
+        self.config = config
+        self.started_at = time.time()
+        self.auth = Auth(
+            token=config.get("token"),
+            allow_remote_without_token=bool(config.get("allow_remote_without_token", True)),
+        )
+        self.registry = Registry(config, BACKEND_CLASSES, publisher=self.broadcast)
+        self.server = AgentServer(self, config, self.auth)
+        self.discovery = None
+        if config.get("discovery"):
+            self.discovery = DiscoveryBeacon(config, self.status)
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self):
+        self.server.start()
+        if self.discovery:
+            self.discovery.start()
+        LOG.info("seelelink-agent %s ready as '%s'", __version__, self.config.get("name"))
+
+    def stop(self):
+        LOG.info("shutting down")
+        if self.discovery:
+            self.discovery.stop()
+        self.server.stop()
+        self.registry.stop()
+
+    # -- api ---------------------------------------------------------------
+    def local_ip(self):
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            probe.connect(("8.8.8.8", 53))
+            ip = probe.getsockname()[0]
+            probe.close()
+            return ip
+        except OSError:
+            return "127.0.0.1"
+
+    def status(self):
+        return {
+            "name": self.config.get("name"),
+            "version": __version__,
+            "host": socket.gethostname(),
+            "ip": self.local_ip(),
+            "port": int(self.config.get("port")),
+            "uptime": int(time.time() - self.started_at),
+            "caps": self.registry.capabilities(),
+        }
+
+    def capabilities(self):
+        return self.registry.capabilities()
+
+    def dispatch(self, cmd, args):
+        if cmd in ("device:status", "status", ""):
+            return {"ok": True, "result": self.status()}
+        if cmd in ("device:caps", "caps"):
+            return {"ok": True, "result": self.capabilities()}
+        if cmd in ("ping",):
+            return {"ok": True, "result": "pong"}
+        if cmd.startswith("device:"):
+            parts = cmd.split(":", 2)
+            if len(parts) < 3:
+                return {"ok": False, "error": "malformed command: %s" % cmd}
+            _, namespace, action = parts
+            return self.registry.handle(namespace, action, args)
+        return {"ok": False, "error": "unknown command: %s" % cmd}
+
+    def broadcast(self, message):
+        self.server.broadcast(message)
+
+    def on_binary(self, ws, payload):
+        # reserved for future binary channels (video frames, file streams)
+        LOG.debug("binary frame from %s: %d bytes", ws, len(payload))
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(prog="seelelink-agent", description="SeeleLink device agent")
+    parser.add_argument("--config", help="path to config.json")
+    parser.add_argument("--name", help="device name advertised on the LAN")
+    parser.add_argument("--bind", help="HTTP bind address")
+    parser.add_argument("--port", type=int, help="HTTP/WebSocket port")
+    parser.add_argument("--token", help="shared secret for the HTTP API")
+    parser.add_argument("--no-discovery", action="store_true", help="disable UDP beacon")
+    parser.add_argument("--log-level", help="DEBUG / INFO / WARNING / ERROR")
+    parser.add_argument("--print-caps", action="store_true", help="print capabilities and exit")
+    parser.add_argument("--version", action="version", version="seelelink-agent " + __version__)
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv or sys.argv[1:])
+    overrides = {
+        "name": args.name,
+        "bind": args.bind,
+        "port": args.port,
+        "token": args.token,
+        "log_level": args.log_level,
+    }
+    if args.no_discovery:
+        overrides["discovery"] = False
+
+    config = load_config(args.config, overrides)
+    setup_logging(config.get("log_level", "INFO"))
+
+    if args.print_caps:
+        registry = Registry(config, BACKEND_CLASSES)
+        print(json.dumps(registry.capabilities(), ensure_ascii=False, indent=2))
+        registry.stop()
+        return 0
+
+    agent = Agent(config)
+
+    def _shutdown(signum, _frame):
+        LOG.info("signal %s received", signum)
+        agent.stop()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    agent.start()
+    while True:
+        time.sleep(3600)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

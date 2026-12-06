@@ -1,6 +1,6 @@
 # SeeleLink ⚡
 
-统一连接工具 — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR · FTP
+统一连接工具 — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR · FTP · 设备 Agent
 
 ---
 
@@ -12,7 +12,8 @@
 |------|------|
 | **多协议** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
 | **FTP** | 双栏浏览、上传/下载、同名自动编号、随时取消、断线保活/重连 |
-| **外部控制** | Control API（126 命令，TCP `:9380`）· MCP Server（94 工具，HTTP `:9381`）|
+| **外部控制** | Control API（126 命令，TCP `:9380`）· MCP Server（162 工具，HTTP `:9381`）|
+| **设备 Agent** | 局域网自动发现 Linux 被控端：HDMI 画面/插拔、U 盘、UVC 摄像头、串口桥接、FTP（[agent/README.md](agent/README.md)）|
 | **窗口自动化** | 鼠标、键盘、截图、拖拽 — 绝对坐标控制（Windows） |
 | **AI 集成** | 原生 MCP/JSON-RPC 2.0 端点，OpenClaw 开箱即用 |
 | **会话日志** | SSH/Serial/PS/Bash/WS 自动日志，ANSI 脱色，缓冲写入 |
@@ -21,6 +22,25 @@
 | **插件** | 子进程隔离架构（`~/.seelelink/plugins/`）|
 | **UI** | React + TypeScript、无边框窗口、深浅主题、VSCode 风格布局、macOS 原生红绿灯 |
 | **Web UI** | 浏览器访问（`:9383`）、WebBridge 多端同步（`:9382`）|
+
+---
+
+## 设备 Agent（局域网被控端）
+
+`agent/` 是一套可独立安装的 Python 被控端，把 Linux 设备变成 SeeleLink 的「子设备」：
+
+- 桌面版通过 UDP `9399` 自动发现；设备页签和 Serial / PowerShell 显示在同一行
+- **显示**：推 PNG 到 HDMI、模拟插拔、黑屏
+- **USB**：U 盘 / ACM 串口 / UVC 摄像头（U 盘与摄像头互斥）
+- **串口**：局域网双向桥接（WebSocket）
+- **FTP**：内置 PASV FTP，可直接浏览设备文件系统
+
+```bash
+cd agent
+sudo ./install.sh --name my-device --token <token>
+```
+
+详见 [agent/README.md](agent/README.md)。
 
 ---
 
@@ -108,6 +128,7 @@ Settings 页可查看/打开该文件;旧 config.json / connections.json / ir-da
 | Android | `adb`（spawn）| WiFi ADB / USB |
 | IR | 内置 | 串口或网络 |
 | FTP | `basic-ftp` | 明文 FTP（不支持 TLS），支持 PASV/EPSV |
+| 设备 Agent | Python 3（`agent/`） | UDP `9399` 发现 + HTTP `9400` + WebSocket |
 
 ---
 

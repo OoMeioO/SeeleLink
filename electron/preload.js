@@ -367,4 +367,40 @@ contextBridge.exposeInMainWorld('electronAPI', {
   windowCaptureSetConfig: (mode) => ipcRenderer.invoke('windowCapture:setConfig', { mode }),
   controlScreenCaptureWindow: (bounds) => ipcRenderer.invoke('control:screen:captureWindow', bounds),
   controlScreenBringToForeground: (hwnd) => ipcRenderer.invoke('control:screen:bringToForeground', hwnd),
+
+  // ── SeeleLink Device Agent (LAN) ──────────────────────────────────────
+  deviceDiscoveryStart: () => ipcRenderer.invoke('device:discovery:start'),
+  deviceDiscoveryStop: () => ipcRenderer.invoke('device:discovery:stop'),
+  deviceList: () => ipcRenderer.invoke('device:list'),
+  deviceStatus: (host, port, token) => ipcRenderer.invoke('device:status', { host, port, token }),
+  deviceCommand: (host, port, token, cmd, args) => ipcRenderer.invoke('device:command', { host, port, token, cmd, args }),
+  deviceSubscribe: (host, port, token) => ipcRenderer.invoke('device:subscribe', { host, port, token }),
+  deviceUnsubscribe: (key) => ipcRenderer.invoke('device:unsubscribe', key),
+  onDeviceFound: (callback) => {
+    const ch = 'device:found';
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_e, d) => callback(d));
+  },
+  onDeviceLost: (callback) => {
+    const ch = 'device:lost';
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_e, d) => callback(d));
+  },
+  onDeviceEvent: (callback) => {
+    // 多个设备页签各自订阅，必须追加而不是清空；返回取消订阅函数。
+    const ch = 'device:event';
+    const handler = (_e, d) => callback(d);
+    ipcRenderer.on(ch, handler);
+    return () => ipcRenderer.removeListener(ch, handler);
+  },
+  onDeviceConnected: (callback) => {
+    const ch = 'device:connected';
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_e, d) => callback(d));
+  },
+  onDeviceDisconnected: (callback) => {
+    const ch = 'device:disconnected';
+    ipcRenderer.removeAllListeners(ch);
+    ipcRenderer.on(ch, (_e, d) => callback(d));
+  },
 });

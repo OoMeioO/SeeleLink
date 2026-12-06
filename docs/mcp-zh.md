@@ -1,10 +1,10 @@
 # MCP Server 参考
 
-> **更新时间：** 2026-12-02
+> **更新时间：** 2026-12-06
 > **端口：** `9381`（HTTP + SSE）
 > **协议：** JSON-RPC 2.0 over HTTP POST
 >
-> 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 94 个）。
+> 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 162 个）。
 > 绑定非回环地址时必须配置 token；鼠标/键盘自动化工具在 macOS 上返回“未实现”。
 
 ## 概述
@@ -41,7 +41,7 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 
 ---
 
-## MCP 工具（96 个）
+## MCP 工具（162 个）
 
 工具使用 `snake_case` 命名法。参数作为对象传递。
 

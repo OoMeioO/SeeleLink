@@ -19,6 +19,9 @@ import { AdbBridgeSettings } from './components/AdbBridgeSettings';
 import { FtpPage } from './components/FtpPage';
 import { PresetPage } from './components/PresetPage';
 import { LogSessionsPage } from './components/LogSessionsPage';
+import { DevicePage } from './components/DevicePage';
+import { DeviceProvider, deviceTabBridge } from './components/DeviceContext';
+import { DeviceSidebar } from './components/DeviceSidebar';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
 import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
@@ -36,7 +39,7 @@ import { useTransferStore } from './store/transferStore';
 import { FormDialog, OverlayRoot, hasOpenModal } from './components/ui';
 
 // Tab type
-export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
+export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
 
 // Helper: wrap Lucide icon in a fixed-size centering box
 // Lucide SVG content sits slightly high within the 24x24 viewBox.
@@ -60,14 +63,14 @@ const WORKSPACE_ITEM_LABELS: Record<keyof WorkspaceItems, { label: string; hint:
 // 会话类型 → 导航页(全局标签栏点击时切页)
 const SESSION_KIND_TO_TAB: Record<SessionKind, TabType> = {
   ssh: 'ssh', serial: 'serial', powershell: 'powershell', cmd: 'cmd',
-  websocket: 'websocket', ftp: 'ftp', android: 'android', ir: 'ir',
+  websocket: 'websocket', ftp: 'ftp', android: 'android', ir: 'ir', device: 'device',
 };
 const SESSION_ICON: Record<SessionKind, React.ComponentType<{ size?: number | string; color?: string; style?: React.CSSProperties }>> = {
   ssh: Monitor, serial: Cable, powershell: TerminalIcon, cmd: TerminalSquare,
-  websocket: Globe, ftp: Folder, android: Smartphone, ir: Tv,
+  websocket: Globe, ftp: Folder, android: Smartphone, ir: Tv, device: HardDrive,
 };
 // 显示"左侧配置区 + 会话标签栏"的页面(会话型);其余为全屏页(设置/日志/预设)
-const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir'];
+const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir', 'device'];
 
 // 会话型页面的 keep-alive 容器样式:页面组件常驻挂载,切走只 display:none。
 // 这样切页不会卸载 FtpPage / AndroidPage 等,后端连接与页面状态(目录、传输
@@ -92,6 +95,7 @@ const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ s
   { id: 'websocket', label: 'WebSocket', IconComponent: Globe },
   { id: 'android', label: 'Android', IconComponent: Smartphone },
   { id: 'ftp', label: 'FTP', IconComponent: Database },
+  { id: 'device', label: '设备', IconComponent: HardDrive },
   { id: 'ir', label: 'IR', IconComponent: Tv },
   { id: 'presets', label: '预设', IconComponent: Wrench },
   { id: 'logs', label: '日志', IconComponent: FileText },
@@ -638,6 +642,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, activeKey, sessions, wsActivate]);
 
+  // 进入设备页时,若全局激活的是别的会话,自动聚焦最近一个设备页签
+  useEffect(() => {
+    if (activeTab !== 'device') return;
+    if (activeKey && activeKey.startsWith('device-')) return;
+    const lastDevice = sessions.filter(s => s.kind === 'device').slice(-1)[0];
+    if (lastDevice) wsActivate(lastDevice.key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, activeKey, sessions, wsActivate]);
+
   // Serial 页:进入后后台刷新可用 COM 口(插拔 USB 串口自动出现,不用重开弹窗)
   useEffect(() => {
     if (activeTab !== 'serial') return;
@@ -672,6 +685,11 @@ export default function App() {
     if (sess.kind === 'android') {
       useAndroidStore.getState().disconnectTab(sess.key.replace(/^android-/, ''));
       return; // store 移除 tab → 上面镜像 effect 自动清掉对应 session
+    }
+    if (sess.kind === 'device') {
+      // DeviceContext 移除页签后,syncDevices 会自动把全局会话删掉
+      deviceTabBridge.close(sess.key.replace(/^device-/, ''));
+      return;
     }
     wsClose(sess.key);
   }, [wsClose]);
@@ -1483,11 +1501,14 @@ export default function App() {
       </div>
 
       {/* Main Content */}
+      <DeviceProvider>
       <div style={styles.content}>
         {/* 全局左栏:会话型/资源型页面显示(SSH/FTP 连接列表、Android 设备面板、IR 设备、ADB 隧道),全屏页(settings/logs/presets)隐藏 */}
         {!['settings', 'logs', 'presets'].includes(activeTab) && (
           <div style={styles.sidebar}>
-            {activeTab === 'android' ? (
+            {activeTab === 'device' ? (
+              <DeviceSidebar />
+            ) : activeTab === 'android' ? (
               <AndroidDeviceSidebar />
             ) : activeTab === 'ir' ? (
               <IRDeviceSidebar
@@ -1628,7 +1649,7 @@ export default function App() {
           )}
 
           {/* TerminalPanel is ALWAYS mounted — hidden via display:none when viewing other tabs */}
-          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
+          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings', 'device'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
@@ -1699,6 +1720,9 @@ export default function App() {
               </div>
             )}
           </div>
+          <div style={keepAliveStyle(activeTab === 'device')}>
+            <DevicePage visible={activeTab === 'device'} />
+          </div>
           <div style={keepAliveStyle(activeTab === 'ir')}>
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
@@ -1712,9 +1736,10 @@ export default function App() {
             <LogSessionsPage key="logs-page" />
           </div>
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
-          {!['settings', 'android', 'ftp', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
+          {!['settings', 'android', 'ftp', 'device', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
         </div>
       </div>
+      </DeviceProvider>
 
       {/* Status Bar */}
       <div style={{ ...styles.statusBar, padding: '0 16px' }}>

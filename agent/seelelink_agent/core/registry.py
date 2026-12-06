@@ -1,0 +1,99 @@
+"""Backend base class and registry.
+
+A backend owns one capability namespace (display, usb, serial, ftp, ...).
+Backends are discovered at start-up by calling ``detect()``; a backend that
+cannot work on this machine is simply never instantiated, so the advertised
+capability list always matches reality.
+"""
+
+import logging
+
+LOG = logging.getLogger("seelelink_agent.registry")
+
+
+class Backend:
+    """Base class for all capability backends."""
+
+    #: namespace used in commands, e.g. "display" -> device:display:image
+    namespace = "base"
+    #: human readable description shown in the desktop UI
+    description = ""
+
+    def __init__(self, config):
+        self.config = config
+
+    def publish(self, message):
+        """Send an event to connected clients; replaced by the registry."""
+
+    @classmethod
+    def detect(cls, config):
+        """Return True when this backend can operate on the current machine."""
+        return False
+
+    def start(self):
+        """Called once after the backend is constructed."""
+
+    def stop(self):
+        """Called on shutdown."""
+
+    def capabilities(self):
+        """Return a JSON serialisable dict describing what is supported."""
+        return {}
+
+    def handle(self, action, args):
+        """Handle ``device:<namespace>:<action>``.  Return a result dict."""
+        raise NotImplementedError(action)
+
+
+class Registry:
+    def __init__(self, config, backend_classes, publisher=None):
+        self.config = config
+        self.publisher = publisher
+        self.backends = {}
+        for cls in backend_classes:
+            try:
+                if not cls.detect(config):
+                    LOG.info("backend %s not available on this device", cls.__name__)
+                    continue
+                backend = cls(config)
+                if publisher is not None:
+                    backend.publish = publisher
+                backend.start()
+                self.backends[cls.namespace] = backend
+                LOG.info("backend %s ready (%s)", cls.namespace, cls.__name__)
+            except Exception as exc:  # pragma: no cover - defensive
+                LOG.warning("backend %s failed to start: %s", cls.__name__, exc)
+
+    def stop(self):
+        for backend in self.backends.values():
+            try:
+                backend.stop()
+            except Exception:
+                pass
+
+    def capabilities(self):
+        caps = {}
+        for namespace, backend in self.backends.items():
+            try:
+                caps[namespace] = backend.capabilities()
+            except Exception as exc:
+                caps[namespace] = {"error": str(exc)}
+        return caps
+
+    def has(self, namespace):
+        return namespace in self.backends
+
+    def handle(self, namespace, action, args):
+        backend = self.backends.get(namespace)
+        if backend is None:
+            return {"ok": False, "error": "capability '%s' not available" % namespace}
+        try:
+            result = backend.handle(action, args or {})
+        except Exception as exc:
+            LOG.exception("backend %s action %s failed", namespace, action)
+            return {"ok": False, "error": str(exc)}
+        if result is None:
+            result = {"ok": True}
+        elif "ok" not in result:
+            result = {"ok": True, "result": result}
+        return result

@@ -16,7 +16,8 @@
 | 连接管理 | 7 种协议的连接池（ssh/ps/cmd/serial/ws/android/ftp） |
 | 会话日志 | ANSI 脱色，4KB/100ms 缓冲写入 |
 | Control API | TCP JSON 服务器（端口 9380，126 条命令） |
-| MCP Server | HTTP+SSE 服务器（端口 9381，94 个工具） |
+| MCP Server | HTTP+SSE 服务器（端口 9381，162 个工具） |
+| 设备 Agent 客户端 | `electron/device-ipc.cjs`：UDP 9399 发现、HTTP 9400 命令、WebSocket 事件 |
 
 ### 连接池 Map
 

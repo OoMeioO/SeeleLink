@@ -1,16 +1,20 @@
 # MCP Server Reference
 
-> **Last updated:** 2026-12-02 (内容与代码有出入,以"与代码对齐说明"为准)
+> **Last updated:** 2026-12-06 (内容与代码有出入,以"与代码对齐说明"为准)
 > **Port:** `9381` (HTTP + SSE)
 > **Protocol:** JSON-RPC 2.0 over HTTP POST
 
-## 与代码对齐说明(2026-12-02)
+## 与代码对齐说明(2026-12-06)
 
-- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 **94** 个)。
+- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 **162** 个)。
 - **本文下方表格是旧版常用工具表,不是完整清单**;缺失/改名以 `generated-api-inventory.md` 为准。
 - **改名/更正**:串口执行工具实际为 `serial_send`(文档写作 serial_execute);任意 adb 工具为 `exec_adb`(文档写作 android_execute_adb);截图工具为 `android_screenshot` 等。
-- **未实现工具**:`window_get_debug_state`、`control_mouse_doubleclick`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme/app_save_connection/app_delete_connection` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
+- **仍未注册**:`window_get_debug_state`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
 - **新增读输出工具**:`ps_read_output` / `cmd_read_output` / `ssh_read_output` / `serial_read_output` / `ws_read_output`(执行命令后用它们取回终端输出),以及 `window_bounds` / `window_switch_tab` / `android_*` 9 条 / `app_open_and_connect` / `app_debug_iframes`。
+- **新增设备 Agent 工具**:`device_list` / `device_status` / `device_command` / `device_display_image` / `device_display_plug` / `device_udisk_mount` / `device_udisk_eject` / `device_serial_list|open|write|close` / `device_ftp_list`。
+- **新增 FTP 工具**:`ftp_connect/list/pwd/cwd/mkdir/delete/upload/download/cancel/disconnect`。
+- **新增投屏 / IR / ADB Bridge**:`android_stream_start|stop|status|control`、`irboard_list|connect|send|send_raw|disconnect`、`adb_bridge_status|start_server|start|stop|tunnel_status`。
+- **新增设置与运维**:`web_bridge_*`、`log_session_*`、`presets_list|get`、`startup_get|set_config`、`update_get_state|check|download|install`、`adb_get_status`、`app_get_capabilities`、`app_save_connection|app_delete_connection`、`control_mouse_double_click`、`control_debug_get_logs|get_stats|clear`、`control_platform_info`、`android_get_local_ip_for_target`、`shell_show_item_in_folder`、`window_is_fullscreen`、`window_hide`。
 - **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;绑定非回环地址时**必须**配置 token。未设置 token 的 MCP 仅允许回环地址,且浏览器 Origin 仅允许 localhost/127.0.0.1。
 - **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings → MCP Server 勾选启用(或直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`)。
 - **macOS**:鼠标/键盘自动化工具返回 `当前平台未实现桌面自动化`;截图类工具仍可用。

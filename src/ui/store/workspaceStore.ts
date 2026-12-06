@@ -8,7 +8,7 @@
 import { create } from 'zustand';
 import type { SavedConn } from '../types.js';
 
-export type SessionKind = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'ftp' | 'android' | 'ir';
+export type SessionKind = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'ftp' | 'android' | 'ir' | 'device';
 
 export interface WorkSession {
   key: string;        // 全局唯一
@@ -30,6 +30,8 @@ interface WorkspaceState {
   close: (key: string) => void;
   /** 镜像同步(android 会话来自 androidTabs,由 App 调用来同步) */
   syncAndroid: (items: { key: string; connId: string; deviceId: string }[]) => void;
+  /** 镜像同步(device 会话来自 DeviceContext.openTabs) */
+  syncDevices: (items: { key: string; connId: string; title: string }[]) => void;
 }
 
 function backendDisconnect(s: WorkSession) {
@@ -44,6 +46,7 @@ function backendDisconnect(s: WorkSession) {
       case 'websocket': e.wsDisconnect(s.connId); break;
       case 'ftp': e.ftpDisconnect(s.connId); break;
       case 'android': if (e.androidDisconnect) (e as any).androidDisconnect(s.connId); break;
+      case 'device': break; // DeviceContext.closeTab 负责取消订阅与移除页签
     }
   } catch (err) { /* ignore */ }
 }
@@ -102,6 +105,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const sessions = [...nonAndroid, ...android];
     // 若当前激活的 android 会话已不存在,回退
     const activeKey = state.activeKey && sessions.find(s => s.key === state.activeKey) ? state.activeKey : (sessions[sessions.length - 1]?.key ?? nonAndroid[nonAndroid.length - 1]?.key ?? null);
+    syncWindowBridge(sessions, activeKey);
+    return { sessions, activeKey };
+  }),
+
+  syncDevices: (items) => set((state) => {
+    const nonDevice = state.sessions.filter(s => s.kind !== 'device');
+    const device = items.map(it => ({
+      key: it.key,
+      kind: 'device' as const,
+      connId: it.connId,
+      title: it.title,
+      conn: null,
+    }));
+    const sessions = [...nonDevice, ...device];
+    const activeKey = state.activeKey && sessions.find(s => s.key === state.activeKey)
+      ? state.activeKey
+      : (sessions[sessions.length - 1]?.key ?? null);
     syncWindowBridge(sessions, activeKey);
     return { sessions, activeKey };
   }),

@@ -1,0 +1,18 @@
+[Unit]
+Description=SeeleLink Device Agent
+Documentation=https://gitee.com/OoMeioO/SeeleLink
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/seelelink-agent
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m seelelink_agent --config /etc/seelelink-agent/config.json
+Restart=always
+RestartSec=3
+# the agent needs raw access to /dev/fb0, i2c, configfs and tty devices
+User=root
+
+[Install]
+WantedBy=multi-user.target

@@ -1,6 +1,6 @@
 # SeeleLink ⚡
 
-Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR · FTP
+Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · Android · IR · FTP · Device Agent
 
 ---
 
@@ -12,7 +12,8 @@ Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · A
 |----------|--------------|
 | **Multi-Protocol** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
 | **FTP** | Dual-pane browse, upload/download, auto-numbered duplicate names, cancel anytime, keepalive/reconnect |
-| **External Control** | Control API (126 commands, TCP `:9380`) · MCP Server (94 tools, HTTP `:9381`) |
+| **External Control** | Control API (126 commands, TCP `:9380`) · MCP Server (162 tools, HTTP `:9381`) |
+| **Device Agent** | Auto-discover Linux agents on the LAN: HDMI image/plug, USB disk, UVC camera, serial bridge, FTP ([agent/README.md](agent/README.md)) |
 | **UI Automation** | Mouse, keyboard, screenshot, drag — absolute coordinates (Windows) |
 | **AI Integration** | Native MCP/JSON-RPC 2.0 endpoint, OpenClaw-ready |
 | **Session Logging** | ANSI-stripped logs for SSH/Serial/PS/Bash/WS with buffered writes |
@@ -21,6 +22,25 @@ Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · A
 | **Plugin System** | Isolated subprocess plugins (`~/.seelelink/plugins/`) |
 | **UI** | React + TypeScript, dark/light themes, VSCode-style layout, native macOS traffic lights |
 | **Web UI** | Browser access (`:9383`), WebBridge multi-client sync (`:9382`) |
+
+---
+
+## Device Agent (LAN-controlled endpoint)
+
+`agent/` is a standalone Python agent that turns a Linux device into a SeeleLink sub-device:
+
+- Discovered over UDP `9399`; device tabs share the same tab row as Serial / PowerShell
+- **Display**: push PNG to HDMI, simulate plug/unplug, blank
+- **USB**: mass storage / ACM serial / UVC camera (U disk and camera are mutually exclusive)
+- **Serial**: bidirectional LAN bridge over WebSocket
+- **FTP**: built-in PASV FTP server
+
+```bash
+cd agent
+sudo ./install.sh --name my-device --token <token>
+```
+
+See [agent/README.md](agent/README.md).
 
 ---
 
@@ -108,6 +128,7 @@ Legacy `config.json` / `connections.json` / `ir-data.json` are migrated on first
 | Android | `adb` (spawn) | WiFi ADB / USB |
 | IR | built-in | Serial or network |
 | FTP | `basic-ftp` | Plain FTP (no TLS), PASV/EPSV |
+| Device Agent | Python 3 (`agent/`) | UDP `9399` discovery + HTTP `9400` + WebSocket |
 
 ---
 

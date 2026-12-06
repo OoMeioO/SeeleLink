@@ -3,7 +3,7 @@
 > **更新时间：** 2026-12-02
 > **三层架构：** MCP (HTTP+SSE/9381) | Control API (TCP JSON/9380) | IPC (Electron/内部)
 >
-> **说明：** 本覆盖矩阵早于 FTP、预设、日志会话、scrcpy、ADB Bridge 等新功能；**权威命令/工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（126 条 Control API / 94 个 MCP 工具）。下表的 ✅/❌ 仅代表旧版覆盖状态。
+> **说明：** 本覆盖矩阵早于 FTP、预设、日志会话、scrcpy、ADB Bridge 等新功能；**权威命令/工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（126 条 Control API / 162 个 MCP 工具）。下表的 ✅/❌ 仅代表旧版覆盖状态。
 
 ---
 
@@ -17,7 +17,7 @@
 
 **功能列表：**
 - **Control API：** 126 个命令（见 [control-api-zh.md](control-api-zh.md) 与 [generated-api-inventory.md](generated-api-inventory.md)）
-- **MCP：** 94 个工具（见 [mcp-zh.md](mcp-zh.md) 与 [generated-api-inventory.md](generated-api-inventory.md)）
+- **MCP：** 162 个工具（见 [mcp-zh.md](mcp-zh.md) 与 [generated-api-inventory.md](generated-api-inventory.md)）
 
 ---
 

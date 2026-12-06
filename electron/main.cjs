@@ -269,6 +269,10 @@ ensureAdbOnPath();
 const { registerFtpIpc } = require('./ftp-ipc.cjs');
 const ftpOps = registerFtpIpc({ ipcMain, log });
 
+// SeeleLink device agent — UDP discovery + HTTP/WS control client.
+const { registerDeviceIpc } = require('./device-ipc.cjs');
+const deviceOps = registerDeviceIpc({ ipcMain, log });
+
 // ADB device tracker — adb server host:track-devices long connection
 // (push instead of polling; falls back to polling when unavailable).
 const { AdbTracker, parseDeviceLines: parseAdbDeviceLines, parseServerSocket } = require('./adb-tracker.cjs');
@@ -4307,7 +4311,7 @@ function buildMcpTools() {
       inputSchema: {
         type: 'object',
         properties: {
-          tab: { type: 'string', description: 'Tab name: ssh, serial, ps, cmd, ws, android, ir, settings' },
+          tab: { type: 'string', description: 'Tab name: ssh, serial, powershell, cmd, websocket, android, ftp, device, adb-bridge, ir, presets, logs, settings' },
         },
         required: ['tab'],
       },
@@ -4602,6 +4606,530 @@ function buildMcpTools() {
       description: 'Get application version and platform information',
       inputSchema: { type: 'object', properties: {} },
     },
+    // ── Device Agent (LAN) ─────────────────────────────────────────────
+    {
+      name: 'device_list',
+      description: 'List SeeleLink agent devices discovered on the LAN (UDP 9399) with host, port and capabilities.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'device_status',
+      description: 'Get status and capabilities of a LAN device agent (display/usb/serial/ftp).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port (default 9400)' },
+          token: { type: 'string', description: 'Agent access token' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_command',
+      description: 'Send a raw command to a device agent. Examples: device:display:image {format,data,fit}; device:display:plug {on}; device:display:blank {on}; device:usb:udisk:mount {backing}; device:usb:udisk:eject; device:serial:list; device:serial:open {device,baud}; device:serial:write {data:base64}; device:serial:close; device:ftp:list {path}.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port' },
+          token: { type: 'string', description: 'Agent access token' },
+          cmd: { type: 'string', description: 'Agent command name' },
+          args: { type: 'object', description: 'Command arguments' },
+        },
+        required: ['host', 'port', 'cmd'],
+      },
+    },
+    {
+      name: 'device_display_image',
+      description: 'Push a PNG image (local file path or base64) to the device HDMI output.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port' },
+          token: { type: 'string', description: 'Agent access token' },
+          path: { type: 'string', description: 'Local PNG file path (preferred)' },
+          data: { type: 'string', description: 'Base64 PNG data (used when path is absent)' },
+          fit: { type: 'string', enum: ['contain', 'cover', 'stretch'], description: 'Scaling mode (default contain)' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_display_plug',
+      description: 'Simulate HDMI cable plug/unplug on the device (TV shows no signal when unplugged).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port' },
+          token: { type: 'string', description: 'Agent access token' },
+          on: { type: 'boolean', description: 'true = plugged, false = unplugged' },
+        },
+        required: ['host', 'port', 'on'],
+      },
+    },
+    {
+      name: 'device_udisk_mount',
+      description: 'Expose a partition/image on the device as a USB mass-storage disk to the host.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port' },
+          token: { type: 'string', description: 'Agent access token' },
+          backing: { type: 'string', description: 'Backing block device or image file (optional)' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_udisk_eject',
+      description: 'Eject the simulated USB mass-storage disk from the host.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Device IP address' },
+          port: { type: 'number', description: 'Agent HTTP port' },
+          token: { type: 'string', description: 'Agent access token' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_serial_list',
+      description: 'List serial ports available on the device agent.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' }, port: { type: 'number' }, token: { type: 'string' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_serial_open',
+      description: 'Open a serial port on the device agent (bridged over its WebSocket).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' }, port: { type: 'number' }, token: { type: 'string' },
+          device: { type: 'string', description: 'Serial device path, e.g. /dev/ttyUSB0' },
+          baud: { type: 'number', description: 'Baud rate (default 115200)' },
+        },
+        required: ['host', 'port', 'device'],
+      },
+    },
+    {
+      name: 'device_serial_write',
+      description: 'Write text to the open serial port on the device agent.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' }, port: { type: 'number' }, token: { type: 'string' },
+          data: { type: 'string', description: 'Text to send' },
+          newline: { type: 'boolean', description: 'Append CRLF (default true)' },
+        },
+        required: ['host', 'port', 'data'],
+      },
+    },
+    {
+      name: 'device_serial_close',
+      description: 'Close the serial port opened on the device agent.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' }, port: { type: 'number' }, token: { type: 'string' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    {
+      name: 'device_ftp_list',
+      description: 'List a directory on the device agent built-in FTP server.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string' }, port: { type: 'number' }, token: { type: 'string' },
+          path: { type: 'string', description: 'Remote path (default /)' },
+        },
+        required: ['host', 'port'],
+      },
+    },
+    // ── FTP ────────────────────────────────────────────────────────────
+    {
+      name: 'ftp_connect',
+      description: 'Connect to an FTP server and keep the session under connId.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connId: { type: 'string', description: 'Session id used by later ftp_* calls' },
+          host: { type: 'string' }, port: { type: 'number', description: 'Default 21' },
+          username: { type: 'string' }, password: { type: 'string' },
+        },
+        required: ['connId', 'host'],
+      },
+    },
+    {
+      name: 'ftp_list',
+      description: 'List a remote FTP directory.',
+      inputSchema: {
+        type: 'object',
+        properties: { connId: { type: 'string' }, dir: { type: 'string', description: 'Default current directory' } },
+        required: ['connId'],
+      },
+    },
+    {
+      name: 'ftp_pwd',
+      description: 'Get the current remote FTP directory.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' } }, required: ['connId'] },
+    },
+    {
+      name: 'ftp_cwd',
+      description: 'Change the current remote FTP directory.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' }, dir: { type: 'string' } }, required: ['connId', 'dir'] },
+    },
+    {
+      name: 'ftp_mkdir',
+      description: 'Create a remote FTP directory.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' }, dir: { type: 'string' } }, required: ['connId', 'dir'] },
+    },
+    {
+      name: 'ftp_delete',
+      description: 'Delete a remote FTP file or directory.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' }, path: { type: 'string' } }, required: ['connId', 'path'] },
+    },
+    {
+      name: 'ftp_upload',
+      description: 'Upload a local file to the remote FTP server (refuses to overwrite an existing file).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connId: { type: 'string' }, localPath: { type: 'string' }, remoteDir: { type: 'string', description: 'Default current directory' },
+        },
+        required: ['connId', 'localPath'],
+      },
+    },
+    {
+      name: 'ftp_download',
+      description: 'Download a remote FTP file to a local directory.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connId: { type: 'string' }, remotePath: { type: 'string' },
+          localDir: { type: 'string', description: 'Local target directory' },
+          expectedSize: { type: 'number' }, transferId: { type: 'string' },
+        },
+        required: ['connId', 'remotePath'],
+      },
+    },
+    {
+      name: 'ftp_cancel',
+      description: 'Cancel an in-flight FTP transfer.',
+      inputSchema: { type: 'object', properties: { transferId: { type: 'string' } }, required: ['transferId'] },
+    },
+    {
+      name: 'ftp_disconnect',
+      description: 'Close an FTP session.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' } }, required: ['connId'] },
+    },
+    // ── Android screen mirroring (scrcpy) ──────────────────────────────
+    {
+      name: 'android_stream_start',
+      description: 'Start scrcpy screen mirroring for an Android device.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          deviceId: { type: 'string', description: 'ADB device serial' },
+          options: { type: 'object', description: 'scrcpy options (maxSize, bitRate, ...)' },
+        },
+        required: ['deviceId'],
+      },
+    },
+    {
+      name: 'android_stream_stop',
+      description: 'Stop scrcpy screen mirroring.',
+      inputSchema: { type: 'object', properties: { deviceId: { type: 'string' } }, required: ['deviceId'] },
+    },
+    {
+      name: 'android_stream_status',
+      description: 'Get scrcpy mirroring status for a device.',
+      inputSchema: { type: 'object', properties: { deviceId: { type: 'string' } }, required: ['deviceId'] },
+    },
+    {
+      name: 'android_stream_control',
+      description: 'Send a touch/key control event to a mirrored Android device.',
+      inputSchema: {
+        type: 'object',
+        properties: { deviceId: { type: 'string' }, event: { type: 'object', description: 'Control event (type/x/y/...)' } },
+        required: ['deviceId', 'event'],
+      },
+    },
+    // ── IR board (USB NEC transmitter) ─────────────────────────────────
+    {
+      name: 'irboard_list',
+      description: 'Scan USB serial ports for the IR transmitter board.',
+      inputSchema: { type: 'object', properties: { force: { type: 'boolean', description: 'Re-probe known ports' } } },
+    },
+    {
+      name: 'irboard_connect',
+      description: 'Open the IR transmitter board on a serial port.',
+      inputSchema: {
+        type: 'object',
+        properties: { connId: { type: 'string' }, port: { type: 'string', description: 'e.g. COM5 or /dev/ttyUSB0' } },
+        required: ['connId', 'port'],
+      },
+    },
+    {
+      name: 'irboard_send',
+      description: 'Send a NEC IR frame (address + command).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          connId: { type: 'string' }, addr: { type: 'string', description: 'Hex address, e.g. 00BF' },
+          cmd: { type: 'string', description: 'Hex command, e.g. 16' }, header: { type: 'string', description: 'A1 or FA' },
+        },
+        required: ['connId', 'addr', 'cmd'],
+      },
+    },
+    {
+      name: 'irboard_send_raw',
+      description: 'Send arbitrary hex bytes to the IR board.',
+      inputSchema: {
+        type: 'object',
+        properties: { connId: { type: 'string' }, hex: { type: 'string', description: 'e.g. "A1 F1 00 BF 16"' } },
+        required: ['connId', 'hex'],
+      },
+    },
+    {
+      name: 'irboard_disconnect',
+      description: 'Close the IR transmitter board session.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' } }, required: ['connId'] },
+    },
+    // ── ADB Bridge ─────────────────────────────────────────────────────
+    {
+      name: 'adb_bridge_status',
+      description: 'Get ADB bridge status.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'adb_bridge_start_server',
+      description: 'Start the bundled ADB server.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'adb_bridge_start',
+      description: 'Start the SSH reverse tunnel that exposes the local ADB server (127.0.0.1:5037) on a remote host.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          host: { type: 'string', description: 'Remote SSH host' },
+          user: { type: 'string', description: 'SSH username' },
+          sshPort: { type: 'number', description: 'SSH port (default 22)' },
+          bindPort: { type: 'number', description: 'Remote port for the ADB tunnel (default 5037)' },
+          keyPath: { type: 'string', description: 'SSH private key path (optional)' },
+        },
+        required: ['host', 'user'],
+      },
+    },
+    {
+      name: 'adb_bridge_stop',
+      description: 'Stop the ADB bridge tunnel.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'adb_bridge_tunnel_status',
+      description: 'Get ADB tunnel status.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    // ── WebBridge ──────────────────────────────────────────────────────
+    {
+      name: 'web_bridge_get_config',
+      description: 'Get WebBridge (browser control) configuration and connected clients.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'web_bridge_set_enabled',
+      description: 'Enable or disable the WebBridge server.',
+      inputSchema: { type: 'object', properties: { enabled: { type: 'boolean' } }, required: ['enabled'] },
+    },
+    {
+      name: 'web_bridge_regenerate_token',
+      description: 'Generate a new WebBridge access token.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'web_bridge_set_token',
+      description: 'Set the WebBridge access token (min 8 chars).',
+      inputSchema: { type: 'object', properties: { token: { type: 'string' } }, required: ['token'] },
+    },
+    // ── Log sessions ───────────────────────────────────────────────────
+    {
+      name: 'log_session_start',
+      description: 'Start a managed logcat capture session for an Android connection.',
+      inputSchema: {
+        type: 'object',
+        properties: { connId: { type: 'string' }, options: { type: 'object' } },
+        required: ['connId'],
+      },
+    },
+    {
+      name: 'log_session_stop',
+      description: 'Stop a managed logcat capture session.',
+      inputSchema: { type: 'object', properties: { connId: { type: 'string' } }, required: ['connId'] },
+    },
+    {
+      name: 'log_session_list',
+      description: 'List captured log sessions.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'log_session_cleanup',
+      description: 'Delete old log sessions according to retention settings.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'log_session_delete',
+      description: 'Delete one captured log session.',
+      inputSchema: {
+        type: 'object',
+        properties: { device: { type: 'string' }, session: { type: 'string' } },
+        required: ['device', 'session'],
+      },
+    },
+    {
+      name: 'log_session_open',
+      description: 'Open a captured log session folder in the file explorer.',
+      inputSchema: {
+        type: 'object',
+        properties: { device: { type: 'string' }, session: { type: 'string' } },
+        required: ['device', 'session'],
+      },
+    },
+    {
+      name: 'log_session_config',
+      description: 'Get or update log-session storage configuration.',
+      inputSchema: { type: 'object', properties: { patch: { type: 'object' } } },
+    },
+    // ── Presets ────────────────────────────────────────────────────────
+    {
+      name: 'presets_list',
+      description: 'List operation presets (JSON device operation recipes).',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'presets_get',
+      description: 'Get one operation preset by id.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    },
+    // ── Startup ────────────────────────────────────────────────────────
+    {
+      name: 'startup_get_config',
+      description: 'Get auto-launch / background-mode settings.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'startup_set_config',
+      description: 'Update auto-launch / background-mode settings.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          autoLaunch: { type: 'boolean' }, launchHidden: { type: 'boolean' }, minimizeToTray: { type: 'boolean' },
+        },
+      },
+    },
+    // ── Update ─────────────────────────────────────────────────────────
+    {
+      name: 'update_get_state',
+      description: 'Get the auto-update state.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'update_check',
+      description: 'Check GitHub for a newer SeeleLink release.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'update_download',
+      description: 'Download the available update package.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'update_install',
+      description: 'Install the downloaded update package.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    // ── Misc / recently added ──────────────────────────────────────────
+    {
+      name: 'adb_get_status',
+      description: 'Get a realtime ADB device list snapshot.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'app_get_capabilities',
+      description: 'Get platform capabilities (features, window chrome, shell types).',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'app_save_connection',
+      description: 'Save or update a connection profile.',
+      inputSchema: { type: 'object', properties: { connection: { type: 'object' } }, required: ['connection'] },
+    },
+    {
+      name: 'app_delete_connection',
+      description: 'Delete a saved connection profile by id.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+    },
+    {
+      name: 'shell_show_item_in_folder',
+      description: 'Reveal a local file or folder in the system file explorer.',
+      inputSchema: { type: 'object', properties: { targetPath: { type: 'string' } }, required: ['targetPath'] },
+    },
+    {
+      name: 'window_is_fullscreen',
+      description: 'Query whether the SeeleLink window is fullscreen.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'window_hide',
+      description: 'Hide the SeeleLink window (keep running in tray).',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'control_mouse_double_click',
+      description: 'Double-click at absolute screen coordinates.',
+      inputSchema: {
+        type: 'object',
+        properties: { x: { type: 'number' }, y: { type: 'number' } },
+        required: ['x', 'y'],
+      },
+    },
+    {
+      name: 'control_debug_get_logs',
+      description: 'Read Control Service debug logs.',
+      inputSchema: { type: 'object', properties: { filter: { type: 'object' } } },
+    },
+    {
+      name: 'control_debug_get_stats',
+      description: 'Get Control Service debug statistics.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'control_debug_clear',
+      description: 'Clear Control Service debug logs.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'control_platform_info',
+      description: 'Get the control platform type and architecture.',
+      inputSchema: { type: 'object', properties: {} },
+    },
+    {
+      name: 'android_get_local_ip_for_target',
+      description: 'Get the local IP used to reach a target host.',
+      inputSchema: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] },
+    },
   ];
 }
 
@@ -4640,6 +5168,15 @@ async function startMcpServer(cfg) {
       try {
         const { name, arguments: args = {} } = req.params || {};
         log('MCP tool call:', name, JSON.stringify(args));
+
+        // Small helpers for the newer tool cases below.
+        const ok = (value) => ({
+          content: [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
+        });
+        const fail = (message) => ({
+          content: [{ type: 'text', text: String(message) }],
+          isError: true,
+        });
 
         switch (name) {
           case 'list_connections': {
@@ -5582,6 +6119,296 @@ async function startMcpServer(cfg) {
               node: process.versions.node,
             }) }] };
           }
+
+          // ── Device Agent (LAN) ─────────────────────────────────────────
+          case 'device_list': {
+            const list = Array.from(deviceOps.devices.values()).map((d) => ({
+              name: d.name, host: d.host, port: d.port, caps: d.caps,
+              version: d.version, auth: d.auth,
+              lastSeen: new Date(d.lastSeen).toISOString(),
+            }));
+            return ok({ ok: true, devices: list });
+          }
+          case 'device_status':
+            return ok(await deviceOps.status(args));
+          case 'device_command':
+            return ok(await deviceOps.command(args));
+          case 'device_display_image': {
+            let data = args.data;
+            if (args.path) {
+              try { data = fs.readFileSync(args.path).toString('base64'); }
+              catch (e) { return fail('cannot read image: ' + e.message); }
+            }
+            if (!data) return fail('path or data required');
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:display:image',
+              args: { format: 'png', data, fit: args.fit || 'contain' },
+            }));
+          }
+          case 'device_display_plug':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:display:plug', args: { on: !!args.on },
+            }));
+          case 'device_udisk_mount':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:usb:udisk:mount',
+              args: args.backing ? { backing: args.backing } : {},
+            }));
+          case 'device_udisk_eject':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:usb:udisk:eject',
+            }));
+          case 'device_serial_list':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:serial:list',
+            }));
+          case 'device_serial_open':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:serial:open',
+              args: { device: args.device, baud: args.baud || 115200 },
+            }));
+          case 'device_serial_write': {
+            const text = String(args.data || '') + (args.newline === false ? '' : '\r\n');
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:serial:write',
+              args: { data: Buffer.from(text, 'utf8').toString('base64') },
+            }));
+          }
+          case 'device_serial_close':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:serial:close',
+            }));
+          case 'device_ftp_list':
+            return ok(await deviceOps.command({
+              host: args.host, port: args.port, token: args.token,
+              cmd: 'device:ftp:list', args: { path: args.path || '/' },
+            }));
+
+          // ── FTP ────────────────────────────────────────────────────────
+          case 'ftp_connect':
+            return ok(await ftpOps.connect(args.connId, {
+              host: args.host, port: args.port, username: args.username, password: args.password,
+            }));
+          case 'ftp_list':
+            return ok(await ftpOps.list(args.connId, args.dir));
+          case 'ftp_pwd':
+            return ok(await ftpOps.pwd(args.connId));
+          case 'ftp_cwd':
+            return ok(await ftpOps.cwd(args.connId, args.dir));
+          case 'ftp_mkdir':
+            return ok(await ftpOps.mkdir(args.connId, args.dir));
+          case 'ftp_delete':
+            return ok(await ftpOps.del(args.connId, args.path));
+          case 'ftp_upload':
+            return ok(await ftpOps.upload(args.connId, args.localPath, args.remoteDir));
+          case 'ftp_download':
+            return ok(await ftpOps.download(args.connId, args.remotePath, args.localDir, args.expectedSize, args.transferId));
+          case 'ftp_cancel':
+            return ok(ftpOps.cancel(args.transferId));
+          case 'ftp_disconnect':
+            return ok(ftpOps.disconnect(args.connId));
+
+          // ── Android screen mirroring (scrcpy) ──────────────────────────
+          case 'android_stream_start':
+            return ok(await scrcpyManager.start(args.deviceId, args.options || {}));
+          case 'android_stream_stop':
+            return ok(await scrcpyManager.stop(args.deviceId));
+          case 'android_stream_status':
+            return ok(scrcpyManager.status(args.deviceId));
+          case 'android_stream_control':
+            return ok(scrcpyManager.sendControl(args.deviceId, args.event));
+
+          // ── IR board ───────────────────────────────────────────────────
+          case 'irboard_list':
+            return ok(await irBoardOps.list({ force: !!args.force }));
+          case 'irboard_connect':
+            return ok(await irBoardOps.connect(args.connId, args.port));
+          case 'irboard_send':
+            return ok(await irBoardOps.send(args.connId, args.header, args.addr, args.cmd));
+          case 'irboard_send_raw':
+            return ok(await irBoardOps.sendRaw(args.connId, args.hex));
+          case 'irboard_disconnect':
+            return ok(irBoardOps.disconnect(args.connId));
+
+          // ── ADB Bridge ─────────────────────────────────────────────────
+          case 'adb_bridge_status':
+            return ok(await adbBridgeOps.status());
+          case 'adb_bridge_start_server':
+            return ok(await adbBridgeOps.startServer());
+          case 'adb_bridge_start':
+            return ok(await adbBridgeOps.startTunnel(args));
+          case 'adb_bridge_stop':
+            return ok(adbBridgeOps.stopTunnel());
+          case 'adb_bridge_tunnel_status':
+            return ok(await adbBridgeOps.tunnelStatus());
+
+          // ── WebBridge ──────────────────────────────────────────────────
+          case 'web_bridge_get_config': {
+            const connectedIps = [];
+            for (const [, cl] of webBridgeClients) {
+              if (cl.authenticated) connectedIps.push(cl.ip);
+            }
+            let lanIp = '127.0.0.1';
+            for (const addrs of Object.values(os.networkInterfaces())) {
+              for (const a of addrs || []) {
+                if (a.family === 'IPv4' && !a.internal) { lanIp = a.address; break; }
+              }
+              if (lanIp !== '127.0.0.1') break;
+            }
+            return ok({
+              enabled: appConfig.webBridge?.enabled ?? true,
+              token: appConfig.webBridge?.token ?? null,
+              port: appConfig.webBridge?.port || 9382,
+              connectedIps,
+              lanIp,
+            });
+          }
+          case 'web_bridge_set_enabled': {
+            if (!appConfig.webBridge) appConfig.webBridge = {};
+            appConfig.webBridge.enabled = !!args.enabled;
+            saveConfig(appConfig);
+            if (appConfig.webBridge.enabled) startWebBridgeServer(appConfig.webBridge);
+            else stopWebBridgeServer();
+            return ok({ ok: true, enabled: appConfig.webBridge.enabled });
+          }
+          case 'web_bridge_regenerate_token': {
+            const newToken = generateToken();
+            if (!appConfig.webBridge) appConfig.webBridge = {};
+            appConfig.webBridge.token = newToken;
+            saveConfig(appConfig);
+            return ok({ ok: true, token: newToken });
+          }
+          case 'web_bridge_set_token': {
+            if (!args.token || args.token.length < 8) return fail('token must be at least 8 characters');
+            if (!appConfig.webBridge) appConfig.webBridge = {};
+            appConfig.webBridge.token = args.token;
+            saveConfig(appConfig);
+            return ok({ ok: true });
+          }
+
+          // ── Log sessions ───────────────────────────────────────────────
+          case 'log_session_start':
+            return ok(await logSessionOps.startLogcat(args.connId, args.options || {}));
+          case 'log_session_stop':
+            return ok(logSessionOps.stopLogcat(args.connId));
+          case 'log_session_list':
+            return ok(logSessionOps.list());
+          case 'log_session_cleanup':
+            return ok(logSessionOps.cleanup());
+          case 'log_session_delete':
+            return ok(logSessionOps.delSession(args.device, args.session));
+          case 'log_session_open':
+            return ok(logSessionOps.openSession(args.device, args.session));
+          case 'log_session_config':
+            return ok(logSessionOps.getSetConfig(args.patch));
+
+          // ── Presets ────────────────────────────────────────────────────
+          case 'presets_list':
+            return ok(await presetOps.list());
+          case 'presets_get':
+            return ok(await presetOps.get(args.id));
+
+          // ── Startup ────────────────────────────────────────────────────
+          case 'startup_get_config': {
+            const cfg = appConfig.startup || {};
+            return ok({
+              autoLaunch: readAutoLaunchState(),
+              launchHidden: cfg.launchHidden !== false,
+              minimizeToTray: cfg.minimizeToTray !== false,
+            });
+          }
+          case 'startup_set_config': {
+            const cfg = { ...appConfig.startup, ...args };
+            appConfig.startup = cfg;
+            saveConfig(appConfig);
+            if (adapter.capabilities().features.autoLaunch && typeof args.autoLaunch === 'boolean') {
+              try {
+                if (process.platform === 'darwin') {
+                  app.setLoginItemSettings({ openAtLogin: args.autoLaunch, openAsHidden: cfg.launchHidden !== false });
+                } else {
+                  app.setLoginItemSettings({ openAtLogin: args.autoLaunch, args: cfg.launchHidden !== false ? ['--hidden'] : [] });
+                }
+              } catch (e) { log('startup:setConfig auto-launch error:', e.message); }
+            }
+            return ok({
+              autoLaunch: readAutoLaunchState(),
+              launchHidden: cfg.launchHidden !== false,
+              minimizeToTray: cfg.minimizeToTray !== false,
+            });
+          }
+
+          // ── Update ─────────────────────────────────────────────────────
+          case 'update_get_state':
+            return ok(updater ? { ...updater.state } : { status: 'unavailable' });
+          case 'update_check':
+            if (!updater) return fail('updater not ready');
+            return ok(await updater.check());
+          case 'update_download':
+            if (!updater) return fail('updater not ready');
+            return ok(await updater.download());
+          case 'update_install':
+            if (!updater) return fail('updater not ready');
+            return ok(await updater.install());
+
+          // ── Misc / recently added ──────────────────────────────────────
+          case 'adb_get_status':
+            return ok(await pollAdbStatus(true));
+          case 'app_get_capabilities':
+            return ok(platformLayer.getCapabilities());
+          case 'app_save_connection': {
+            const conn = args.connection;
+            if (!conn || !conn.id) return fail('connection.id required');
+            const conns = loadConnections();
+            const idx = conns.findIndex((c) => c.id === conn.id);
+            if (idx >= 0) conns[idx] = conn; else conns.push(conn);
+            saveConnections(conns);
+            broadcastConnectionsChanged();
+            return ok({ ok: true, id: conn.id });
+          }
+          case 'app_delete_connection': {
+            if (!args.id) return fail('id required');
+            saveConnections(loadConnections().filter((c) => c.id !== args.id));
+            broadcastConnectionsChanged();
+            return ok({ ok: true, id: args.id });
+          }
+          case 'shell_show_item_in_folder':
+            try { shell.showItemInFolder(String(args.targetPath)); return ok({ ok: true }); }
+            catch (e) { return fail(e.message); }
+          case 'window_is_fullscreen':
+            return ok({ isFullScreen: mainWindow ? mainWindow.isFullScreen() : false });
+          case 'window_hide':
+            if (mainWindow) mainWindow.hide();
+            return ok({ ok: true });
+          case 'control_mouse_double_click': {
+            if (!controlService?.mouse) return fail('control service not available');
+            try { await controlService.mouse.doubleClick(args.x, args.y); return ok({ ok: true }); }
+            catch (e) { return fail(e.message); }
+          }
+          case 'control_debug_get_logs':
+            if (!controlService?.debug) return fail('control service not available');
+            return ok(controlService.debug.getLogs(args.filter));
+          case 'control_debug_get_stats':
+            if (!controlService?.debug) return fail('control service not available');
+            return ok(controlService.debug.getStats());
+          case 'control_debug_clear':
+            if (!controlService?.debug) return fail('control service not available');
+            controlService.debug.clear();
+            return ok({ ok: true });
+          case 'control_platform_info': {
+            const platform = require('./platform/index.cjs');
+            const info = platform.getPlatformInfo();
+            return ok({ type: info.platform, arch: info.arch });
+          }
+          case 'android_get_local_ip_for_target':
+            return ok(await handleControlCommand({ cmd: 'android:getLocalIpForTarget', args: [args.target] }));
 
           default:
             return { content: [{ type: 'text', text: 'Unknown tool: ' + name }], isError: true };
