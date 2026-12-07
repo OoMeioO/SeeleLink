@@ -1120,7 +1120,9 @@ class WebAPIClient {
   }
 
   async appGetCapabilities(): Promise<AppCapabilities> {
-    const caps: AppCapabilities = await this.sendMessage('invoke', 'app:getCapabilities', {});
+    const res: any = await this.sendMessage('invoke', 'app:getCapabilities', {});
+    // Control API 命令统一返回 { ok, result } 信封，WebBridge 直接透传，这里需要解包
+    const caps: AppCapabilities = res?.result ?? res;
     // 浏览器没有桌面窗口 chrome，但宿主的能力（终端类型/功能）继续沿用
     return { ...caps, window: { ...caps.window, chrome: 'web', menu: 'none' } };
   }
