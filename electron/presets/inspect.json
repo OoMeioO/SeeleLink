@@ -1,0 +1,43 @@
+{
+  "id": "dump-props",
+  "name": "设备属性",
+  "description": "抓取 getprop 或指定属性",
+  "category": "inspect",
+  "icon": "info",
+  "inputs": [
+    { "key": "key", "label": "属性前缀 (留空=全部)", "type": "text", "default": "" }
+  ],
+  "variants": [
+    {
+      "id": "adb-getprop",
+      "label": "ADB getprop",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "getprop", "{key}"], "name": "查属性" }
+      ]
+    },
+    {
+      "id": "adb-build-props",
+      "label": "系统版本信息",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "getprop", "ro.product.model"], "name": "model" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.build.version.release"], "name": "android" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.build.version.sdk"], "name": "sdk" },
+        { "action": "adb", "args": ["shell", "getprop", "ro.product.cpu.abi"], "name": "abi" }
+      ]
+    },
+    {
+      "id": "adb-settings-keys",
+      "label": "常用 Settings 键",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["shell", "settings", "get", "system", "screen_brightness"], "name": "screen_brightness" },
+        { "action": "adb", "args": ["shell", "settings", "get", "system", "user_rotation"], "name": "user_rotation" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "id": "power-off",
+  "name": "关机",
+  "description": "关闭设备电源 (adb / 串口 / CEC 遥控 standby)",
+  "category": "power",
+  "icon": "power",
+  "inputs": [],
+  "variants": [
+    {
+      "id": "adb-reboot-poweroff",
+      "label": "ADB reboot poweroff",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["reboot", "-p"], "name": "断电重启" }
+      ]
+    },
+    {
+      "id": "adb-power-key",
+      "label": "ADB 长按电源键",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adbKeyevent", "code": 26, "name": "电源键" }
+      ]
+    },
+    {
+      "id": "uart-poweroff",
+      "label": "UART 串口关机",
+      "transport": "serial",
+      "requires": { "conn": true },
+      "steps": [
+        { "action": "serial", "send": "reboot -p\r", "expect": "poweroff", "name": "串口关机" }
+      ]
+    }
+  ]
+}

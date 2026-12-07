@@ -1,0 +1,212 @@
+// SeeleLink device agent integration — discovery + control client.
+//
+// The agent broadcasts a JSON beacon on UDP/9399; we listen, keep a small
+// registry and push changes to the renderer.  Commands travel over plain
+// HTTP (POST /api/command) and events over the agent's WebSocket.
+const dgram = require('dgram');
+const http = require('http');
+const { WebSocket } = require('ws');
+const { BrowserWindow } = require('electron');
+
+const DISCOVERY_PORT = 9399;
+const STALE_MS = 15000;
+const REQUEST_TIMEOUT = 15000;
+// Image push decodes + scales on the device CPU; give it room instead of the
+// default request timeout (a 1080p PNG can take several seconds).
+const IMAGE_TIMEOUT = 120000;
+
+function broadcast(channel, payload) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      win.webContents.send(channel, payload);
+    } catch {
+      /* window closed between iteration and send */
+    }
+  }
+}
+
+function httpJson({ host, port, token, path, method, body, timeout }) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : JSON.stringify(body);
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (data) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(data);
+    }
+    const req = http.request(
+      { host, port, path, method: method || (data ? 'POST' : 'GET'), headers, timeout: timeout || REQUEST_TIMEOUT },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          try {
+            resolve(JSON.parse(text));
+          } catch {
+            reject(new Error(`invalid response (${res.statusCode}): ${text.slice(0, 120)}`));
+          }
+        });
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('request timeout')));
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+function registerDeviceIpc({ ipcMain, log }) {
+  const devices = new Map();      // key -> device record
+  const wsClients = new Map();    // key -> WebSocket
+  let udp = null;
+  let pruneTimer = null;
+
+  const logger = log || (() => {});
+
+  // -- discovery -----------------------------------------------------------
+  function startDiscovery() {
+    if (udp) return { ok: true, already: true };
+    udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    udp.on('message', (msg, rinfo) => {
+      let info;
+      try {
+        info = JSON.parse(msg.toString('utf8'));
+      } catch {
+        return;
+      }
+      if (!info || info.magic !== 'SEELELINK') return;
+      const key = `${rinfo.address}:${info.port}`;
+      const record = {
+        key,
+        host: rinfo.address,
+        port: info.port,
+        name: info.name || rinfo.address,
+        caps: Array.isArray(info.caps) ? info.caps : [],
+        auth: Boolean(info.auth),
+        version: info.version || '',
+        lastSeen: Date.now(),
+      };
+      const existed = devices.has(key);
+      devices.set(key, record);
+      broadcast('device:found', record);
+      if (!existed) logger(`[device] discovered ${record.name} @ ${key}`);
+    });
+    udp.on('error', (err) => {
+      logger(`[device] discovery error: ${err.message}`);
+    });
+    try {
+      udp.bind(DISCOVERY_PORT);
+    } catch (err) {
+      logger(`[device] cannot bind udp/${DISCOVERY_PORT}: ${err.message}`);
+      udp = null;
+      return { ok: false, error: err.message };
+    }
+    pruneTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [key, record] of devices) {
+        if (now - record.lastSeen > STALE_MS) {
+          devices.delete(key);
+          broadcast('device:lost', { key });
+          unsubscribe(key);
+        }
+      }
+    }, 5000);
+    return { ok: true };
+  }
+
+  function stopDiscovery() {
+    if (pruneTimer) {
+      clearInterval(pruneTimer);
+      pruneTimer = null;
+    }
+    if (udp) {
+      try {
+        udp.close();
+      } catch {
+        /* already closed */
+      }
+      udp = null;
+    }
+    return { ok: true };
+  }
+
+  // -- websocket events ----------------------------------------------------
+  function subscribe({ host, port, token }) {
+    const key = `${host}:${port}`;
+    if (wsClients.has(key)) return { ok: true, already: true };
+    const url = `ws://${host}:${port}/ws?token=${encodeURIComponent(token || '')}`;
+    const ws = new WebSocket(url);
+    ws.on('message', (data) => {
+      broadcast('device:event', { key, data: data.toString() });
+    });
+    ws.on('open', () => {
+      broadcast('device:connected', { key });
+    });
+    ws.on('close', () => {
+      wsClients.delete(key);
+      broadcast('device:disconnected', { key });
+    });
+    ws.on('error', (err) => {
+      logger(`[device] ws ${key} error: ${err.message}`);
+    });
+    wsClients.set(key, ws);
+    return { ok: true };
+  }
+
+  function unsubscribe(key) {
+    const ws = wsClients.get(key);
+    if (ws) {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+      wsClients.delete(key);
+    }
+    return { ok: true };
+  }
+
+  // -- request helpers (also used by MCP tools in main.cjs) -----------------
+  async function status(params) {
+    const { host, port, token } = params || {};
+    if (!host || !port) return { ok: false, error: 'host and port required' };
+    try {
+      return await httpJson({ host, port, token, path: '/api/status', method: 'GET' });
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  async function command(params) {
+    const { host, port, token, cmd, args } = params || {};
+    if (!host || !port) return { ok: false, error: 'host and port required' };
+    if (!cmd) return { ok: false, error: 'cmd required' };
+    try {
+      return await httpJson({
+        host,
+        port,
+        token,
+        path: '/api/command',
+        method: 'POST',
+        body: { cmd, args: args || {} },
+        timeout: cmd === 'device:display:image' ? IMAGE_TIMEOUT : REQUEST_TIMEOUT,
+      });
+    } catch (err) {
+      return { ok: false, error: err.message };
+    }
+  }
+
+  // -- ipc ----------------------------------------------------------------
+  ipcMain.handle('device:discovery:start', () => startDiscovery());
+  ipcMain.handle('device:discovery:stop', () => stopDiscovery());
+  ipcMain.handle('device:list', () => ({ ok: true, devices: Array.from(devices.values()) }));
+  ipcMain.handle('device:command', (_event, params) => command(params || {}));
+  ipcMain.handle('device:status', (_event, params) => status(params || {}));
+  ipcMain.handle('device:subscribe', (_event, params) => subscribe(params || {}));
+  ipcMain.handle('device:unsubscribe', (_event, key) => unsubscribe(key));
+
+  return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command };
+}
+
+module.exports = { registerDeviceIpc, DISCOVERY_PORT };

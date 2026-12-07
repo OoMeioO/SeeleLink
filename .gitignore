@@ -1,0 +1,37 @@
+node_modules/
+dist/
+dist-electron/
+*.zip
+logs/
+*.log
+
+# 打包产物(重新构建会再生成)
+release/
+release-cloud/
+
+# 本地开发脚本(含个人机器路径,不公开)
+scripts-local/
+
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+*.p12
+*.pfx
+
+# 用户配置 / 运行时数据
+.seelelink/
+*.tsbuildinfo
+coverage/
+
+# macOS / 编辑器
+.DS_Store
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]

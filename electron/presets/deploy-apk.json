@@ -1,0 +1,41 @@
+{
+  "id": "install-apk",
+  "name": "安装 APK",
+  "description": "推送并安装 APK 到设备 (adb install / 串口 pm install / FTP+串口)",
+  "category": "deploy",
+  "icon": "package",
+  "inputs": [
+    { "key": "apkPath", "label": "APK 路径", "type": "file" },
+    { "key": "device",  "label": "目标设备", "type": "device" }
+  ],
+  "variants": [
+    {
+      "id": "adb-install",
+      "label": "ADB install",
+      "transport": "adb",
+      "requires": { "device": true },
+      "steps": [
+        { "action": "adb", "args": ["install", "-r", "{apkPath}"], "name": "adb install -r" }
+      ]
+    },
+    {
+      "id": "serial-pm-install",
+      "label": "串口 pm install",
+      "transport": "serial",
+      "requires": { "conn": true },
+      "steps": [
+        { "action": "serial", "send": "pm install -r {apkPath}\r", "expect": "Success", "name": "串口 pm install" }
+      ]
+    },
+    {
+      "id": "ftp-push-serial-install",
+      "label": "FTP 推送 + 串口安装",
+      "transport": "mixed",
+      "requires": { "conn": true },
+      "steps": [
+        { "action": "ftpUpload", "localPath": "{apkPath}", "remoteDir": "/data/local/tmp", "name": "FTP 上传到设备" },
+        { "action": "serial", "send": "pm install -r /data/local/tmp/{apkName}\r", "expect": "Success", "name": "串口安装" }
+      ]
+    }
+  ]
+}
