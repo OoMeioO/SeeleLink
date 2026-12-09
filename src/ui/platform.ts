@@ -10,7 +10,7 @@ import type { AppCapabilities } from './types';
 /** 终端标签是否在当前平台可用（powershell 只有 Windows 有） */
 export function isShellTabSupported(tabId: string, caps: AppCapabilities | null | undefined): boolean {
   if (!caps) return true; // 能力未加载时先全显示，避免闪动
-  if (tabId === 'powershell') return caps.features.powershell === true;
+  if (tabId === 'powershell') return caps.features?.powershell === true;
   return true;
 }
 
