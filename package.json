@@ -33,7 +33,7 @@
     "appId": "com.seelelink.app",
     "productName": "SeeleLink",
     "copyright": "Copyright © 2026 SeeleLink",
-    "icon": "build/icon.png",
+    "icon": "build/icon-zoom.png",
     "directories": {
       "output": "release",
       "buildResources": "build"

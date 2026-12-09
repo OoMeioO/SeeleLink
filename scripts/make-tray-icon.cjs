@@ -2,7 +2,7 @@
 /**
  * make-tray-icon.cjs — 从应用图标生成 macOS 菜单栏/Windows 托盘图标
  *
- * 输出 18px（1x）与 36px（@2x），透明背景、轻微圆角。
+ * 输出 16/32/48/64px 多档（1x/2x/3x/4x），透明背景、轻微圆角。
  * 用法（必须用 Electron 运行）：
  *   Electron scripts/make-tray-icon.cjs <source.png> <out-dir>
  */
@@ -10,6 +10,7 @@ const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { pathToFileURL } = require('url');
 
 const [, , input, outDir] = process.argv;
 if (!input || !outDir) {
@@ -21,13 +22,16 @@ if (!fs.existsSync(src)) {
   console.error('源文件不存在:', src);
   process.exit(2);
 }
+const srcUrl = pathToFileURL(src).href;
 
 const TARGETS = [
-  { size: 18, file: 'tray-icon.png' },
-  { size: 36, file: 'tray-icon@2x.png' },
+  { size: 16, file: 'tray-icon.png' },
+  { size: 32, file: 'tray-icon@2x.png' },
+  { size: 48, file: 'tray-icon@3x.png' },
+  { size: 64, file: 'tray-icon@4x.png' },
 ];
 const SCALE = 4;
-const CANVAS = 36 * SCALE; // 最大渲染画布，复用一个窗口
+const CANVAS = 64 * SCALE; // 最大渲染画布，复用一个窗口
 
 app.disableHardwareAcceleration();
 
@@ -46,7 +50,7 @@ app.whenReady().then(async () => {
   html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   img{width:${size}px;height:${size}px;border-radius:${radius}px;display:block}
 </style>
-<img src="file://${encodeURI(src)}">`;
+<img src="${srcUrl}">`;
       const tmpHtml = path.join(os.tmpdir(), `seelelink-tray-${process.pid}-${target.size}.html`);
       fs.writeFileSync(tmpHtml, html, 'utf8');
 

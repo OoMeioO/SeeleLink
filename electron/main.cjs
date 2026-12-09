@@ -2274,9 +2274,11 @@ let streamWriteCount = 0;
 /** Build a nativeImage tray icon from the bundled icon assets. */
 function createTrayIcon() {
   const isMac = process.platform === 'darwin';
-  const png = path.join(__dirname, '../assets/tray-icon.png');
+  const png16 = path.join(__dirname, '../assets/tray-icon.png');
+  const png32 = path.join(__dirname, '../assets/tray-icon@2x.png');
+  const png64 = path.join(__dirname, '../assets/tray-icon@4x.png');
   const template = path.join(__dirname, '../assets/trayTemplate.png');
-  const jpg = path.join(__dirname, '../assets/SeeleLinkIcon.jpg');
+  const fallback = path.join(__dirname, '../assets/app-icon.png');
 
   // macOS: prefer the template image (auto-adapts to light/dark menu bar).
   if (isMac && fs.existsSync(template)) {
@@ -2286,16 +2288,16 @@ function createTrayIcon() {
       return img;
     }
   }
-  // Windows/Linux (and macOS fallback): colored app icon (18px + @2x)
-  if (fs.existsSync(png)) {
-    const img = nativeImage.createFromPath(png);
-    if (!img.isEmpty()) {
-      return isMac ? img : img.resize({ width: 16, height: 16 });
-    }
+  // Windows/Linux: use a 64px source (covers 200–300% DPI); the OS downscales
+  // for 100%/150%. A 16px source gets upscaled and looks blurry.
+  for (const file of [png64, png32, png16]) {
+    if (!fs.existsSync(file)) continue;
+    const img = nativeImage.createFromPath(file);
+    if (!img.isEmpty()) return img;
   }
-  if (fs.existsSync(jpg)) {
-    const img = nativeImage.createFromPath(jpg);
-    if (!img.isEmpty()) return img.resize({ width: 16, height: 16 });
+  if (fs.existsSync(fallback)) {
+    const img = nativeImage.createFromPath(fallback);
+    if (!img.isEmpty()) return isMac ? img : img.resize({ width: 32, height: 32 });
   }
   // Last-resort: 16x16 colored square so the tray still works.
   const b64 = 'data:image/png;base64,' +
@@ -2621,7 +2623,7 @@ function createWindow() {
     width: 1200, height: 800, minWidth: 900, minHeight: 600,
     ...platformWindowOptions,
     backgroundColor: '#1e1e1e',
-    icon: path.join(__dirname, '../assets/SeeleLinkIcon.jpg'),
+    icon: path.join(__dirname, '../assets/app-icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
 
