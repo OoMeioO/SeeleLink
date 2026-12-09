@@ -16,6 +16,7 @@ const CAP_LABEL: Record<string, string> = {
   usb: 'USB',
   serial: '串口',
   ftp: 'FTP',
+  net: '网络',
 };
 
 export function DeviceSidebar() {
@@ -142,8 +143,24 @@ export function DeviceSidebar() {
                 </span>
                 {active && connected && <Check size={11} color={c.success} />}
               </div>
-              <div style={{ fontSize: 10, color: c.textTertiary, marginTop: 2, fontFamily: 'Consolas, monospace' }}>
-                {d.host}:{d.port}
+              <div style={{ fontSize: 10, color: c.textTertiary, marginTop: 2, fontFamily: 'Consolas, monospace', display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.host}:{d.port}</span>
+                {d.iface === 'usb0' && (
+                  <span
+                    title="通过 USB 网卡连接"
+                    style={{
+                      fontSize: 8,
+                      padding: '0 4px',
+                      borderRadius: 3,
+                      background: c.primary + '22',
+                      color: c.primary,
+                      lineHeight: '13px',
+                      flexShrink: 0,
+                    }}
+                  >
+                    USB
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 3, marginTop: 4, flexWrap: 'wrap', alignItems: 'center' }}>
                 {d.caps.map((cap) => (

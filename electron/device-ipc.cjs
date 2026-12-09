@@ -85,6 +85,8 @@ function registerDeviceIpc({ ipcMain, log }) {
         caps: Array.isArray(info.caps) ? info.caps : [],
         auth: Boolean(info.auth),
         version: info.version || '',
+        // sender-side interface name (usb0 / wlan0), used to badge USB links
+        iface: info.iface || '',
         lastSeen: Date.now(),
       };
       const existed = devices.has(key);

@@ -19,6 +19,7 @@ from .core.server import AgentServer
 from .backends.display.x3_fb import X3FbDisplay
 from .backends.display.x11_fullscreen import X11FullscreenDisplay
 from .backends.ftp.server import FtpServerBackend
+from .backends.net.wifi import WifiBackend
 from .backends.serial.tty_bridge import SerialBridgeBackend
 from .backends.usb.configfs import UsbGadgetBackend
 
@@ -30,6 +31,7 @@ BACKEND_CLASSES = [
     UsbGadgetBackend,
     SerialBridgeBackend,
     FtpServerBackend,
+    WifiBackend,
 ]
 
 

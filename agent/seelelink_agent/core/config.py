@@ -30,6 +30,14 @@ DEFAULT_CONFIG = {
     # usb gadget
     "gadget_name": "seelelink",
     "udisk_backing": None,        # e.g. /dev/mmcblk2p1 or /var/lib/.../udisk.img
+    # usb network (RNDIS/ECM): gives the host a wired link even without WiFi
+    "usb_net": True,
+    "usb_net_function": "rndis",  # rndis (Windows friendly) or ecm
+    "usb_net_iface": "usb0",
+    "usb_net_ip": "192.168.7.2",
+    "usb_net_prefix": 24,
+    "usb_net_dhcp_start": "192.168.7.10",
+    "usb_net_dhcp_end": "192.168.7.100",
     # serial
     "serial_allow": ["/dev/ttyUSB*", "/dev/ttyACM*", "/dev/ttyS*"],
     # ftp
@@ -38,9 +46,10 @@ DEFAULT_CONFIG = {
     "ftp_port": 2121,
 }
 
-_INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height", "ftp_port"}
+_INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height", "ftp_port",
+             "usb_net_prefix"}
 _FLOAT_KEYS = {"discovery_interval"}
-_BOOL_KEYS = {"discovery", "ftp_enabled"}
+_BOOL_KEYS = {"discovery", "ftp_enabled", "usb_net"}
 
 
 def _coerce(key, value):

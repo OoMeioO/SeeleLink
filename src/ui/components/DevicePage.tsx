@@ -10,16 +10,18 @@ import { useTheme } from '../themes';
 import {
   Monitor, Usb, Cable, FolderOpen, RefreshCw, Loader, Check, X,
   Plug, Power, FileImage, AlertTriangle, Folder, File, Send,
+  Wifi, Lock, Trash2,
 } from 'lucide-react';
 import { useDevice, type Device } from './DeviceContext';
 
-type Cap = 'display' | 'usb' | 'serial' | 'ftp';
+type Cap = 'display' | 'usb' | 'serial' | 'ftp' | 'net';
 
 const CAP_META: Record<Cap, { label: string; Icon: React.ComponentType<{ size?: number | string }> }> = {
   display: { label: 'HDMI', Icon: Monitor },
   usb: { label: 'USB', Icon: Usb },
   serial: { label: '串口', Icon: Cable },
   ftp: { label: 'FTP', Icon: FolderOpen },
+  net: { label: '网络', Icon: Wifi },
 };
 
 function fmtSize(n: number) {
@@ -139,6 +141,16 @@ function DevicePane({ device }: { device: Device }) {
   const [ftpEntries, setFtpEntries] = useState<any[]>([]);
   const [ftpLoading, setFtpLoading] = useState(false);
 
+  // network / wifi provisioning
+  const [netStatus, setNetStatus] = useState<any>(null);
+  const [networks, setNetworks] = useState<any[]>([]);
+  const [netProfiles, setNetProfiles] = useState<any[]>([]);
+  const [netScanning, setNetScanning] = useState(false);
+  const [netSelected, setNetSelected] = useState('');
+  const [netPassword, setNetPassword] = useState('');
+  const [netBusy, setNetBusy] = useState(false);
+  const [netError, setNetError] = useState('');
+
   // uvc camera
   const uvcFileRef = useRef<HTMLInputElement | null>(null);
   const [uvcImageName, setUvcImageName] = useState('');
@@ -206,6 +218,7 @@ function DevicePane({ device }: { device: Device }) {
   const ftpUser = status?.caps?.ftp?.user || 'seelelink';
   const uvcRaw = status?.caps?.usb?.uvc;
   const uvcInfo = uvcRaw && typeof uvcRaw === 'object' ? uvcRaw : null;
+  const usbNet = status?.caps?.usb?.usb_net;
   const uvcSupported = uvcInfo ? Boolean(uvcInfo.supported) : Boolean(uvcRaw);
   const uvcBound = Boolean(uvcInfo?.bound);
   const uvcVideo = uvcInfo?.video || '-';
@@ -374,9 +387,90 @@ function DevicePane({ device }: { device: Device }) {
     }
   };
 
+  // ── network actions ────────────────────────────────────────────────────
+  const loadNet = async () => {
+    const r = await call('device:net:status');
+    if (r.ok) setNetStatus(r.result || r);
+    else setNetError(r.error || '读取网络状态失败');
+  };
+
+  const loadNetProfiles = async () => {
+    const r = await call('device:net:wifi:profiles');
+    if (r.ok) setNetProfiles(r.result?.profiles || []);
+  };
+
+  const scanNetworks = async () => {
+    setNetScanning(true);
+    setNetError('');
+    const r = await call('device:net:wifi:scan');
+    setNetScanning(false);
+    if (r.ok) {
+      setNetworks(r.result?.networks || r.networks || []);
+    } else {
+      setNetError(r.error || '扫描失败');
+    }
+  };
+
+  const connectWifi = async () => {
+    if (!netSelected) return;
+    const target = networks.find((n) => n.ssid === netSelected);
+    setNetBusy(true);
+    setNetError('');
+    const r = await call('device:net:wifi:connect', {
+      ssid: netSelected,
+      password: netPassword,
+      security: target?.security || '',
+    });
+    setNetBusy(false);
+    if (r.ok) {
+      notify(true, `正在连接 ${netSelected}…`);
+      setNetPassword('');
+    } else {
+      setNetError(r.error || '连接失败');
+    }
+  };
+
+  const forgetWifi = async (ssid: string) => {
+    const r = await call('device:net:wifi:forget', { ssid });
+    if (r.ok) {
+      notify(true, `已删除 ${ssid}`);
+      loadNetProfiles();
+      loadNet();
+    } else {
+      notify(false, r.error || '删除失败');
+    }
+  };
+
+  // 连接过程中轮询状态（关联 + DHCP 可能要几十秒）
+  useEffect(() => {
+    if (netStatus?.connect?.state !== 'connecting') return;
+    const timer = window.setInterval(async () => {
+      const r = await call('device:net:status');
+      if (r.ok) setNetStatus(r.result || r);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [netStatus?.connect?.state, call]);
+
+  // 连接结束时提示一次
+  const lastConnectRef = useRef('');
+  useEffect(() => {
+    const st = netStatus?.connect;
+    if (!st) return;
+    const marker = `${st.ssid}:${st.state}:${st.finished || ''}`;
+    if (marker === lastConnectRef.current) return;
+    lastConnectRef.current = marker;
+    if (st.state === 'ok') notify(true, `已连接 ${st.ssid}`);
+    if (st.state === 'failed') notify(false, st.error || `连接 ${st.ssid} 失败`);
+  }, [netStatus, notify]);
+
   useEffect(() => {
     if (connected && tab === 'serial' && ports.length === 0) loadPorts();
     if (connected && tab === 'ftp' && ftpEntries.length === 0) loadFtp('/');
+    if (connected && tab === 'net' && !netStatus) {
+      loadNet();
+      loadNetProfiles();
+      scanNetworks();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected, tab]);
 
@@ -851,6 +945,170 @@ function DevicePane({ device }: { device: Device }) {
                       {ftpEntries.length === 0 && !ftpLoading && (
                         <div style={{ fontSize: 12, color: c.textTertiary, padding: 12 }}>空目录</div>
                       )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* network / wifi provisioning */}
+              {tab === 'net' && caps.includes('net') && (
+                <div style={grid}>
+                  <div style={panel}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 10 }}>
+                      <Wifi size={13} color={c.primary} />
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>当前网络</span>
+                      <span
+                        style={{
+                          marginLeft: 'auto',
+                          fontSize: 10,
+                          padding: '2px 8px',
+                          borderRadius: 999,
+                          background: netStatus?.wifi?.state?.includes('connected') ? c.success : c.bgTertiary,
+                          color: netStatus?.wifi?.state?.includes('connected') ? '#fff' : c.textTertiary,
+                        }}
+                      >
+                        {netStatus?.wifi?.state || '未知'}
+                      </span>
+                    </div>
+                    {statRow('SSID', netStatus?.wifi?.ssid || '-')}
+                    {statRow('IP', netStatus?.wifi?.ip || '-')}
+                    {statRow('网关', netStatus?.wifi?.gateway || '-')}
+                    {statRow('信号', netStatus?.wifi?.signal != null ? `${netStatus.wifi.signal} dBm` : '-')}
+                    {statRow('速率', netStatus?.wifi?.bitrate || '-')}
+                    {statRow(
+                      'USB 网卡',
+                      usbNet?.up ? `${usbNet.iface} ${usbNet.addresses?.[0] || usbNet.ip}` : '未启用',
+                    )}
+                    <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                      <button style={btn()} onClick={() => { loadNet(); loadNetProfiles(); }}>
+                        <RefreshCw size={12} /> 刷新状态
+                      </button>
+                    </div>
+                    <div style={{ fontSize: 11, color: c.textTertiary, marginTop: 12, lineHeight: 1.65 }}>
+                      WiFi 改坏了也不影响 USB 连接：插着 USB 线就能从这里重新配置。
+                    </div>
+                  </div>
+
+                  <div style={panel}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 10 }}>
+                      <Wifi size={13} color={c.primary} />
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>可用网络</span>
+                      <button
+                        style={{ ...btn(), marginLeft: 'auto', padding: '4px 8px', fontSize: 11 }}
+                        onClick={scanNetworks}
+                        disabled={netScanning}
+                      >
+                        {netScanning ? <Loader size={11} /> : <RefreshCw size={11} />} 扫描
+                      </button>
+                    </div>
+                    <div style={{ maxHeight: 320, overflow: 'auto' }}>
+                      {networks.map((n: any) => {
+                        const active = netSelected === n.ssid;
+                        return (
+                          <div
+                            key={n.ssid}
+                            onClick={() => { setNetSelected(n.ssid); setNetPassword(''); setNetError(''); }}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              padding: '7px 8px',
+                              borderRadius: 6,
+                              cursor: 'pointer',
+                              borderBottom: `1px solid ${c.borderLight}`,
+                              background: active ? c.bgSelected : 'transparent',
+                            }}
+                          >
+                            <Wifi size={13} color={active ? c.primary : c.textTertiary} />
+                            <span style={{ flex: 1, minWidth: 0, fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {n.ssid}
+                            </span>
+                            {n.in_use && (
+                              <span style={{ fontSize: 9, padding: '1px 6px', borderRadius: 999, background: c.success, color: '#fff' }}>
+                                已连接
+                              </span>
+                            )}
+                            {n.security && <Lock size={10} color={c.textTertiary} />}
+                            <span style={{ fontSize: 10, color: c.textTertiary, fontFamily: 'Consolas, monospace', width: 26, textAlign: 'right' }}>
+                              {n.signal}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {networks.length === 0 && !netScanning && (
+                        <div style={{ fontSize: 12, color: c.textTertiary, padding: 12 }}>
+                          未扫描到网络，点「扫描」重试
+                        </div>
+                      )}
+                    </div>
+
+                    {netSelected && (() => {
+                      const target = networks.find((n: any) => n.ssid === netSelected);
+                      const needsPassword = Boolean(target?.security);
+                      return (
+                        <div style={{ marginTop: 12, paddingTop: 10, borderTop: `1px solid ${c.border}` }}>
+                          <div style={label}>{netSelected}</div>
+                          {needsPassword && (
+                            <input
+                              type="password"
+                              value={netPassword}
+                              onChange={(e) => setNetPassword(e.target.value)}
+                              onKeyDown={(e) => e.key === 'Enter' && connectWifi()}
+                              placeholder="WiFi 密码"
+                              style={input}
+                            />
+                          )}
+                          <button
+                            style={{ ...btn('primary'), width: '100%', marginTop: 8 }}
+                            onClick={connectWifi}
+                            disabled={netBusy || (needsPassword && !netPassword)}
+                          >
+                            {netBusy ? <Loader size={12} /> : <Wifi size={12} />} 连接
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    {netError && (
+                      <div style={{ fontSize: 11, color: c.error, marginTop: 8 }}>{netError}</div>
+                    )}
+                    {netStatus?.connect?.state === 'connecting' && (
+                      <div style={{ fontSize: 11, color: c.warning, marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <Loader size={11} /> 正在连接 {netStatus.connect.ssid}…
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={panel}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 10 }}>
+                      <FolderOpen size={13} color={c.primary} />
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>已保存网络</span>
+                    </div>
+                    {netProfiles.map((p: any) => (
+                      <div
+                        key={p.name}
+                        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: `1px solid ${c.borderLight}`, fontSize: 12 }}
+                      >
+                        <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {p.ssid || p.name}
+                        </span>
+                        {p.autoconnect === 'yes' && (
+                          <span style={{ fontSize: 9, color: c.textTertiary }}>自动</span>
+                        )}
+                        <button
+                          style={{ ...btn('danger'), padding: '3px 7px', fontSize: 10 }}
+                          onClick={() => forgetWifi(p.ssid || p.name)}
+                          title="删除该 WiFi 配置"
+                        >
+                          <Trash2 size={10} /> 忘记
+                        </button>
+                      </div>
+                    ))}
+                    {netProfiles.length === 0 && (
+                      <div style={{ fontSize: 12, color: c.textTertiary, padding: 8 }}>暂无保存的 WiFi</div>
+                    )}
+                    <div style={{ fontSize: 11, color: c.textTertiary, marginTop: 12, lineHeight: 1.65 }}>
+                      选一个网络，输入密码，点「连接」即可。设备会保存配置并在开机时自动连接。
                     </div>
                   </div>
                 </div>

@@ -12,6 +12,7 @@ import glob
 import logging
 import os
 import shutil
+import signal
 import subprocess
 import time
 import uuid
@@ -27,6 +28,11 @@ EXTCON_UNBIND = "/sys/bus/platform/drivers/extcon-usb-gpio/unbind"
 UVC_FUNCTION = "uvc.usb0"
 UVC_WIDTH = 640
 UVC_HEIGHT = 480
+
+RNDIS_FUNCTION = "rndis.usb0"
+ECM_FUNCTION = "ecm.usb0"
+USB_NET_PID = "/run/seelelink-usbnet.pid"
+USB_NET_LOG = "/var/log/seelelink-usbnet.log"
 
 
 def _write(path, value):
@@ -93,7 +99,25 @@ class UsbGadgetBackend(Backend):
         self._serial = uuid.uuid4().hex[:12]
         self._uvc_proc = None
         self._uvc_image = None
+        self.usb_net_enabled = bool(config.get("usb_net", True))
+        self.usb_net_function = (config.get("usb_net_function") or "rndis").lower()
+        self.usb_net_iface = config.get("usb_net_iface") or "usb0"
+        self.usb_net_ip = config.get("usb_net_ip") or "192.168.7.2"
+        self.usb_net_prefix = int(config.get("usb_net_prefix", 24))
+        self.usb_net_dhcp_start = config.get("usb_net_dhcp_start") or "192.168.7.10"
+        self.usb_net_dhcp_end = config.get("usb_net_dhcp_end") or "192.168.7.100"
+        self._dnsmasq = None
         self._ensure_device_mode()
+
+    def start(self):
+        # Bring the wired USB link up at boot so the host can reach the agent
+        # even when WiFi is missing or misconfigured.
+        if not self.usb_net_enabled:
+            return
+        try:
+            self.usb_net_on()
+        except Exception as exc:
+            LOG.warning("USB network unavailable: %s", exc)
 
     # -- role handling -----------------------------------------------------
     def _ensure_device_mode(self):
@@ -195,6 +219,138 @@ class UsbGadgetBackend(Backend):
     def _uvc_linked(self):
         return os.path.lexists(os.path.join(self.gadget_dir, "configs", "c.1", UVC_FUNCTION))
 
+    # -- USB network (RNDIS / ECM) -----------------------------------------
+    def _net_function_name(self):
+        return RNDIS_FUNCTION if self.usb_net_function == "rndis" else ECM_FUNCTION
+
+    def _net_linked(self):
+        return os.path.lexists(os.path.join(self.gadget_dir, "configs", "c.1", self._net_function_name()))
+
+    def _ensure_net_function(self):
+        name = self._net_function_name()
+        path = self._function(name)
+        fresh = not os.path.isdir(path)
+        _mkdir(path)
+        if fresh:
+            # Locally administered MACs; the host side is fixed as well so the
+            # interface is easy to recognise in the PC's network list.
+            _write(os.path.join(path, "dev_addr"), "02:11:22:33:44:66")
+            _write(os.path.join(path, "host_addr"), "02:11:22:33:44:67")
+        self._link(name)
+
+    def _wait_iface(self, timeout=6.0):
+        path = "/sys/class/net/" + self.usb_net_iface
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if os.path.exists(path):
+                return True
+            time.sleep(0.2)
+        return os.path.exists(path)
+
+    def _configure_usb_iface(self):
+        if not self._wait_iface():
+            raise RuntimeError("interface %s did not appear" % self.usb_net_iface)
+        subprocess.run(["ip", "link", "set", self.usb_net_iface, "up"],
+                       capture_output=True, check=False)
+        current = subprocess.run(["ip", "-4", "addr", "show", "dev", self.usb_net_iface],
+                                 capture_output=True, text=True)
+        if self.usb_net_ip not in (current.stdout or ""):
+            subprocess.run(["ip", "addr", "add", "%s/%d" % (self.usb_net_ip, self.usb_net_prefix),
+                            "dev", self.usb_net_iface], capture_output=True, check=False)
+
+    def _stop_dhcp(self):
+        if os.path.exists(USB_NET_PID):
+            try:
+                with open(USB_NET_PID) as handle:
+                    pid = int(handle.read().strip() or 0)
+                if pid > 1:
+                    os.kill(pid, signal.SIGTERM)
+                    time.sleep(0.3)
+            except (OSError, ValueError):
+                pass
+            _rm(USB_NET_PID)
+        if self._dnsmasq is not None:
+            if self._dnsmasq.poll() is None:
+                try:
+                    self._dnsmasq.terminate()
+                except OSError:
+                    pass
+            self._dnsmasq = None
+
+    def _start_dhcp(self):
+        if self._dnsmasq is not None and self._dnsmasq.poll() is None:
+            return
+        if not shutil.which("dnsmasq"):
+            LOG.warning("dnsmasq not found; USB host will not receive a DHCP lease")
+            return
+        self._stop_dhcp()
+        cmd = [
+            "dnsmasq",
+            # keep the process in the foreground so Popen can track it; without
+            # this dnsmasq daemonizes and the parent exits immediately.
+            "--keep-in-foreground",
+            "--interface=" + self.usb_net_iface,
+            "--bind-interfaces",
+            "--port=0",
+            "--dhcp-range=%s,%s,255.255.255.0,12h" % (self.usb_net_dhcp_start, self.usb_net_dhcp_end),
+            "--dhcp-option=3," + self.usb_net_ip,
+            "--dhcp-option=6,223.5.5.5",
+            "--no-hosts",
+            "--no-resolv",
+            "--pid-file=" + USB_NET_PID,
+            "--log-facility=" + USB_NET_LOG,
+        ]
+        self._dnsmasq = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+        if self._dnsmasq.poll() is not None:
+            raise RuntimeError("dnsmasq exited (see %s)" % USB_NET_LOG)
+
+    def usb_net_on(self):
+        if not os.path.isdir("/sys/kernel/config"):
+            raise ValueError("configfs not available")
+        self._ensure_gadget()
+        self._ensure_net_function()
+        if not self._bound():
+            self._bind()
+        self._configure_usb_iface()
+        self._start_dhcp()
+        self.usb_net_enabled = True
+        LOG.info("USB network up on %s (%s/%d)", self.usb_net_iface,
+                 self.usb_net_ip, self.usb_net_prefix)
+        return self.usb_net_status()
+
+    def usb_net_off(self):
+        self._stop_dhcp()
+        if os.path.isdir(self.gadget_dir):
+            self._unbind()
+            self._unlink(self._net_function_name())
+        self.usb_net_enabled = False
+        return self.usb_net_status()
+
+    def usb_net_status(self):
+        iface = self.usb_net_iface
+        exists = os.path.exists("/sys/class/net/" + iface)
+        addresses = []
+        if exists:
+            res = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", iface],
+                                 capture_output=True, text=True)
+            for line in (res.stdout or "").splitlines():
+                parts = line.split()
+                if "inet" in parts:
+                    addresses.append(parts[parts.index("inet") + 1])
+        return {
+            "enabled": self.usb_net_enabled,
+            "function": self._net_function_name(),
+            "iface": iface,
+            "ip": self.usb_net_ip,
+            "prefix": self.usb_net_prefix,
+            "up": exists,
+            "addresses": addresses,
+            "dhcp": self._dnsmasq is not None and self._dnsmasq.poll() is None,
+            "linked": self._net_linked(),
+            "bound": self._bound(),
+        }
+
     # -- mass storage ------------------------------------------------------
     def _recreate_function(self, name):
         """Drop a function from the config and recreate it cleanly."""
@@ -246,8 +402,11 @@ class UsbGadgetBackend(Backend):
             return {"ok": True, "bound": False}
         self._unbind()
         self._unlink("mass_storage.0")
-        LOG.info("U disk ejected (UDC unbound, mass_storage unlinked)")
-        return {"ok": True, "bound": False}
+        if self._net_linked():
+            # keep the USB network alive after the U disk is removed
+            self._bind()
+        LOG.info("U disk ejected (mass_storage unlinked)")
+        return {"ok": True, "bound": self._bound()}
 
     def set_media(self, backing):
         path = os.path.join(self._function("mass_storage.0"), "lun.0", "file")
@@ -371,6 +530,9 @@ class UsbGadgetBackend(Backend):
         self._uvc_stop_stream()
         self._unbind()
         self._uvc_cleanup()
+        if self._net_linked():
+            # keep the USB network alive after UVC is removed
+            self._bind()
         return {"ok": True, "bound": self._bound()}
 
     def _uvc_stop_stream(self):
@@ -453,6 +615,7 @@ class UsbGadgetBackend(Backend):
 
     def stop(self):
         self._uvc_stop_stream()
+        self._stop_dhcp()
 
     # -- capabilities / dispatch -------------------------------------------
     def capabilities(self):
@@ -460,6 +623,7 @@ class UsbGadgetBackend(Backend):
         if os.path.exists("/sys/kernel/config"):
             functions.append("mass_storage")
             functions.append("acm")
+            functions.append(self.usb_net_function)
             if glob.glob("/lib/modules/*/kernel/drivers/usb/gadget/function/usb_f_uvc.ko"):
                 functions.append("uvc")
         return {
@@ -471,8 +635,10 @@ class UsbGadgetBackend(Backend):
             "udisk_mounted": self._udisk_linked(),
             "uvc": self.uvc_supported(),
             "uvc_bound": self._uvc_linked() and self._bound(),
+            "usb_net": self.usb_net_status(),
             "actions": ["status", "role", "udisk:mount", "udisk:eject", "udisk:media",
                         "serial:on", "serial:off",
+                        "net:on", "net:off", "net:status",
                         "uvc:status", "uvc:on", "uvc:off", "uvc:image"],
         }
 
@@ -484,6 +650,7 @@ class UsbGadgetBackend(Backend):
             "udisk": self.udisk_backing,
             "udisk_mounted": self._udisk_linked(),
             "serial": self._serial_on,
+            "usb_net": self.usb_net_status(),
             "uvc": self.uvc_status(),
         }
 
@@ -502,6 +669,12 @@ class UsbGadgetBackend(Backend):
             return self.serial_on()
         if action == "serial:off":
             return self.serial_off()
+        if action == "net:status":
+            return self.usb_net_status()
+        if action == "net:on":
+            return self.usb_net_on()
+        if action == "net:off":
+            return self.usb_net_off()
         if action == "uvc:status":
             return self.uvc_status()
         if action == "uvc:on":

@@ -17,6 +17,8 @@ export type Device = {
   caps: string[];
   auth: boolean;
   version: string;
+  /** Sender-side interface from the discovery beacon (usb0 / wlan0). */
+  iface?: string;
 };
 
 const emptyStatus = { caps: {} as Record<string, any> };
