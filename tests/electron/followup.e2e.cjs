@@ -266,6 +266,84 @@ function wsInvoke(port, token, action, data = {}) {
     record('E2E-C8', 'Copy Config disabled reason is associated for assistive tech', describedBy === 'mcp-copy-config-reason' ? 'PASS' : 'FAIL',
       'aria-describedby=mcp-copy-config-reason', describedBy);
 
+    // ── TCP Control API token exposure (security blocker) ─────────────────
+    const tcpGet = await tcpCommand(controlPort, 'mcpApi:getConfig');
+    record('E2E-SEC-TCP-GET', 'TCP mcpApi:getConfig never returns the token',
+      tcpGet.ok === true && !JSON.stringify(tcpGet).includes(mcpToken) ? 'PASS' : 'FAIL',
+      { ok: true, tokenLeaked: false }, tcpGet);
+
+    const tcpCopy = await tcpCommand(controlPort, 'mcpApi:getCopyConfig');
+    record('E2E-SEC-TCP-COPY', 'TCP mcpApi:getCopyConfig is denied and leaks no token',
+      tcpCopy.ok === false && !JSON.stringify(tcpCopy).includes(mcpToken) ? 'PASS' : 'FAIL',
+      { ok: false, tokenLeaked: false }, tcpCopy);
+
+    const tcpSetToken = await tcpCommand(controlPort, 'mcpApi:setConfig', [
+      { enabled: true, host: '127.0.0.1', port: mcpPort, token: 'tcp-leak-attempt' },
+    ]);
+    record('E2E-SEC-TCP-SET', 'TCP token-bearing mcpApi:setConfig is denied and leaks no token',
+      tcpSetToken.ok === false && !JSON.stringify(tcpSetToken).includes('tcp-leak-attempt') && !JSON.stringify(tcpSetToken).includes(mcpToken) ? 'PASS' : 'FAIL',
+      { ok: false, tokenLeaked: false }, tcpSetToken);
+
+    // The denied write must not change the live MCP token.
+    const afterDeniedSet = await mcpRequest(mcpPort, mcpToken, 'tools/list', {});
+    record('E2E-SEC-TOKEN-INTACT', 'Denied TCP token write did not change the MCP token',
+      !!afterDeniedSet.result && !afterDeniedSet.error ? 'PASS' : 'FAIL',
+      'tools/list succeeds with the original token', { error: afterDeniedSet.error?.message });
+
+    // ── Listening enforcement + restart/validation (conditions 3, 4) ──────
+    const portInput = win.locator('[data-testid="mcp-port"]');
+    const savedPort = await portInput.inputValue();
+    // Point MCP at the Control API's busy port; the server cannot listen.
+    await portInput.fill(String(controlPort));
+    await win.locator('[data-testid="mcp-save"]').click();
+    await win.waitForTimeout(1500);
+    const stoppedCopy = await win.evaluate(() => window.electronAPI.mcpApiGetCopyConfig());
+    const stoppedDisabled = await copyBtn.isDisabled();
+    const stoppedReason = await reason.innerText();
+    record('E2E-C9', 'getCopyConfig enforces listening (stopped server)',
+      stoppedCopy && stoppedCopy.ok === false && stoppedCopy.error === 'MCP Server 未运行' && stoppedDisabled && stoppedReason.includes('未运行') ? 'PASS' : 'FAIL',
+      { error: 'MCP Server 未运行', disabled: true, reason: 'MCP Server 未运行' }, { stoppedCopy, stoppedDisabled, stoppedReason });
+
+    // Restart must refresh state and keep the failure visible.
+    await win.locator('[data-testid="mcp-restart"]').click();
+    await win.waitForTimeout(1000);
+    const afterRestartStopped = await win.evaluate(() => window.electronAPI.mcpApiGetConfig());
+    record('E2E-C10', 'Restart refreshes listening state (still stopped)',
+      afterRestartStopped && afterRestartStopped.listening === false ? 'PASS' : 'FAIL',
+      { listening: false }, afterRestartStopped);
+
+    // Restore the original port via Save; listening/Copy Config must recover.
+    await portInput.fill(savedPort);
+    await win.locator('[data-testid="mcp-save"]').click();
+    await win.waitForTimeout(1500);
+    const restored = await win.evaluate(() => window.electronAPI.mcpApiGetConfig());
+    const restoredCopy = await win.evaluate(() => window.electronAPI.mcpApiGetCopyConfig());
+    const restoredEnabled = await copyBtn.isEnabled();
+    record('E2E-C11', 'Save restores listening and Copy Config',
+      restored && restored.listening === true && restoredCopy && restoredCopy.ok === true && restoredEnabled ? 'PASS' : 'FAIL',
+      { listening: true, copyOk: true, enabled: true }, { restored, restoredCopy, restoredEnabled });
+
+    // Restart button refreshes listening/token state for the restored config.
+    await win.locator('[data-testid="mcp-restart"]').click();
+    await win.waitForTimeout(1200);
+    const afterRestartOk = await win.evaluate(() => window.electronAPI.mcpApiGetConfig());
+    const afterRestartCopy = await win.evaluate(() => window.electronAPI.mcpApiGetCopyConfig());
+    record('E2E-C12', 'Restart refreshes listening and Copy Config',
+      afterRestartOk && afterRestartOk.listening === true && afterRestartCopy && afterRestartCopy.ok === true ? 'PASS' : 'FAIL',
+      { listening: true, copyOk: true }, { afterRestartOk, afterRestartCopy });
+
+    // Invalid host must be rejected before applying (persisted config unchanged).
+    await hostInput.fill('http://bad');
+    await win.locator('[data-testid="mcp-save"]').click();
+    await win.waitForTimeout(600);
+    const invalidToast = (await win.getByText('Host 无效', { exact: true }).count()) > 0;
+    const persistedAfterInvalid = await win.evaluate(() => window.electronAPI.mcpApiGetConfig());
+    record('E2E-C13', 'Invalid host is rejected before applying',
+      invalidToast && persistedAfterInvalid.host === savedHost ? 'PASS' : 'FAIL',
+      { toast: 'Host 无效', persistedHost: savedHost }, { invalidToast, persistedHost: persistedAfterInvalid.host });
+    await hostInput.fill(savedHost);
+    await win.waitForTimeout(200);
+
     // ── Shared automation gate (conditions 4, 5) ──────────────────────────
     // Focus a text input and select its content; if any keyboard tool ran, the
     // clipboard or the input value would change.
@@ -347,7 +425,16 @@ function wsInvoke(port, token, action, data = {}) {
     await waitFor(async () => (await sessionCount()) >= 2, 6000);
     await win.waitForTimeout(900);
 
-    // Focus outside the terminal, then cycle twice.
+    const focusTerm = async () => {
+      const id = await activeTabId();
+      await win.evaluate((tid) => {
+        const m = window.__seelelinkTerminals;
+        if (m && m.get(tid)) m.get(tid).focus();
+      }, id);
+      await win.waitForTimeout(150);
+    };
+
+    // Focus outside the terminal, then cycle once.
     await win.click('[data-nav-tab="cmd"]');
     await win.waitForTimeout(200);
     const beforeTab = await activeTabId();
@@ -357,8 +444,34 @@ function wsInvoke(port, token, action, data = {}) {
     record('E2E-D3-CYCLE', 'Ctrl+Tab switches tabs from outside the terminal', beforeTab !== afterTab ? 'PASS' : 'FAIL',
       'active tab changes', { beforeTab, afterTab });
 
+    // Consecutive forward switching while the terminal has focus.
+    await focusTerm();
+    const f0 = await activeTabId();
+    await win.keyboard.press('Control+Tab');
+    await win.waitForTimeout(350);
+    const f1 = await activeTabId();
+    await focusTerm();
+    await win.keyboard.press('Control+Tab');
+    await win.waitForTimeout(350);
+    const f2 = await activeTabId();
+    record('E2E-D3-FWD2', 'Consecutive Ctrl+Tab from the terminal keeps switching', f1 !== f0 && f2 !== f1 ? 'PASS' : 'FAIL',
+      'active tab changes on both presses', { f0, f1, f2 });
+
+    // Consecutive backward switching while the terminal has focus.
+    await focusTerm();
+    const b0 = await activeTabId();
+    await win.keyboard.press('Control+Shift+Tab');
+    await win.waitForTimeout(350);
+    const b1 = await activeTabId();
+    await focusTerm();
+    await win.keyboard.press('Control+Shift+Tab');
+    await win.waitForTimeout(350);
+    const b2 = await activeTabId();
+    record('E2E-D3-BACK2', 'Consecutive Ctrl+Shift+Tab from the terminal keeps switching', b1 !== b0 && b2 !== b1 ? 'PASS' : 'FAIL',
+      'active tab changes on both presses', { b0, b1, b2 });
+
     // The TerminalPanel focuses the terminal after a switch; typing must reach it.
-    await win.waitForTimeout(500);
+    await focusTerm();
     const token = 'AFTER_SWITCH_' + Date.now();
     await win.keyboard.type(`echo ${token}`);
     await win.keyboard.press('Enter');
@@ -367,7 +480,9 @@ function wsInvoke(port, token, action, data = {}) {
     record('E2E-D3-TYPE', 'Typing after Ctrl+Tab reaches xterm and focus stays usable', typedOk && focusInTerminal ? 'PASS' : 'FAIL',
       { typed: token, focusInTerminal: true }, { typedOk, focusInTerminal });
 
-    // IME composition must not switch tabs.
+    // IME composition must not switch tabs. Playwright cannot inject a real
+    // IME session, so this exercises the handler's isComposing branch with a
+    // synthetic event; the pure routing guard is unit-tested separately.
     const beforeIme = await activeTabId();
     await win.evaluate(() => {
       document.dispatchEvent(new KeyboardEvent('keydown', {
@@ -376,8 +491,10 @@ function wsInvoke(port, token, action, data = {}) {
     });
     await win.waitForTimeout(250);
     const afterIme = await activeTabId();
-    record('E2E-D3-IME', 'Ctrl+Tab during IME composition does not switch tabs', beforeIme === afterIme ? 'PASS' : 'FAIL',
+    record('E2E-D3-IME-SYNTHETIC', 'Ctrl+Tab during a synthetic composing event does not switch tabs', beforeIme === afterIme ? 'PASS' : 'FAIL',
       { beforeIme, afterIme }, { beforeIme, afterIme });
+    record('E2E-D3-IME-REAL', 'Real IME composition', 'UNVERIFIED',
+      'requires a real IME session', 'not injectable via Playwright; core guard unit-tested');
 
     // ── macOS terminal copy/paste + tab close (conditions 7, D-1/D-2) ─────
     if (process.platform === 'darwin') {

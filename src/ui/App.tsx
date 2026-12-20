@@ -816,7 +816,11 @@ export default function App() {
     // Only send token when the field was edited. Omitting it keeps the
     // persisted token unchanged; sending null explicitly clears it.
     if (mcpCfg.tokenDirty) payload.token = (mcpCfg.token || '').trim() || null;
-    await window.electronAPI?.mcpApiSetConfig?.(payload);
+    const saved = await window.electronAPI?.mcpApiSetConfig?.(payload);
+    if (saved && saved.ok === false) {
+      showToast(saved.error || 'MCP 配置无效');
+      return;
+    }
     const c = await window.electronAPI?.mcpApiGetConfig?.();
     if (c) {
       const next = mcpConfigToForm(c);
@@ -824,6 +828,18 @@ export default function App() {
       setMcpSavedCfg(mcpFormToSaved(next));
     }
     showToast('MCP Server 已保存并重启');
+  };
+  const restartMcpCfg = async () => {
+    const r = await window.electronAPI?.mcpApiRestart?.();
+    // Refresh persisted/listening/token state even when the restart fails.
+    const c = await window.electronAPI?.mcpApiGetConfig?.();
+    if (c) {
+      const next = mcpConfigToForm(c);
+      setMcpCfg(next);
+      setMcpSavedCfg(mcpFormToSaved(next));
+    }
+    if (r && r.ok === false) showToast(r.error || 'MCP 重启失败');
+    else showToast('MCP Server 已重启');
   };
   const saveLogCfg = async () => {
     if (!logCfg) return;
@@ -1271,7 +1287,7 @@ export default function App() {
               <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
               <input data-testid="mcp-port" value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
               <button data-testid="mcp-save" onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
-              <button onClick={() => window.electronAPI?.mcpApiRestart?.()} style={cfgBtnGhost}>重启服务</button>
+              <button data-testid="mcp-restart" onClick={restartMcpCfg} style={cfgBtnGhost}>重启服务</button>
             </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>

@@ -85,6 +85,10 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 | `window_capture_get_config` | — | `{mode}` | 获取截图配置 |
 | `window_capture_set_config` | `{mode}` | — | 设置截图模式 |
 
+> **应用内说明**：`window_send_keys` 只通过 `webContents.sendInputEvent` 向
+> SeeleLink 自己的窗口注入按键，不是 OS 级自动化，不受 `features.automation`
+> 门禁限制（与 `control_keyboard_*` 不同）。
+
 ### 鼠标控制（绝对屏幕坐标）
 
 | 工具 | 参数 | 返回 | 说明 |

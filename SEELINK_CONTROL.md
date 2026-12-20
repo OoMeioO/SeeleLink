@@ -29,6 +29,8 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 | `plugin:list/get/enable/disable/uninstall`、`ir:load/save` | 扩展能力 |
 | `quit` | 退出应用 |
 
+> `window:sendKeys` / `window_send_keys` 只通过 `webContents.sendInputEvent` 向 SeeleLink 自己的窗口注入按键,不是 OS 级自动化,不受 `features.automation` 门禁限制;受门禁的是 `control:keyboard:*` / `control_keyboard_*`。
+
 > `log-session:*`、`ftp:*`、`presets:list/get`、`adb-bridge:*` 等是 **WebBridge/IPC** 动作,不属于 Control API;详见 `docs/features-extended.md`。
 
 ## 鉴权与方法

@@ -63,9 +63,21 @@ If the MCP server has a token configured, add an `Authorization` header:
 }
 ```
 
-Or use **Settings → MCP Server → 复制配置** (Copy Config) to copy the current
-host/port/token as a ready-to-paste `mcpServers` snippet. The control is
-disabled with a reason when MCP is not enabled or host/port are missing.
+Or use **Settings → MCP Server → 复制配置** (Copy Config) to copy the
+persisted/running server config as a ready-to-paste `mcpServers` snippet. The
+control is disabled with a visible reason when:
+
+- MCP is not enabled;
+- the MCP server is not currently listening (for example after a failed restart);
+- the editable form has unsaved changes (save first so the JSON matches the
+  running server);
+- the host is invalid or the port is not an integer in 1-65535; or
+- the host is non-loopback and no token is configured (the server refuses to
+  bind non-loopback without a token).
+
+The snippet includes `Authorization: Bearer <token>` when a token is persisted;
+the token is never returned by the broad `mcpApi:getConfig` path and is not
+exposed over the unauthenticated TCP Control API.
 
 ---
 
@@ -112,6 +124,10 @@ Tools use `snake_case` naming. Arguments are passed as an object.
 | `window_send_keys` | `{keys:string[]}` | — | Send keys (e.g. `["Ctrl","a"]`) |
 | `window_capture_get_config` | — | `{mode}` | Get capture config |
 | `window_capture_set_config` | `{mode}` | — | Set capture mode |
+
+> **App-scoped note:** `window_send_keys` injects keys only into SeeleLink's own
+> window via `webContents.sendInputEvent`. It is not OS-level automation and is
+> not gated by `features.automation` (unlike `control_keyboard_*`).
 
 ### Mouse Control (absolute screen coordinates)
 

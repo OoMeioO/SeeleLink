@@ -72,15 +72,52 @@ function normalisePort(port: number | string | null | undefined): number {
 function isIPv4(host: string): boolean {
   const parts = host.split('.');
   if (parts.length !== 4) return false;
-  return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
+  // Match Node's net.isIP: no leading zeros (except "0") and 0-255.
+  return parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
 }
 
 function isIPv6(host: string): boolean {
-  if (!host.includes(':') || !/^[0-9A-Fa-f:.]+$/.test(host)) return false;
-  if ((host.match(/::/g) || []).length > 1) return false;
-  const parts = host.split(':');
-  if (parts.length > 9) return false;
-  return parts.every((p) => p === '' || /^[0-9A-Fa-f]{1,4}$/.test(p));
+  let s = host;
+  // net.isIP accepts a non-empty zone id (e.g. fe80::1%eth0).
+  const pct = s.indexOf('%');
+  if (pct !== -1) {
+    if (pct === s.length - 1) return false;
+    s = s.slice(0, pct);
+  }
+  if (!s || !/^[0-9A-Fa-f:.]+$/.test(s)) return false;
+
+  // An embedded IPv4 tail (e.g. ::ffff:192.0.2.1) counts as two groups.
+  let ipv4TailGroups = 0;
+  if (s.includes('.')) {
+    const lastColon = s.lastIndexOf(':');
+    if (lastColon === -1) return false;
+    const tail = s.slice(lastColon + 1);
+    if (!isIPv4(tail)) return false;
+    ipv4TailGroups = 2;
+    s = s.slice(0, lastColon + 1);
+  }
+
+  const halves = s.split('::');
+  if (halves.length > 2) return false;
+  const hasDoubleColon = halves.length === 2;
+  const head = halves[0];
+  const tail = hasDoubleColon ? halves[1] : '';
+  const headGroups = head === '' ? [] : head.split(':');
+  const tailGroups = tail === '' ? [] : tail.split(':');
+
+  // The trailing ':' left after removing an IPv4 tail is not an empty group.
+  if (ipv4TailGroups > 0 && s.endsWith(':')) {
+    if (tailGroups.length && tailGroups[tailGroups.length - 1] === '') tailGroups.pop();
+    else if (headGroups.length && headGroups[headGroups.length - 1] === '') headGroups.pop();
+  }
+
+  const groups = [...headGroups, ...tailGroups];
+  for (const g of groups) {
+    if (!/^[0-9A-Fa-f]{1,4}$/.test(g)) return false;
+  }
+  const total = groups.length + ipv4TailGroups;
+  // With '::' at least one group must be compressed (net.isIP semantics).
+  return hasDoubleColon ? total < 8 : total === 8;
 }
 
 /** Validate a hostname / IPv4 / IPv6 literal without scheme or path. */
@@ -90,6 +127,9 @@ export function isValidMcpHost(host: string | null | undefined): boolean {
   if (h.includes('://') || /[\/\\?#@\s]/.test(h)) return false;
   if (h.startsWith('[') && h.endsWith(']')) return isIPv6(h.slice(1, -1));
   if (isIPv4(h) || isIPv6(h)) return true;
+  // Dotted-numeric hosts must be valid IPv4; do not fall back to a DNS lookup
+  // for values like 01.2.3.4 or 256.1.1.1 that net.isIP rejects.
+  if (/^[0-9.]+$/.test(h) && h.includes('.')) return false;
   // DNS hostname (labels 1-63 chars, total <= 253).
   return /^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(h);
 }

@@ -9,9 +9,9 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
 interface WebAPI {
   // --- Connection management ---
@@ -140,7 +140,8 @@ interface WebAPI {
   controlApiFindAvailablePort: (host: string) => Promise<number>;
   mcpApiGetConfig: () => Promise<McpApiConfig | null>;
   mcpApiGetCopyConfig: () => Promise<McpCopyConfigResult | null>;
-  mcpApiSetConfig: (cfg: McpApiConfig & { token?: string | null }) => Promise<void>;
+  mcpApiSetConfig: (cfg: McpApiConfig & { token?: string | null }) => Promise<McpSetConfigResult | null>;
+  mcpApiRestart: () => Promise<{ ok: boolean; error?: string; listening?: boolean } | null>;
   mcpApiFindAvailablePort: (host: string) => Promise<number>;
   windowCaptureGetConfig: () => Promise<{ mode: 'auto' | 'foreground' | 'gdi' }>;
   windowCaptureSetConfig: (cfg: { mode: 'auto' | 'foreground' | 'gdi' }) => Promise<{ mode: string } | { error: string }>;
@@ -951,9 +952,16 @@ class WebAPIClient {
     return r && r.result ? r.result : r;
   }
 
-  async mcpApiSetConfig(cfg: McpApiConfig & { token?: string | null }): Promise<void> {
+  async mcpApiSetConfig(cfg: McpApiConfig & { token?: string | null }): Promise<McpSetConfigResult | null> {
     // WebBridge passes this object as args[0] to handleControlCommand.
-    return this.sendMessage('invoke', 'mcpApi:setConfig', cfg);
+    const r = await this.sendMessage('invoke', 'mcpApi:setConfig', cfg);
+    return r && r.result ? r.result : r;
+  }
+
+  async mcpApiRestart(): Promise<{ ok: boolean; error?: string; listening?: boolean } | null> {
+    const r = await this.sendMessage('invoke', 'mcpApi:restart', {});
+    if (r && r.result) return { ok: r.ok !== false, listening: r.result.listening };
+    return r;
   }
 
   async mcpApiFindAvailablePort(host: string): Promise<number> {

@@ -27,7 +27,7 @@ Add to your OpenClaw config (usually at `~/.openclaw/config.json` or via `opencl
 }
 ```
 
-Or use **Settings → MCP Server → 复制配置** (Copy Config) inside SeeleLink to copy the current host/port/token as a ready-to-paste `mcpServers` JSON snippet. The button is disabled with a reason when MCP is not enabled or host/port are missing.
+Or use **Settings → MCP Server → 复制配置** (Copy Config) inside SeeleLink to copy the persisted/running server config as a ready-to-paste `mcpServers` JSON snippet. The button is disabled with a visible reason when MCP is off, the server is not listening, the form has unsaved changes, the host/port is invalid, or a non-loopback host has no token. The token is included only in the copied JSON and is never returned by `mcpApi:getConfig` or the unauthenticated TCP Control API.
 
 ### Available MCP Tools
 

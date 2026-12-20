@@ -104,6 +104,10 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 | `window:stopDebug` | — | 停止调试模式 |
 | `window:getBounds` | — | 获取窗口和内容边界（与 `window:bounds` 相同）|
 
+> **应用内说明**：`window:sendKeys` 只通过 `webContents.sendInputEvent` 向
+> SeeleLink 自己的窗口注入按键，不是 OS 级桌面自动化，不受 `features.automation`
+> 门禁限制。OS 级的 `control:keyboard:*` 才受门禁（macOS 设计如此，见键盘章节）。
+
 ### 应用状态（渲染进程）
 
 | 命令 | 参数 | 说明 |

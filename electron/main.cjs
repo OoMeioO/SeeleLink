@@ -247,6 +247,22 @@ const AUTOMATION_CONTROL_COMMANDS = new Set([
   'control:keyboard:selectAll',
 ]);
 
+/**
+ * Public (non-secret) view of the MCP config. Never includes the token.
+ * Used by getConfig/setConfig over IPC, TCP and WebBridge so a config response
+ * can never leak the token through a control channel.
+ */
+function publicMcpConfig(cfg) {
+  return {
+    ok: true,
+    enabled: !!cfg?.enabled,
+    host: cfg?.host || '127.0.0.1',
+    port: Number(cfg?.port) || 9381,
+    tokenSet: !!cfg?.token,
+    listening: mcpHttpServer !== null,
+  };
+}
+
 // ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
 // 优先级:ANDROID_HOME / ANDROID_SDK_ROOT / 标准 LOCALAPPDATA SDK;
 // 最后才是开发者本机兜底路径(不阻塞通用环境,换机无此目录会自动跳过)。
@@ -2851,7 +2867,7 @@ function startControlServer(cfg) {
         if (!line.trim()) continue;
         try {
           const req = JSON.parse(line);
-          const result = await handleControlCommand(req);
+          const result = await handleControlCommand(req, { channel: 'tcp' });
           // 归一化"双 ok":内层命令返回 {ok:false,error} 时,外层必须也是 ok:false,
           // 否则 AI 只看外层会误判成功。
           if (result && typeof result === 'object' && result.ok === false) {
@@ -3575,7 +3591,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           log('WebBridge: denied control command via invoke:', action);
           return { error: 'command denied over WebBridge: ' + action };
         }
-        return handleControlCommand({ cmd: action, args: [data] });
+        return handleControlCommand({ cmd: action, args: [data] }, { channel: 'webbridge' });
     }
   } catch (e) {
     log('WebBridge invoke error:', e.message);
@@ -5182,7 +5198,7 @@ const { isLoopbackMcpHost, validateMcpServerConfig, buildMcpCopyConfig } = requi
 async function startMcpServer(cfg) {
   // Always stop the previous HTTP server first so `listening` reflects the
   // current config and a restart does not leave the old port bound.
-  stopMcpServer();
+  await stopMcpServer();
   if (!cfg || !cfg.enabled) { log('MCP server: disabled'); return; }
   if (!isLoopbackMcpHost(cfg.host) && !cfg.token) {
     log('MCP server: refusing to bind non-loopback host without a token');
@@ -5945,18 +5961,42 @@ async function startMcpServer(cfg) {
 
           case 'mcp_api_get_config': {
             const cfg = loadConfig().mcpApi;
-            return { content: [{ type: 'text', text: JSON.stringify({ enabled: cfg.enabled, host: cfg.host, port: cfg.port, listening: mcpHttpServer !== null }) }] };
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: cfg.enabled, host: cfg.host, port: cfg.port, tokenSet: !!cfg.token, listening: mcpHttpServer !== null }) }] };
           }
 
           case 'mcp_api_set_config': {
             const cfg = loadConfig();
-            if (args.enabled !== undefined) cfg.mcpApi.enabled = args.enabled;
-            if (args.host !== undefined) cfg.mcpApi.host = args.host;
-            if (args.port !== undefined) cfg.mcpApi.port = args.port;
+            const next = { ...cfg.mcpApi };
+            if (args.enabled !== undefined) next.enabled = args.enabled;
+            if (args.host !== undefined) next.host = args.host;
+            if (args.port !== undefined) next.port = args.port;
+            if (args.token !== undefined) next.token = args.token;
+            // No-op calls must not restart the HTTP server that is serving this
+            // very request (that would hang up the client).
+            const changed =
+              next.enabled !== cfg.mcpApi.enabled ||
+              next.host !== cfg.mcpApi.host ||
+              next.port !== cfg.mcpApi.port ||
+              next.token !== cfg.mcpApi.token;
+            if (!changed) {
+              return { content: [{ type: 'text', text: JSON.stringify(publicMcpConfig(cfg.mcpApi)) }] };
+            }
+            if (next.enabled) {
+              const validation = validateMcpServerConfig(next);
+              if (!validation.ok) {
+                return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: validation.error }) }], isError: true };
+              }
+            }
+            cfg.mcpApi = next;
             saveConfig(cfg);
             appConfig = cfg;
-            startMcpServer(cfg.mcpApi);
-            return { content: [{ type: 'text', text: JSON.stringify(cfg.mcpApi) }] };
+            // This tool is served by the MCP HTTP server itself. Restarting it
+            // synchronously would close the socket for the current request, so
+            // schedule the restart after the response is sent.
+            setImmediate(() => {
+              startMcpServer(cfg.mcpApi).catch((e) => log('MCP restart error:', e.message));
+            });
+            return { content: [{ type: 'text', text: JSON.stringify({ ...publicMcpConfig(cfg.mcpApi), restarting: true }) }] };
           }
 
           // ── App Debug ─────────────────────────────────────────────────
@@ -6577,10 +6617,24 @@ async function startMcpServer(cfg) {
   }
 }
 
-function stopMcpServer() {
-  if (mcpHttpServer) {
-    try { mcpHttpServer.close(); } catch (e) {}
-    mcpHttpServer = null;
+async function stopMcpServer() {
+  const server = mcpHttpServer;
+  mcpHttpServer = null;
+  if (server) {
+    await new Promise((resolve) => {
+      let settled = false;
+      let timer;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(finish, 1500);
+      try { server.close(finish); } catch (e) { finish(); }
+      // Force-close keep-alive sockets so close() cannot hang a restart.
+      try { server.closeAllConnections?.(); } catch (e) { /* ignore */ }
+    });
   }
   if (mcpServer) {
     try { mcpServer.close(); } catch (e) {}
@@ -6693,9 +6747,12 @@ const scrcpyManager = new ScrcpyManager({
 
 // 鼠标/键盘自动化命令的共享门禁集合定义在文件顶部(WebBridge/TCP/IPC/MCP 共用)。
 
-async function handleControlCommand(req) {
+async function handleControlCommand(req, context = {}) {
   if (!req || typeof req !== 'object') return { error: 'invalid request' };
   const { cmd, args = [] } = req;
+  // Channel matters for token-bearing MCP config methods: the TCP Control API
+  // is unauthenticated (loopback by default), while WebBridge is token-gated.
+  const channel = context.channel || 'tcp';
 
   // SECURITY NOTE: No command whitelist is enforced here.
   // All commands are allowed because handleControlCommand is called from
@@ -7745,12 +7802,17 @@ async function handleControlCommand(req) {
       });
     }
     case 'mcpApi:getConfig': {
-      return { ok: true, result: { enabled: appConfig.mcpApi?.enabled ?? false, host: appConfig.mcpApi?.host || '127.0.0.1', port: appConfig.mcpApi?.port || 9381, tokenSet: !!appConfig.mcpApi?.token, listening: mcpHttpServer !== null } };
+      return { ok: true, result: publicMcpConfig(appConfig.mcpApi) };
     }
     case 'mcpApi:getCopyConfig': {
+      // The TCP Control API is unauthenticated; never expose the token there.
+      if (channel === 'tcp') {
+        return { ok: false, error: 'mcpApi:getCopyConfig is denied over the Control API (use Settings or authenticated WebBridge)' };
+      }
       const mcpCfg = loadConfig().mcpApi;
       const validation = validateMcpServerConfig(mcpCfg);
       if (!validation.ok) return { ok: false, error: validation.error };
+      if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行' };
       const snippet = buildMcpCopyConfig(mcpCfg);
       return {
         ok: true,
@@ -7760,21 +7822,43 @@ async function handleControlCommand(req) {
           host: mcpCfg.host,
           port: mcpCfg.port,
           tokenSet: !!mcpCfg.token,
-          listening: mcpHttpServer !== null,
+          listening: true,
         },
       };
     }
     case 'mcpApi:setConfig': {
       if (!args[0] || typeof args[0] !== 'object') return { ok: false, error: 'config object required' };
       const cfg = args[0];
-      if (!appConfig.mcpApi) appConfig.mcpApi = {};
-      if (cfg.enabled !== undefined) appConfig.mcpApi.enabled = cfg.enabled;
-      if (cfg.host !== undefined) appConfig.mcpApi.host = cfg.host;
-      if (cfg.port !== undefined) appConfig.mcpApi.port = cfg.port;
-      if (cfg.token !== undefined) appConfig.mcpApi.token = cfg.token;
+      // The TCP Control API is unauthenticated; reject token writes there.
+      if (channel === 'tcp' && cfg.token !== undefined) {
+        return { ok: false, error: 'Setting an MCP token is denied over the Control API (use Settings or authenticated WebBridge)' };
+      }
+      const next = { ...(appConfig.mcpApi || {}) };
+      if (cfg.enabled !== undefined) next.enabled = cfg.enabled;
+      if (cfg.host !== undefined) next.host = cfg.host;
+      if (cfg.port !== undefined) next.port = cfg.port;
+      if (cfg.token !== undefined) next.token = cfg.token;
+      // Validate before applying; disabling is always allowed.
+      if (next.enabled) {
+        const validation = validateMcpServerConfig(next);
+        if (!validation.ok) return { ok: false, error: validation.error };
+      }
+      appConfig.mcpApi = next;
       saveConfig(appConfig);
       await startMcpServer(appConfig.mcpApi);
-      return { ok: true, result: appConfig.mcpApi };
+      return { ok: true, result: publicMcpConfig(appConfig.mcpApi) };
+    }
+    case 'mcpApi:restart': {
+      const cfg = loadConfig().mcpApi;
+      if (cfg.enabled) {
+        const validation = validateMcpServerConfig(cfg);
+        if (!validation.ok) return { ok: false, error: validation.error };
+      }
+      await startMcpServer(cfg);
+      if (cfg.enabled && mcpHttpServer === null) {
+        return { ok: false, error: 'MCP Server 未运行' };
+      }
+      return { ok: true, result: { listening: mcpHttpServer !== null } };
     }
     case 'mcpApi:findAvailablePort': {
       const host = (args[0] && args[0].host) ? args[0].host : '127.0.0.1';
@@ -8094,7 +8178,7 @@ app.on('will-quit', async () => {
   try { irBoardOps.cleanupAll(); } catch (e) { /* ignore */ }
   await shutdownPlugins();
   stopControlServer();
-  stopMcpServer();
+  await stopMcpServer();
   stopWebBridgeServer();
   stopWebUIServer();
   if (tray) { try { tray.destroy(); } catch (e) {} tray = null; }
@@ -9107,23 +9191,18 @@ ipcMain.handle('webBridge:setToken', async (event, token) => {
 
 // Get current MCP config (never includes the token; use getCopyConfig for that)
 ipcMain.handle('mcpApi:getConfig', async () => {
-  const cfg = loadConfig().mcpApi;
-  return {
-    enabled: cfg.enabled,
-    host: cfg.host,
-    port: cfg.port,
-    tokenSet: !!cfg.token,
-    listening: mcpHttpServer !== null,
-  };
+  return publicMcpConfig(loadConfig().mcpApi);
 });
 
 // Dedicated Copy Config path: reads the persisted config (including the token)
 // and returns only the ready-to-paste JSON. The token is never logged and is
-// not part of the broad getConfig response.
+// not part of the broad getConfig response. Only the authenticated renderer
+// reaches this IPC; the unauthenticated TCP path denies it.
 ipcMain.handle('mcpApi:getCopyConfig', async () => {
   const cfg = loadConfig().mcpApi;
   const validation = validateMcpServerConfig(cfg);
   if (!validation.ok) return { ok: false, error: validation.error };
+  if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行' };
   const snippet = buildMcpCopyConfig(cfg);
   return {
     ok: true,
@@ -9132,7 +9211,7 @@ ipcMain.handle('mcpApi:getCopyConfig', async () => {
     host: cfg.host,
     port: cfg.port,
     tokenSet: !!cfg.token,
-    listening: mcpHttpServer !== null,
+    listening: true,
   };
 });
 
@@ -9140,14 +9219,21 @@ ipcMain.handle('mcpApi:getCopyConfig', async () => {
 ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port, token }) => {
   log('mcpApi:setConfig', { enabled, host, port, token: token ? '***' : undefined });
   const cfg = loadConfig();
-  if (enabled !== undefined) cfg.mcpApi.enabled = enabled;
-  if (host !== undefined) cfg.mcpApi.host = host;
-  if (port !== undefined) cfg.mcpApi.port = port;
-  if (token !== undefined) cfg.mcpApi.token = token;
+  const next = { ...cfg.mcpApi };
+  if (enabled !== undefined) next.enabled = enabled;
+  if (host !== undefined) next.host = host;
+  if (port !== undefined) next.port = port;
+  if (token !== undefined) next.token = token;
+  // Validate before applying; disabling is always allowed.
+  if (next.enabled) {
+    const validation = validateMcpServerConfig(next);
+    if (!validation.ok) return { ok: false, error: validation.error };
+  }
+  cfg.mcpApi = next;
   saveConfig(cfg);
   appConfig = cfg;
   await startMcpServer(cfg.mcpApi);
-  return cfg.mcpApi;
+  return publicMcpConfig(cfg.mcpApi);
 });
 
 // Settings 里的"重启服务":显式停再起(承载 host/port/token 变更)
@@ -9157,9 +9243,16 @@ ipcMain.handle('controlApi:restart', async () => {
   return { ok: true };
 });
 ipcMain.handle('mcpApi:restart', async () => {
-  stopMcpServer();
-  await startMcpServer(appConfig.mcpApi);
-  return { ok: true };
+  const cfg = appConfig.mcpApi;
+  if (cfg.enabled) {
+    const validation = validateMcpServerConfig(cfg);
+    if (!validation.ok) return { ok: false, error: validation.error, listening: false };
+  }
+  await startMcpServer(cfg);
+  if (cfg.enabled && mcpHttpServer === null) {
+    return { ok: false, error: 'MCP Server 未运行', listening: false };
+  }
+  return { ok: true, listening: mcpHttpServer !== null };
 });
 
 // Find a random available port for MCP

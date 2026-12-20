@@ -63,7 +63,7 @@
 - [x] 修复 `disconnectSerial` 未定义、日志清理 `mtimeMs.getTime()`、`loadConfig` 丢失 `update`、浏览器模式双 WebSocket 连接
 - [x] Android Control API/MCP 的 adb 调用改为 `spawn(adbPath, args)`，消除 shell 拼接并适配 mac 路径
 - [x] 快捷键平台化：macOS `Cmd+W` 关标签（`Ctrl+W` 保留 readline）；Windows/Linux `Ctrl+W` 仅焦点不在终端时关标签、终端内 `Ctrl+Shift+W`；`Ctrl+Tab` / `Ctrl+Shift+Tab` 捕获阶段连续切换；文档统一 `Cmd+V` / `Ctrl+V`（见 [shortcuts.md](shortcuts.md)）
-- [x] MCP 键盘工具与 Control API/WebBridge 共用 `features.automation` 门禁（macOS 所有公共路径返回同一可读错误）；Settings → MCP Server 新增「复制配置」按钮：通过专用 IPC 读取**已保存并运行中**的配置（含重启后仍保留的 token），表单有未保存修改或服务未运行时禁用并显示原因
+- [x] MCP 键盘工具与 Control API/WebBridge 共用 `features.automation` 门禁（macOS 所有公共路径返回同一可读错误）；Settings → MCP Server 新增「复制配置」按钮：通过专用 IPC 读取**已保存并运行中**的配置（含重启后仍保留的 token），表单有未保存修改、服务未运行、host/port 无效或非回环无 token 时禁用并显示原因；token 相关方法在未认证的 TCP Control API 上被拒绝
 
 ### 2026-11 终端复制粘贴 / 文件拖放
 

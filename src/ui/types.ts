@@ -200,6 +200,17 @@ export interface McpCopyConfigResult {
   listening?: boolean;
 }
 
+/** Result of an MCP setConfig/restart call (never contains the token). */
+export interface McpSetConfigResult {
+  ok: boolean;
+  error?: string;
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  tokenSet?: boolean;
+  listening?: boolean;
+}
+
 export interface LogConfig {
   enabled: boolean;
   path: string | null;
@@ -527,7 +538,8 @@ export interface WindowAPI {
   controlApiSetConfig: (cfg: { enabled: boolean; host: string; port: number }) => Promise<void>;
   mcpApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number; tokenSet?: boolean; listening?: boolean; token?: string | null } | null>;
   mcpApiGetCopyConfig: () => Promise<McpCopyConfigResult | null>;
-  mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number; token?: string | null }) => Promise<void>;
+  mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number; token?: string | null }) => Promise<McpSetConfigResult | null>;
+  mcpApiRestart: () => Promise<{ ok: boolean; error?: string; listening?: boolean } | null>;
 
   // Android
   androidConnect: (connId: string, deviceId: string) => Promise<void>;
@@ -629,7 +641,6 @@ export interface WindowAPI {
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<{ ok: boolean; error?: string }>;
   controlApiRestart?: () => Promise<void>;
-  mcpApiRestart?: () => Promise<void>;
   onConnectionsChanged?: (cb: () => void) => void;
 
   // ── Operation Presets ─────────────────────────────────────────────────

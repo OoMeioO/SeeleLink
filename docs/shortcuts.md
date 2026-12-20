@@ -73,6 +73,10 @@
 - `tests/unit/terminalClipboardShortcuts.test.ts`：macOS / Windows / Linux 的
   `Cmd+V` / `Ctrl+V` / `Win+V` / `Win+C` 修饰键路由。
 - `tests/electron/followup.e2e.cjs`：真实 Electron 验证 Copy Config 重启
-  token、MCP/TCP/WebBridge 门禁、`Ctrl+Tab` 后输入与 IME、macOS 粘贴/关闭标签。
-- `tests/unit/mcpConfig.test.ts`：MCP `mcpServers` 配置片段与可用性。
-- Windows/Linux 的 Electron 矩阵仍需在对应平台复跑；本机只验证了纯路由单测。
+  token、MCP/TCP/WebBridge 门禁、连续正向/反向 `Ctrl+Tab` 与切换后输入、
+  macOS 粘贴/关闭标签。真实 IME 会话无法通过 Playwright 注入，E2E 只注入
+  合成 composing 事件；IME 守卫本身由 `shortcutRouting` 单测覆盖。
+- `tests/unit/mcpConfig.test.ts` / `tests/unit/mcpHostParity.test.ts`：
+  MCP `mcpServers` 配置片段、可用性与 renderer/main host 校验一致性。
+- Windows/Linux 的 Electron 矩阵仍需在对应平台复跑；本机只验证了纯路由单测，
+  **不宣称 Windows/Linux 已完整验证**。

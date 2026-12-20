@@ -24,6 +24,9 @@ function isValidMcpHost(host) {
     return net.isIP(h.slice(1, -1)) === 6;
   }
   if (net.isIP(h)) return true;
+  // Dotted-numeric hosts must be valid IPv4; do not fall back to a DNS lookup
+  // for values like 01.2.3.4 or 256.1.1.1 that net.isIP rejects.
+  if (/^[0-9.]+$/.test(h) && h.includes('.')) return false;
   // DNS hostname (labels 1-63 chars, total <= 253).
   return /^(?=.{1,253}$)([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)(\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$/.test(h);
 }

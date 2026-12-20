@@ -111,6 +111,11 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 | `window:stopDebug` | — | Stop debug mode |
 | `window:getBounds` | — | Get window and content bounds (same as `window:bounds`) |
 
+> **App-scoped note:** `window:sendKeys` injects keys only into SeeleLink's own
+> window via `webContents.sendInputEvent`. It is not OS-level desktop automation
+> and is not gated by `features.automation`. The OS-level `control:keyboard:*`
+> commands are gated (macOS denies them by design; see the keyboard section).
+
 ### App State (renderer process)
 
 | Command | Args | Description |
