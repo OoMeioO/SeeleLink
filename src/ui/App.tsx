@@ -65,10 +65,13 @@ type McpSavedState = {
 };
 
 function mcpConfigToForm(c: { enabled: boolean; host: string; port: number; tokenSet?: boolean; listening?: boolean }): McpFormState {
+  const port = (c.port === undefined || c.port === null) ? 9381 : Number(c.port);
   return {
     enabled: !!c.enabled,
     host: c.host || '127.0.0.1',
-    port: Number(c.port) || 9381,
+    // Preserve an explicit 0 so validation can reject it instead of silently
+    // turning it into 9381.
+    port: Number.isFinite(port) ? port : 9381,
     token: null,
     tokenSet: !!c.tokenSet,
     tokenDirty: false,
@@ -811,13 +814,25 @@ export default function App() {
     const payload: { enabled: boolean; host: string; port: number; token?: string | null } = {
       enabled: mcpCfg.enabled,
       host: mcpCfg.host.trim(),
-      port: Number(mcpCfg.port) || 9381,
+      // Do not substitute 9381 for 0/empty; the main process rejects invalid
+      // ports so the UI cannot show a false success.
+      port: Number(mcpCfg.port),
     };
     // Only send token when the field was edited. Omitting it keeps the
     // persisted token unchanged; sending null explicitly clears it.
     if (mcpCfg.tokenDirty) payload.token = (mcpCfg.token || '').trim() || null;
     const saved = await window.electronAPI?.mcpApiSetConfig?.(payload);
     if (saved && saved.ok === false) {
+      if (saved.saved === true) {
+        // Persisted but the server failed to listen (e.g. port in use):
+        // refresh so the UI shows listening:false, not a stale success state.
+        const failed = await window.electronAPI?.mcpApiGetConfig?.();
+        if (failed) {
+          const next = mcpConfigToForm(failed);
+          setMcpCfg(next);
+          setMcpSavedCfg(mcpFormToSaved(next));
+        }
+      }
       showToast(saved.error || 'MCP 配置无效');
       return;
     }

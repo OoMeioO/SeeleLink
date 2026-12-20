@@ -204,6 +204,8 @@ export interface McpCopyConfigResult {
 export interface McpSetConfigResult {
   ok: boolean;
   error?: string;
+  /** True when the config was persisted even though the server failed to listen. */
+  saved?: boolean;
   enabled?: boolean;
   host?: string;
   port?: number;

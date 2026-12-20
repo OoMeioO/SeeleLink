@@ -39,6 +39,8 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 
 或使用 **Settings → MCP Server → 复制配置** 按钮（读取已保存并运行中的配置，含重启后仍保留的 token）。
 
+> 保存前会校验 host/port：端口 `0` 会被拒绝（不会静默替换成 9381）；如果启用的服务无法监听（例如端口被占用），保存会返回错误并显示“未运行”，复制配置保持禁用。MCP 工具调用日志会对 token/password 字段脱敏，`mcp_api_set_config` 不会把 token 写入 `electron.log`/`debug.log` 或标准输出。
+
 ---
 
 ## MCP 工具（162 个）

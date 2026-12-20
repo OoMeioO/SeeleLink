@@ -78,10 +78,13 @@ function isIPv4(host: string): boolean {
 
 function isIPv6(host: string): boolean {
   let s = host;
-  // net.isIP accepts a non-empty zone id (e.g. fe80::1%eth0).
+  // net.isIP accepts a non-empty zone id (e.g. fe80::1%eth0) whose characters
+  // are limited to letters, digits, '.', ':' and '-'. A second '%' or '!' is
+  // rejected (fe80::1%eth0%foo, fe80::1%eth0!).
   const pct = s.indexOf('%');
   if (pct !== -1) {
-    if (pct === s.length - 1) return false;
+    const zone = s.slice(pct + 1);
+    if (!zone || !/^[A-Za-z0-9.:-]+$/.test(zone)) return false;
     s = s.slice(0, pct);
   }
   if (!s || !/^[0-9A-Fa-f:.]+$/.test(s)) return false;

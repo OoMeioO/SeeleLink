@@ -20,7 +20,17 @@ const HOSTS = [
   '::ffff:192.0.2.1',
   '1:2:3:4:5:6:192.0.2.1',
   'fe80::1%eth0',
+  'fe80::1%eth0-1',
+  'fe80::1%a.b',
+  'fe80::1%eth0:1',
   '::1%eth0',
+  // invalid zone IDs
+  'fe80::1%eth0!',
+  'fe80::1%eth0%foo',
+  'fe80::1%',
+  'fe80::1%a_b',
+  'fe80::1%a b',
+  'fe80::1%eth0/24',
   // invalid IPv4
   '01.2.3.4',
   '00.0.0.0',
@@ -73,14 +83,25 @@ describe('renderer/main MCP host validation parity (condition 2)', () => {
   });
 
   it('explicitly rejects the invalid values called out by the Auditor', () => {
-    for (const host of ['01.2.3.4', '1:2:3:4:5:6:7:8:9', ':::', '1::2::3', '1:2:3:4:5:6:7:8::', 'http://127.0.0.1', '127.0.0.1/path']) {
+    for (const host of [
+      '01.2.3.4',
+      '1:2:3:4:5:6:7:8:9',
+      ':::',
+      '1::2::3',
+      '1:2:3:4:5:6:7:8::',
+      'fe80::1%eth0!',
+      'fe80::1%eth0%foo',
+      'fe80::1%',
+      'http://127.0.0.1',
+      '127.0.0.1/path',
+    ]) {
       expect(rendererIsValidHost(host), host).toBe(false);
       expect(main.isValidMcpHost(host), host).toBe(false);
     }
   });
 
   it('explicitly accepts valid loopback/LAN/IPv6 values', () => {
-    for (const host of ['127.0.0.1', '192.0.2.10', '::1', '[::1]', '2001:db8::1', '::ffff:192.0.2.1']) {
+    for (const host of ['127.0.0.1', '192.0.2.10', '::1', '[::1]', '2001:db8::1', '::ffff:192.0.2.1', 'fe80::1%eth0', 'example.test']) {
       expect(rendererIsValidHost(host), host).toBe(true);
       expect(main.isValidMcpHost(host), host).toBe(true);
     }

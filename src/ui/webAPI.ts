@@ -955,6 +955,10 @@ class WebAPIClient {
   async mcpApiSetConfig(cfg: McpApiConfig & { token?: string | null }): Promise<McpSetConfigResult | null> {
     // WebBridge passes this object as args[0] to handleControlCommand.
     const r = await this.sendMessage('invoke', 'mcpApi:setConfig', cfg);
+    if (r && r.ok === false) {
+      // Preserve the error and any saved/listening details from the inner result.
+      return { ok: false, error: r.error, ...(r.result || {}) };
+    }
     return r && r.result ? r.result : r;
   }
 

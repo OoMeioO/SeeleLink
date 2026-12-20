@@ -290,6 +290,19 @@ function wsInvoke(port, token, action, data = {}) {
       !!afterDeniedSet.result && !afterDeniedSet.error ? 'PASS' : 'FAIL',
       'tools/list succeeds with the original token', { error: afterDeniedSet.error?.message });
 
+    // The MCP tool-call logger must redact the token. Passing the same token
+    // is a no-op config change, but still exercises the logger.
+    const logPath = path.join(home, '.seelelink', 'electron.log');
+    await mcpRequest(mcpPort, mcpToken, 'tools/call', {
+      name: 'mcp_api_set_config',
+      arguments: { token: mcpToken },
+    });
+    await sleep(250);
+    const logText = fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
+    record('E2E-SEC-LOG-REDACT', 'MCP tool-call log redacts the token',
+      logText.includes('mcp_api_set_config') && !logText.includes(mcpToken) ? 'PASS' : 'FAIL',
+      { loggedTool: true, tokenLeaked: false }, { loggedTool: logText.includes('mcp_api_set_config'), tokenLeaked: logText.includes(mcpToken) });
+
     // ── Listening enforcement + restart/validation (conditions 3, 4) ──────
     const portInput = win.locator('[data-testid="mcp-port"]');
     const savedPort = await portInput.inputValue();
@@ -300,9 +313,16 @@ function wsInvoke(port, token, action, data = {}) {
     const stoppedCopy = await win.evaluate(() => window.electronAPI.mcpApiGetCopyConfig());
     const stoppedDisabled = await copyBtn.isDisabled();
     const stoppedReason = await reason.innerText();
+    const saveErrorToast = (await win.getByText(/MCP Server 未运行（端口可能被占用或配置无效）/).count()) > 0;
     record('E2E-C9', 'getCopyConfig enforces listening (stopped server)',
-      stoppedCopy && stoppedCopy.ok === false && stoppedCopy.error === 'MCP Server 未运行' && stoppedDisabled && stoppedReason.includes('未运行') ? 'PASS' : 'FAIL',
-      { error: 'MCP Server 未运行', disabled: true, reason: 'MCP Server 未运行' }, { stoppedCopy, stoppedDisabled, stoppedReason });
+      stoppedCopy && stoppedCopy.ok === false && String(stoppedCopy.error).includes('MCP Server 未运行') && stoppedDisabled && stoppedReason.includes('未运行') && saveErrorToast ? 'PASS' : 'FAIL',
+      { error: 'MCP Server 未运行…', disabled: true, reason: 'MCP Server 未运行', saveErrorToast: true }, { stoppedCopy, stoppedDisabled, stoppedReason, saveErrorToast });
+
+    // setConfig itself must return a real failure when an enabled server cannot listen.
+    const listenFail = await win.evaluate((p) => window.electronAPI.mcpApiSetConfig({ enabled: true, host: '127.0.0.1', port: p }), controlPort);
+    record('E2E-C9B', 'setConfig returns ok:false when the server cannot listen',
+      listenFail && listenFail.ok === false && listenFail.saved === true && listenFail.listening === false && String(listenFail.error).includes('MCP Server 未运行') ? 'PASS' : 'FAIL',
+      { ok: false, saved: true, listening: false }, listenFail);
 
     // Restart must refresh state and keep the failure visible.
     await win.locator('[data-testid="mcp-restart"]').click();
@@ -342,6 +362,18 @@ function wsInvoke(port, token, action, data = {}) {
       invalidToast && persistedAfterInvalid.host === savedHost ? 'PASS' : 'FAIL',
       { toast: 'Host 无效', persistedHost: savedHost }, { invalidToast, persistedHost: persistedAfterInvalid.host });
     await hostInput.fill(savedHost);
+    await win.waitForTimeout(200);
+
+    // Port 0 must be rejected, not silently mapped to 9381.
+    await portInput.fill('0');
+    await win.locator('[data-testid="mcp-save"]').click();
+    await win.waitForTimeout(600);
+    const portZeroToast = (await win.getByText('Port 必须是 1-65535 的整数', { exact: true }).count()) > 0;
+    const persistedAfterPortZero = await win.evaluate(() => window.electronAPI.mcpApiGetConfig());
+    record('E2E-C14', 'Port 0 is rejected, not mapped to 9381',
+      portZeroToast && Number(persistedAfterPortZero.port) === Number(savedPort) ? 'PASS' : 'FAIL',
+      { toast: 'Port 必须是 1-65535 的整数', persistedPort: savedPort }, { portZeroToast, persistedPort: persistedAfterPortZero.port });
+    await portInput.fill(savedPort);
     await win.waitForTimeout(200);
 
     // ── Shared automation gate (conditions 4, 5) ──────────────────────────

@@ -35,6 +35,7 @@ const {
   sanitizeDeviceId, sanitizeCoordinate, isValidSerialPort,
 } = require('./utils.cjs');
 const { createUpdater } = require('./updater.cjs');
+const { logMcpToolCall } = require('./log-redact.cjs');
 
 // ============================================================
 // Config Management — 统一用户配置文件 ~/.seelelink/config.yaml
@@ -253,11 +254,17 @@ const AUTOMATION_CONTROL_COMMANDS = new Set([
  * can never leak the token through a control channel.
  */
 function publicMcpConfig(cfg) {
+  const rawPort = cfg?.port;
+  const port = (rawPort === undefined || rawPort === null || rawPort === '')
+    ? 9381
+    : Number(rawPort);
   return {
     ok: true,
     enabled: !!cfg?.enabled,
     host: cfg?.host || '127.0.0.1',
-    port: Number(cfg?.port) || 9381,
+    // Do not silently map port 0 to 9381; an explicit 0 is invalid and must
+    // surface as 0 so validation/UI can reject it.
+    port: Number.isFinite(port) ? port : 9381,
     tokenSet: !!cfg?.token,
     listening: mcpHttpServer !== null,
   };
@@ -5226,7 +5233,9 @@ async function startMcpServer(cfg) {
     srv.setRequestHandler(CallToolRequestSchema, async (req) => {
       try {
         const { name, arguments: args = {} } = req.params || {};
-        log('MCP tool call:', name, JSON.stringify(args));
+        // Redact token/password-like fields so mcp_api_set_config and similar
+        // tools never write their secrets to electron.log/debug.log/stdout.
+        logMcpToolCall(log, name, args);
 
         // Small helpers for the newer tool cases below.
         const ok = (value) => ({
@@ -7812,7 +7821,7 @@ async function handleControlCommand(req, context = {}) {
       const mcpCfg = loadConfig().mcpApi;
       const validation = validateMcpServerConfig(mcpCfg);
       if (!validation.ok) return { ok: false, error: validation.error };
-      if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行' };
+      if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）' };
       const snippet = buildMcpCopyConfig(mcpCfg);
       return {
         ok: true,
@@ -7841,12 +7850,20 @@ async function handleControlCommand(req, context = {}) {
       // Validate before applying; disabling is always allowed.
       if (next.enabled) {
         const validation = validateMcpServerConfig(next);
-        if (!validation.ok) return { ok: false, error: validation.error };
+        if (!validation.ok) return { ok: false, error: validation.error, saved: false };
       }
       appConfig.mcpApi = next;
       saveConfig(appConfig);
       await startMcpServer(appConfig.mcpApi);
-      return { ok: true, result: publicMcpConfig(appConfig.mcpApi) };
+      const pub = publicMcpConfig(appConfig.mcpApi);
+      if (appConfig.mcpApi.enabled && mcpHttpServer === null) {
+        return {
+          ok: false,
+          error: 'MCP Server 未运行（端口可能被占用或配置无效）',
+          result: { ...pub, ok: false, listening: false, saved: true },
+        };
+      }
+      return { ok: true, result: { ...pub, saved: true } };
     }
     case 'mcpApi:restart': {
       const cfg = loadConfig().mcpApi;
@@ -7856,7 +7873,7 @@ async function handleControlCommand(req, context = {}) {
       }
       await startMcpServer(cfg);
       if (cfg.enabled && mcpHttpServer === null) {
-        return { ok: false, error: 'MCP Server 未运行' };
+        return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）' };
       }
       return { ok: true, result: { listening: mcpHttpServer !== null } };
     }
@@ -9202,7 +9219,7 @@ ipcMain.handle('mcpApi:getCopyConfig', async () => {
   const cfg = loadConfig().mcpApi;
   const validation = validateMcpServerConfig(cfg);
   if (!validation.ok) return { ok: false, error: validation.error };
-  if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行' };
+  if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）' };
   const snippet = buildMcpCopyConfig(cfg);
   return {
     ok: true,
@@ -9227,13 +9244,19 @@ ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port, token })
   // Validate before applying; disabling is always allowed.
   if (next.enabled) {
     const validation = validateMcpServerConfig(next);
-    if (!validation.ok) return { ok: false, error: validation.error };
+    if (!validation.ok) return { ok: false, error: validation.error, saved: false };
   }
   cfg.mcpApi = next;
   saveConfig(cfg);
   appConfig = cfg;
   await startMcpServer(cfg.mcpApi);
-  return publicMcpConfig(cfg.mcpApi);
+  const pub = publicMcpConfig(cfg.mcpApi);
+  if (cfg.mcpApi.enabled && mcpHttpServer === null) {
+    // The config is valid and persisted, but the server failed to bind.
+    // Return a real failure so the UI does not show a false success.
+    return { ...pub, ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）', listening: false, saved: true };
+  }
+  return { ...pub, saved: true };
 });
 
 // Settings 里的"重启服务":显式停再起(承载 host/port/token 变更)
@@ -9250,7 +9273,7 @@ ipcMain.handle('mcpApi:restart', async () => {
   }
   await startMcpServer(cfg);
   if (cfg.enabled && mcpHttpServer === null) {
-    return { ok: false, error: 'MCP Server 未运行', listening: false };
+    return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）', listening: false };
   }
   return { ok: true, listening: mcpHttpServer !== null };
 });

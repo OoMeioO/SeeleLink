@@ -77,7 +77,14 @@ control is disabled with a visible reason when:
 
 The snippet includes `Authorization: Bearer <token>` when a token is persisted;
 the token is never returned by the broad `mcpApi:getConfig` path and is not
-exposed over the unauthenticated TCP Control API.
+exposed over the unauthenticated TCP Control API. MCP tool-call logs redact
+token/password-like fields, so `mcp_api_set_config` never writes the token to
+`electron.log`/`debug.log` or stdout.
+
+Saving validates the host/port before applying. Port `0` is rejected (it is not
+silently replaced with 9381). If an enabled server fails to bind (for example
+the port is already in use), Save returns an error and the server is reported
+as not listening; Copy Config stays disabled until a restart succeeds.
 
 ---
 
