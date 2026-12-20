@@ -75,7 +75,7 @@ SeeleLink-<version>-mac-x64.dmg
 
 ## 已知限制
 
-1. **桌面自动化**：`DarwinControl.cjs` 是有限实现。截图可用；鼠标/键盘依赖可选的 `cliclick`（`brew install cliclick`）+ 辅助功能权限，但能力位仍为 `automation:false`，主进程会拒绝 `control:mouse:*` / `control:keyboard:*`。需要完整自动化时再实现 CGEvent 并打开能力位。
+1. **桌面自动化**：`DarwinControl.cjs` 是有限实现。截图可用；鼠标/键盘依赖可选的 `cliclick`（`brew install cliclick`）+ 辅助功能权限，但能力位仍为 `automation:false`，主进程会拒绝 `control:mouse:*` / `control:keyboard:*`（**设计如此**）。MCP 键盘工具（`control_keyboard_*`）共用同一个能力门禁，不会绕过 Control API 的拒绝。需要完整自动化时再实现 CGEvent 并打开能力位。
 2. **自动更新**：无签名，不能 Squirrel 静默替换；应用检查 GitHub Release 后下载 `.pkg` 并打开系统安装器，需要用户确认 + 管理员密码。
 3. **登录项隐藏启动**：macOS 登录项不支持 `--hidden` 参数；应用用 `wasOpenedAtLogin + launchHidden` 判断是否隐藏启动。macOS 13+ 可能需要在“系统设置 → 通用 → 登录项”允许。
 4. **ADB Bridge**：需要系统 SSH 客户端（macOS 自带 `/usr/bin/ssh`）。若 PATH 异常，应用会回退到 `/usr/local/bin/ssh`、`/opt/homebrew/bin/ssh`、`which ssh`。

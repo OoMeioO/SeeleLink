@@ -64,6 +64,8 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 | `control:keyboard:cut` | — | 发送 Ctrl+X |
 | `control:keyboard:selectAll` | — | 发送 Ctrl+A |
 
+> **平台支持（设计如此）**：macOS 的 `features.automation=false`，所有 `control:keyboard:*` 命令返回 `{ok:false,error:"当前平台未实现桌面自动化（鼠标/键盘）"}`。这是有意为之：macOS 端只有有限的 AppleScript 实现，Control API 不调用半成品。MCP 键盘工具走同一个共享能力门禁（见 [mcp-zh.md](mcp-zh.md)），不会绕过。Windows 支持这些命令；Linux 仍是脚手架，当前也声明 `automation=false`。
+
 ### 屏幕截图（完整系统屏幕）
 
 | 命令 | 参数 | 说明 |

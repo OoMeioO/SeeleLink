@@ -21,8 +21,8 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 | `terminal:output` | 读某连接最近输出(环形缓冲尾部)——AI 执行命令后取回结果 |
 | `android:devices / android:connect / android:tap / swipe / text / key / screenshot / hierarchy / pageinfo / disconnect / getLocalIp / scanNetwork` | Android/ADB |
 | `exec:adb` | 执行任意 adb 命令 |
-| `control:mouse:position / move / click / drag` | 系统绝对坐标鼠标(仅声明 automation 的平台;macOS 当前返回未实现) |
-| `control:keyboard:type / press / pressKeys / copy / paste / cut / selectAll` | 系统键盘(同上) |
+| `control:mouse:position / move / click / drag` | 系统绝对坐标鼠标(仅声明 automation 的平台;macOS 当前返回未实现——设计如此) |
+| `control:keyboard:type / press / pressKeys / copy / paste / cut / selectAll` | 系统键盘(同上;MCP 键盘工具共用同一门禁) |
 | `control:screen:capture / captureRegion / captureWindow / bringToForeground / list` | 截图——注意:`capture*` 基于**应用窗口** `webContents.capturePage()`(返回 `screen:"app"`),不是系统全屏 |
 | `window:capture / click / moveMouse / sendKeys / bounds / minimize / maximize / switchTab / isMaximized / startDebug / stopDebug / eval(dev)` | 应用窗口控制(`window:click/moveMouse` 需要 automation 能力) |
 | `app:show / app:getInfo / app:getState / app:getFocus / app:openAndConnect / app:sendText / app:focusTab / app:getConnections` | 应用级 |

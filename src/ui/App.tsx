@@ -26,6 +26,8 @@ import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
 import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
+import { resolveShortcut } from './shortcuts';
+import { buildMcpConfigSnippet, getCopyConfigAvailability } from './mcpConfig';
 import type { SshFileEntry, WorkspaceItems, WorkspacePathItem, WorkspaceConfig } from './electronAPI';
 
 // Lucide icons for consistent icon set
@@ -762,9 +764,12 @@ export default function App() {
   };
   const saveMcpCfg = async () => {
     if (!mcpCfg) return;
-    await window.electronAPI?.mcpApiSetConfig?.({ enabled: mcpCfg.enabled, host: mcpCfg.host, port: Number(mcpCfg.port) || 9381, token: mcpCfg.token || null });
+    // getConfig 有意不回显 token(避免把密钥发给浏览器端);保存后保留
+    // 本次输入的值,供「复制配置」生成带 Authorization 的完整片段。
+    const savedToken = mcpCfg.token || null;
+    await window.electronAPI?.mcpApiSetConfig?.({ enabled: mcpCfg.enabled, host: mcpCfg.host, port: Number(mcpCfg.port) || 9381, token: savedToken });
     const c = await window.electronAPI?.mcpApiGetConfig?.();
-    if (c) setMcpCfg({ ...c, token: (c as { token?: string | null }).token ?? null });
+    if (c) setMcpCfg({ ...c, token: savedToken });
     showToast('MCP Server 已保存并重启');
   };
   const saveLogCfg = async () => {
@@ -778,25 +783,61 @@ export default function App() {
   const cfgBtnPrimary: React.CSSProperties = { ...cfgBtn, background: colors.primary, color: '#fff', border: 'none' };
   const cfgBtnGhost: React.CSSProperties = { ...cfgBtn, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}` };
 
-  // 全局快捷键:Ctrl+W 关标签 / Ctrl+F 聚焦搜索 / Ctrl+Tab(±Shift) 切标签
-  // (必须放在 closeTab 定义之后;焦点在 xterm 内时不拦截,留给终端程序)
+  // 「复制配置」:把当前 MCP Server 的 host/port/token 生成 mcpServers JSON。
+  // MCP 未启用或 host/port 缺失时禁用,并在按钮旁显示原因。
+  const mcpCopyAvailability = getCopyConfigAvailability({
+    enabled: !!mcpCfg?.enabled,
+    host: mcpCfg?.host,
+    port: mcpCfg?.port,
+  });
+  const copyMcpConfig = async () => {
+    if (!mcpCfg || !mcpCopyAvailability.enabled) return;
+    try {
+      await navigator.clipboard.writeText(buildMcpConfigSnippet(mcpCfg).json);
+      showToast('已复制 MCP 配置');
+    } catch {
+      showToast('复制失败:无法写入剪贴板');
+    }
+  };
+
+  // 全局快捷键(平台感知,完整矩阵见 docs/shortcuts.md):
+  //  - macOS: ⌘W 关标签(焦点在终端内也生效);Ctrl+W 留给 shell(readline delete-word)
+  //  - Windows/Linux: Ctrl+W 仅在焦点不在终端时关标签;终端内用 Ctrl+Shift+W
+  //  - 所有平台: Ctrl+Tab / Ctrl+Shift+Tab 切标签(捕获阶段,焦点在终端内也生效)
+  //  - Ctrl/Cmd+F 仅在焦点不在终端时聚焦搜索
+  // 必须放在 closeTab 定义之后。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (hasOpenModal()) return; // dialogs own keyboard handling
       const target = e.target as HTMLElement | null;
-      if (target && target.closest && target.closest('.xterm')) return;
-      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
-        const k = (e.key || '').toLowerCase();
-        // ⌘⇧W 留给 macOS 原生「关闭窗口」菜单项
-        if (k === 'w' && !e.shiftKey) { e.preventDefault(); if (activeConnTabId) closeTab(activeConnTabId); }
-        else if (k === 'f') { e.preventDefault(); searchInputRef.current?.focus(); }
-        else if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); switchConnTab(-1); }
-        else if (e.key === 'Tab') { e.preventDefault(); switchConnTab(1); }
+      const inTerminal = !!(target && target.closest && target.closest('.xterm'));
+      const action = resolveShortcut({
+        platform: caps?.os || window.electronAPI?.platform || '',
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        inTerminal,
+        hasActiveTab: !!activeConnTabId,
+        hasModal: hasOpenModal(),
+      });
+      if (!action) return;
+      // 捕获阶段拦截,避免 xterm 同时处理 Ctrl+Tab / Ctrl+Shift+W / ⌘W。
+      e.preventDefault();
+      e.stopPropagation();
+      if (action === 'close-tab') {
+        if (activeConnTabId) closeTab(activeConnTabId);
+      } else if (action === 'next-tab') {
+        switchConnTab(1);
+      } else if (action === 'prev-tab') {
+        switchConnTab(-1);
+      } else if (action === 'focus-search') {
+        searchInputRef.current?.focus();
       }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [activeConnTabId, connTabs, closeTab]);
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [activeConnTabId, connTabs, closeTab, caps?.os]);
 
   // ── 文件拖放: 拖到输入框/文本域 → 插入本地路径;拖到终端 → 粘贴路径 ──
   useEffect(() => {
@@ -1159,6 +1200,21 @@ export default function App() {
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>
               <input value={mcpCfg.token || ''} onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value })} placeholder="留空 = 不校验" style={{ ...cfgInput, flex: 1 }} />
+            </div>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="mcp-copy-config"
+                onClick={copyMcpConfig}
+                disabled={!mcpCopyAvailability.enabled}
+                title={mcpCopyAvailability.enabled ? '复制 mcpServers / claude_desktop_config JSON' : mcpCopyAvailability.reason}
+                style={{ ...cfgBtnGhost, ...(mcpCopyAvailability.enabled ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}
+              >复制配置</button>
+              <span style={{ fontSize: 10, color: colors.textTertiary }}>
+                {mcpCopyAvailability.enabled
+                  ? 'OpenClaw / Claude Desktop: mcpServers JSON'
+                  : mcpCopyAvailability.reason}
+              </span>
             </div>
           </div>
         )}

@@ -27,7 +27,7 @@ Add to your OpenClaw config (usually at `~/.openclaw/config.json` or via `opencl
 }
 ```
 
-Or use the **Settings → Copy Config** button inside SeeleLink's Settings tab to copy the JSON directly.
+Or use **Settings → MCP Server → 复制配置** (Copy Config) inside SeeleLink to copy the current host/port/token as a ready-to-paste `mcpServers` JSON snippet. The button is disabled with a reason when MCP is not enabled or host/port are missing.
 
 ### Available MCP Tools
 

@@ -79,6 +79,12 @@
 | `control_keyboard_cut` / `control:keyboard:cut` | ✅ | ✅ | ✅ |
 | `control_keyboard_select_all` / `control:keyboard:selectAll` | ✅ | ✅ | ✅ |
 
+> **Platform note (D-4/D-6):** these keyboard commands are gated by the shared
+> `features.automation` capability. On macOS (and the current Linux scaffold)
+> MCP, Control API and IPC all return the same readable
+> `当前平台未实现桌面自动化（鼠标/键盘）` error instead of executing. Windows
+> executes them. The MCP path does not bypass the gate.
+
 ---
 
 ### 4. Screen Capture (full system screen)

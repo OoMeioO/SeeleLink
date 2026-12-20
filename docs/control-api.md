@@ -71,6 +71,8 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 | `control:keyboard:cut` | — | Send Ctrl+X |
 | `control:keyboard:selectAll` | — | Send Ctrl+A |
 
+> **Platform support (by design):** macOS reports `features.automation=false`, so every `control:keyboard:*` command returns `{ok:false,error:"当前平台未实现桌面自动化（鼠标/键盘）"}`. This is intentional: the macOS implementation is a limited AppleScript adapter and the Control API refuses to run it. MCP keyboard tools use the same shared capability gate (see [mcp.md](mcp.md)); they do not bypass it. Windows supports these commands; Linux is still a scaffold and currently declares `automation=false` too.
+
 ### Screen Capture (full system screen)
 
 | Command | Args | Description |

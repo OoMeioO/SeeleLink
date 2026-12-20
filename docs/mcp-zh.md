@@ -5,7 +5,7 @@
 > **协议：** JSON-RPC 2.0 over HTTP POST
 >
 > 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 162 个）。
-> 绑定非回环地址时必须配置 token；鼠标/键盘自动化工具在 macOS 上返回“未实现”。
+> 绑定非回环地址时必须配置 token；鼠标/键盘自动化工具在 macOS 上返回“未实现”（设计如此，`features.automation=false`）。MCP 键盘工具与 Control API 共用同一能力门禁，不会绕过。
 
 ## 概述
 
@@ -106,6 +106,8 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 | `control_keyboard_paste` | — | — | 发送 Ctrl+V |
 | `control_keyboard_cut` | — | — | 发送 Ctrl+X |
 | `control_keyboard_select_all` | — | — | 发送 Ctrl+A |
+
+> **共享门禁**：所有 `control_keyboard_*` 工具与 Control API 共用同一个 `features.automation` 能力门禁。macOS 上两条路径都返回可读的 `当前平台未实现桌面自动化（鼠标/键盘）` 错误；Windows 上都允许执行。Linux 仍是脚手架，当前也声明 `automation=false`，因此同样拒绝。
 
 ### 屏幕截图（完整系统屏幕）
 

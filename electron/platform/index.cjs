@@ -101,6 +101,43 @@ function isControlSupported() {
   return ['windows', 'linux', 'darwin'].includes(platform);
 }
 
+/**
+ * Readable error returned by every automation-gated path.
+ * Kept in one place so the Control API (TCP), IPC and MCP keyboard tools
+ * report exactly the same message.
+ */
+const AUTOMATION_UNSUPPORTED_ERROR = '当前平台未实现桌面自动化（鼠标/键盘）';
+
+/**
+ * Shared capability gate for desktop automation (mouse/keyboard).
+ *
+ * macOS intentionally declares `features.automation=false` (DarwinControl is a
+ * limited AppleScript implementation), so both the Control API and the MCP
+ * keyboard tools must deny there. Windows declares it true and allows it;
+ * Linux is still a scaffold and currently declares false as well.
+ *
+ * @param {string} [platform] defaults to process.platform; injectable for tests
+ * @returns {boolean}
+ */
+function isAutomationSupported(platform = process.platform) {
+  try {
+    return getCapabilities(platform).features.automation === true;
+  } catch (e) {
+    return false;
+  }
+}
+
+/**
+ * Shared gate result for automation-gated commands.
+ * @param {string} [platform]
+ * @returns {{ allowed: boolean, error: string | null }}
+ */
+function automationGate(platform = process.platform) {
+  return isAutomationSupported(platform)
+    ? { allowed: true, error: null }
+    : { allowed: false, error: AUTOMATION_UNSUPPORTED_ERROR };
+}
+
 module.exports = {
   detectPlatform,
   createControl,
@@ -108,4 +145,7 @@ module.exports = {
   isControlSupported,
   getAdapter,
   getCapabilities,
+  AUTOMATION_UNSUPPORTED_ERROR,
+  isAutomationSupported,
+  automationGate,
 };

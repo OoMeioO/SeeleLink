@@ -79,6 +79,11 @@
 | `control_keyboard_cut` / `control:keyboard:cut` | ✅ | ✅ | ✅ |
 | `control_keyboard_select_all` / `control:keyboard:selectAll` | ✅ | ✅ | ✅ |
 
+> **平台说明（D-4/D-6）**：这些键盘命令由共享的 `features.automation` 能力门禁控制。
+> macOS（以及当前仍是脚手架的 Linux）上，MCP、Control API 与 IPC 三条路径都返回
+> 同一个可读错误 `当前平台未实现桌面自动化（鼠标/键盘）`，不会执行；Windows 会执行。
+> MCP 路径不会绕过该门禁。
+
 ---
 
 ### 4. 屏幕截图（完整系统屏幕）

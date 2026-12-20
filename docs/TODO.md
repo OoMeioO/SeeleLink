@@ -25,6 +25,26 @@
 
 ---
 
+## 快捷键平台矩阵(2026-12)
+
+旧版文档假设所有平台共用一套快捷键，`Ctrl+W` / `Ctrl+V` 与终端 readline 冲突。
+以下为平台感知后的权威行为，完整说明见 [shortcuts.md](shortcuts.md)。
+
+| 操作 | macOS | Windows / Linux |
+|---|---|---|
+| 关闭当前标签(焦点不在终端) | `Cmd+W` | `Ctrl+W` |
+| 关闭当前标签(焦点在终端内) | `Cmd+W` | `Ctrl+Shift+W` |
+| 关闭窗口 | `Cmd+Shift+W`(原生菜单) | `Alt+F4` / 窗口按钮 |
+| 切换标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 聚焦搜索 | `Cmd+F` / `Ctrl+F`(焦点不在终端) | `Ctrl+F`(焦点不在终端) |
+| 粘贴到终端 | `Cmd+V`(`Ctrl+V` 为 literal-next) | `Ctrl+V` / `Ctrl+Shift+V` |
+
+- `Ctrl+W` **不会**在所有平台无条件关标签：终端内它留给 shell 的 readline
+  delete-word；Windows/Linux 终端内用 `Ctrl+Shift+W`。
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` 在捕获阶段处理，焦点在终端内也能连续切换。
+
+---
+
 ## 已完成
 
 ### 2026-12 稳定性 / macOS / 安全
@@ -38,12 +58,14 @@
 - [x] 安全：日志/MCP/Control 返回连接时移除明文密码；MCP CORS/非回环 token 限制；Control API 非回环需显式 opt-in；WebBridge deny 绕过修复
 - [x] 修复 `disconnectSerial` 未定义、日志清理 `mtimeMs.getTime()`、`loadConfig` 丢失 `update`、浏览器模式双 WebSocket 连接
 - [x] Android Control API/MCP 的 adb 调用改为 `spawn(adbPath, args)`，消除 shell 拼接并适配 mac 路径
+- [x] 快捷键平台化：macOS `Cmd+W` 关标签（`Ctrl+W` 保留 readline）；Windows/Linux `Ctrl+W` 仅焦点不在终端时关标签、终端内 `Ctrl+Shift+W`；`Ctrl+Tab` / `Ctrl+Shift+Tab` 捕获阶段连续切换；文档统一 `Cmd+V` / `Ctrl+V`（见 [shortcuts.md](shortcuts.md)）
+- [x] MCP 键盘工具与 Control API 共用 `features.automation` 门禁（macOS 两条路径返回同一可读错误）；Settings → MCP Server 新增「复制配置」按钮，生成 `mcpServers` JSON（含 host/port/token）
 
 ### 2026-11 终端复制粘贴 / 文件拖放
 
 - [x] 修复 SSH/PTY 尺寸不同步：首次 fit 早于连接建立，`sshResize` 被丢掉，远端 PTY 停在 80x24；长命令/粘贴时 readline 按 80 列换行会把 `(base)` 提示符覆盖成 `/713e)`。现在连接建立后会再同步一次尺寸（实测 `stty size` 从 `24 80` → `50 176`）
 
-- [x] 终端 Ctrl+C / Ctrl+V：有选中时 Ctrl+C 复制（无选中保持 SIGINT）；Ctrl+V 粘贴（绕过 bracketed paste，兼容 MINGW64 bash）；Ctrl+Shift+C/V 为强制别名；150ms 去重防止 xterm 6 双调用粘贴两遍
+- [x] 终端 Ctrl+C / Ctrl+V（平台感知）：有选中时 Ctrl+C 复制（无选中保持 SIGINT）；粘贴在 macOS 为 `Cmd+V`（`Ctrl+V` 保留 literal-next），Windows/Linux 为 `Ctrl+V`；`Ctrl+Shift+C/V` 为强制别名；粘贴绕过 bracketed paste，150ms 去重防止 xterm 6 双调用粘贴两遍
 - [x] Edit 菜单按焦点上下文工作：聚焦输入框/文本域时复制/粘贴到输入框，焦点在终端时作用于终端
 - [x] 文件拖放：拖到输入框/文本域 → 在光标处插入本地绝对路径（支持多文件）；拖到终端 → 粘贴路径；数字/密码/文件选择框自动跳过
 - [x] `webUtils.getPathForFile` 通过 preload 暴露，Electron 30+ 稳定取路径

@@ -17,7 +17,7 @@
 - **新增设置与运维**:`web_bridge_*`、`log_session_*`、`presets_list|get`、`startup_get|set_config`、`update_get_state|check|download|install`、`adb_get_status`、`app_get_capabilities`、`app_save_connection|app_delete_connection`、`control_mouse_double_click`、`control_debug_get_logs|get_stats|clear`、`control_platform_info`、`android_get_local_ip_for_target`、`shell_show_item_in_folder`、`window_is_fullscreen`、`window_hide`。
 - **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;绑定非回环地址时**必须**配置 token。未设置 token 的 MCP 仅允许回环地址,且浏览器 Origin 仅允许 localhost/127.0.0.1。
 - **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings → MCP Server 勾选启用(或直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`)。
-- **macOS**:鼠标/键盘自动化工具返回 `当前平台未实现桌面自动化`;截图类工具仍可用。
+- **macOS**:鼠标/键盘自动化工具返回 `当前平台未实现桌面自动化`;这是**设计如此**(`features.automation=false`)。MCP 键盘工具与 Control API 共用同一个能力门禁(D-4),不会绕过。截图类工具仍可用。
 
 ## Overview
 
@@ -43,13 +43,28 @@ Add to `~/.openclaw/config.json`:
 {
   "mcpServers": {
     "SeeleLink": {
-      "url": "http://127.0.0.1:9381/"
+      "url": "http://127.0.0.1:9381/mcp"
     }
   }
 }
 ```
 
-Or use the **Settings → OpenClaw → Copy Config** button.
+If the MCP server has a token configured, add an `Authorization` header:
+
+```json
+{
+  "mcpServers": {
+    "SeeleLink": {
+      "url": "http://127.0.0.1:9381/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Or use **Settings → MCP Server → 复制配置** (Copy Config) to copy the current
+host/port/token as a ready-to-paste `mcpServers` snippet. The control is
+disabled with a reason when MCP is not enabled or host/port are missing.
 
 ---
 
@@ -118,6 +133,8 @@ Tools use `snake_case` naming. Arguments are passed as an object.
 | `control_keyboard_paste` | — | — | Send Ctrl+V |
 | `control_keyboard_cut` | — | — | Send Ctrl+X |
 | `control_keyboard_select_all` | — | — | Send Ctrl+A |
+
+> **Shared gate:** all `control_keyboard_*` tools use the same `features.automation` capability gate as the Control API. On macOS both paths return the readable `当前平台未实现桌面自动化（鼠标/键盘）` error; on Windows both allow the commands. Linux is still a scaffold and currently declares `automation=false`, so it denies them too.
 
 ### Screen Capture (full system screen)
 

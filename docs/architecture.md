@@ -90,7 +90,7 @@ OverlayRoot（App 根容器内，兼容 Web UI 的 CSS zoom）
 
 - 菜单/右键菜单/折叠面板不属于 Modal，不加 focus trap。
 - 所有弹窗通过 `OverlayRoot` 渲染，禁止在组件内手写 `position:fixed` 遮罩。
-- 全局快捷键（Ctrl+N/W/F/Tab）在弹窗打开时由 `hasOpenModal()` 拦截。
+- 全局快捷键（Ctrl+N、Ctrl+F、Ctrl+Tab，以及平台相关的关闭标签快捷键，见 [shortcuts.md](shortcuts.md)）在弹窗打开时由 `hasOpenModal()` 拦截。
 
 ## 3. 终端 Tab 渲染架构（Mount-All）
 

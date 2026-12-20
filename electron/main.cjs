@@ -218,7 +218,21 @@ let updater = null;
 // 必须在 ensureAdbOnPath() 之前初始化：它依赖适配器提供 adb 名称与搜索目录。
 const platformLayer = require('./platform/index.cjs');
 const adapter = platformLayer.getAdapter();
+// 统一的桌面自动化能力门禁:Control API(TCP)、IPC 与 MCP 键盘工具共用,
+// 保证 macOS(features.automation=false,by design)在所有入口返回同一可读错误。
+const { AUTOMATION_UNSUPPORTED_ERROR, isAutomationSupported, automationGate } = platformLayer;
 const { buildDarwinMenuTemplate } = require('./platform/menu-template.cjs');
+
+/**
+ * MCP tools/call result for an automation-gated tool on an unsupported
+ * platform. Uses the same readable error as the Control API (TCP) and IPC.
+ */
+function automationDeniedToolResult() {
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ ok: false, error: AUTOMATION_UNSUPPORTED_ERROR }) }],
+    isError: true,
+  };
+}
 
 // ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
 // 优先级:ANDROID_HOME / ANDROID_SDK_ROOT / 标准 LOCALAPPDATA SDK;
@@ -357,9 +371,11 @@ function initControlIPC() {
 
   // 鼠标/键盘自动化只在实现了该能力的平台注册；macOS 当前是有限实现，
   // 统一返回可读错误，避免调用半成品 AppleScript 造成崩溃。
-  const canAutomate = adapter.capabilities().features.automation;
+  // 与 Control API(TCP) / MCP 共用同一个能力门禁。
+  const automation = automationGate();
+  const canAutomate = automation.allowed;
   if (!canAutomate) {
-    const deny = () => ({ ok: false, error: '当前平台未实现桌面自动化（鼠标/键盘）' });
+    const deny = () => ({ ok: false, error: automation.error });
     for (const ch of [
       'control:mouse:position', 'control:mouse:move', 'control:mouse:click',
       'control:mouse:doubleClick', 'control:mouse:drag',
@@ -5347,7 +5363,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'window_click': {
-            if (!adapter.capabilities().features.automation) {
+            if (!isAutomationSupported()) {
               return { content: [{ type: 'text', text: '当前平台未实现桌面自动化（鼠标）' }], isError: true };
             }
             if (!mainWindow) return { content: [{ type: 'text', text: 'no window' }], isError: true };
@@ -5364,7 +5380,7 @@ async function startMcpServer(cfg) {
           }
 
           case 'window_move_mouse': {
-            if (!adapter.capabilities().features.automation) {
+            if (!isAutomationSupported()) {
               return { content: [{ type: 'text', text: '当前平台未实现桌面自动化（鼠标）' }], isError: true };
             }
             if (!mainWindow) return { content: [{ type: 'text', text: 'no window' }], isError: true };
@@ -5691,18 +5707,21 @@ async function startMcpServer(cfg) {
           }
 
           case 'control_keyboard_type': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             await controlService.keyboard.typeText(args.text);
             return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
           }
 
           case 'control_keyboard_press': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             await controlService.keyboard.pressKey(args.key);
             return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
           }
 
           case 'control_keyboard_press_keys': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             await controlService.keyboard.pressKeys(args.keys);
             return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
@@ -5968,21 +5987,25 @@ async function startMcpServer(cfg) {
 
           // ── Keyboard (copy/paste/cut/selectAll) ────────────────────────────
           case 'control_keyboard_copy': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             try { await controlService.keyboard.copy(); return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] }; }
             catch (e) { return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }] }; }
           }
           case 'control_keyboard_paste': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             try { await controlService.keyboard.paste(); return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] }; }
             catch (e) { return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }] }; }
           }
           case 'control_keyboard_cut': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             try { await controlService.keyboard.cut(); return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] }; }
             catch (e) { return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }] }; }
           }
           case 'control_keyboard_select_all': {
+            if (!isAutomationSupported()) return automationDeniedToolResult();
             if (!controlService?.keyboard) return { content: [{ type: 'text', text: 'control service not available' }], isError: true };
             try { await controlService.keyboard.selectAll(); return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] }; }
             catch (e) { return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: e.message }) }] }; }
@@ -6651,8 +6674,9 @@ async function handleControlCommand(req) {
   if (typeof cmd !== 'string') {
     return { error: 'command must be a string' };
   }
-  if (AUTOMATION_CONTROL_COMMANDS.has(cmd) && !adapter.capabilities().features.automation) {
-    return { ok: false, error: '当前平台未实现桌面自动化（鼠标/键盘）' };
+  if (AUTOMATION_CONTROL_COMMANDS.has(cmd)) {
+    const automation = automationGate();
+    if (!automation.allowed) return { ok: false, error: automation.error };
   }
 
   switch (cmd) {
@@ -7290,7 +7314,7 @@ async function handleControlCommand(req) {
     }
 
     case 'window:click': {
-      if (!adapter.capabilities().features.automation) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
+      if (!isAutomationSupported()) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
       if (!mainWindow || args.length < 2) return { error: 'requires x, y args' };
       // Focus and show window before clicking
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -7324,7 +7348,7 @@ async function handleControlCommand(req) {
     }
 
     case 'window:moveMouse': {
-      if (!adapter.capabilities().features.automation) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
+      if (!isAutomationSupported()) return { ok: false, error: '当前平台未实现桌面自动化（鼠标）' };
       if (!mainWindow || args.length < 2) return { error: 'requires x, y args' };
       const [x, y] = args;
       const bounds = mainWindow.getBounds();
@@ -8585,7 +8609,7 @@ ipcMain.on('window:switchTab', (event, tab) => {
 // Click at window-relative coordinates
 ipcMain.on('window:click', (event, params) => {
   if (!params || typeof params !== 'object') return;
-  if (!adapter.capabilities().features.automation) { log('window:click ignored: platform has no desktop automation'); return; }
+  if (!isAutomationSupported()) { log('window:click ignored: platform has no desktop automation'); return; }
   const { x, y, button } = params;
   if (!mainWindow) return;
   const bounds = mainWindow.getBounds();
@@ -8610,7 +8634,7 @@ ipcMain.on('window:click', (event, params) => {
 // Move mouse to window-relative coordinates
 ipcMain.on('window:moveMouse', (event, params) => {
   if (!params || typeof params !== 'object') return;
-  if (!adapter.capabilities().features.automation) { log('window:moveMouse ignored: platform has no desktop automation'); return; }
+  if (!isAutomationSupported()) { log('window:moveMouse ignored: platform has no desktop automation'); return; }
   const { x, y } = params;
   if (!mainWindow) return;
   const bounds = mainWindow.getBounds();

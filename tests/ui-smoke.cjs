@@ -181,6 +181,21 @@ function runTests() {
     failed++;
   }
 
+  // Test 13: MCP Copy Config surface bundled (D-5)
+  try {
+    console.log('[Test] MCP Copy Config surface');
+    const js = fs.readFileSync(JS_FILE, 'utf-8');
+    // Match the exact button label / test id, not the ambiguous substring in
+    // the existing `已复制配置路径` toast.
+    assertTrue(js.includes('"复制配置"'), 'Copy Config button label in bundle');
+    assertTrue(js.includes('mcp-copy-config'), 'Copy Config control test id in bundle');
+    assertTrue(js.includes('mcpServers'), 'mcpServers config shape in bundle');
+    assertTrue(js.includes('已复制 MCP 配置'), 'Copy Config success toast in bundle');
+  } catch (e) {
+    console.log(`  [ERROR] ${e.message}`);
+    failed++;
+  }
+
   // Summary
   console.log('');
   console.log('='.repeat(60));

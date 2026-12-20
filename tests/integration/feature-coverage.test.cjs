@@ -632,24 +632,34 @@ async function runMcpTests() {
   });
 
   // ── Control Keyboard ──────────────────────────────────────────
+  // On platforms without desktop automation (macOS by design) the MCP path
+  // must return the same readable error as the Control API (D-4), not run.
+  function assertKeyboardGate(r, label) {
+    assertEqual(r.status, 200, 'status');
+    if (!automationSupported) {
+      const text = JSON.stringify(r.body.result || r.body);
+      assertTrue(text.includes('当前平台未实现桌面自动化'), `${label} returns the shared unsupported error`);
+    }
+  }
+
   await test('MCP: control_keyboard_copy', async () => {
     const r = await callMcpTool('control_keyboard_copy');
-    assertEqual(r.status, 200, 'status');
+    assertKeyboardGate(r, 'control_keyboard_copy');
   });
 
   await test('MCP: control_keyboard_paste', async () => {
     const r = await callMcpTool('control_keyboard_paste');
-    assertEqual(r.status, 200, 'status');
+    assertKeyboardGate(r, 'control_keyboard_paste');
   });
 
   await test('MCP: control_keyboard_cut', async () => {
     const r = await callMcpTool('control_keyboard_cut');
-    assertEqual(r.status, 200, 'status');
+    assertKeyboardGate(r, 'control_keyboard_cut');
   });
 
   await test('MCP: control_keyboard_selectAll', async () => {
     const r = await callMcpTool('control_keyboard_select_all');
-    assertEqual(r.status, 200, 'status');
+    assertKeyboardGate(r, 'control_keyboard_select_all');
   });
 
   // ── Control Screen ─────────────────────────────────────────────

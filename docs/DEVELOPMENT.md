@@ -216,7 +216,7 @@ kill <pid>
 - 需要即时生效的信息/选择弹窗用 `Modal`，显式传 `closeOnBackdrop`/`closeOnEscape`；有未保存输入时传 `dirty`。
 - 菜单、右键菜单、折叠面板不是 Modal：不要加遮罩、focus trap 或 body scroll lock。
 - 所有弹窗都通过 `OverlayRoot` 渲染；它位于 App 根容器内，保证 Web UI 的 CSS zoom 下尺寸/位置正确。
-- 弹窗打开期间全局快捷键（Ctrl+N/Ctrl+W/Ctrl+F/Ctrl+Tab）由 `hasOpenModal()` 拦截。
+- 弹窗打开期间全局快捷键（Ctrl+N、Ctrl+F、Ctrl+Tab，以及平台相关的关闭标签快捷键，见 [shortcuts.md](shortcuts.md)）由 `hasOpenModal()` 拦截。
 
 示例：
 
