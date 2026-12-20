@@ -27,7 +27,7 @@ import type { DesignTheme } from './themes/types';
 import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
 import { resolveShortcut } from './shortcuts';
-import { buildMcpConfigSnippet, getCopyConfigAvailability } from './mcpConfig';
+import { getCopyConfigAvailability } from './mcpConfig';
 import type { SshFileEntry, WorkspaceItems, WorkspacePathItem, WorkspaceConfig } from './electronAPI';
 
 // Lucide icons for consistent icon set
@@ -42,6 +42,43 @@ import { FormDialog, OverlayRoot, hasOpenModal } from './components/ui';
 
 // Tab type
 export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
+
+// MCP Settings form state. `token` is only the editable input; `tokenSet`
+// records whether the persisted config has a token and `tokenDirty` records
+// whether the user actually edited the field (so saving an untouched field
+// never clears the stored token).
+type McpFormState = {
+  enabled: boolean;
+  host: string;
+  port: number;
+  token: string | null;
+  tokenSet: boolean;
+  tokenDirty: boolean;
+  listening: boolean;
+};
+type McpSavedState = {
+  enabled: boolean;
+  host: string;
+  port: number;
+  tokenSet: boolean;
+  listening: boolean;
+};
+
+function mcpConfigToForm(c: { enabled: boolean; host: string; port: number; tokenSet?: boolean; listening?: boolean }): McpFormState {
+  return {
+    enabled: !!c.enabled,
+    host: c.host || '127.0.0.1',
+    port: Number(c.port) || 9381,
+    token: null,
+    tokenSet: !!c.tokenSet,
+    tokenDirty: false,
+    listening: !!c.listening,
+  };
+}
+
+function mcpFormToSaved(s: McpFormState): McpSavedState {
+  return { enabled: s.enabled, host: s.host, port: s.port, tokenSet: s.tokenSet, listening: s.listening };
+}
 
 // Helper: wrap Lucide icon in a fixed-size centering box
 // Lucide SVG content sits slightly high within the 24x24 viewBox.
@@ -740,14 +777,21 @@ export default function App() {
 
   // ── Settings 可配置项:Control API / MCP / 会话日志(挂载时读取,保存即生效并重启) ──
   const [controlCfg, setControlCfg] = useState<{ enabled: boolean; host: string; port: number } | null>(null);
-  const [mcpCfg, setMcpCfg] = useState<{ enabled: boolean; host: string; port: number; token: string | null } | null>(null);
+  const [mcpCfg, setMcpCfg] = useState<McpFormState | null>(null);
+  const [mcpSavedCfg, setMcpSavedCfg] = useState<McpSavedState | null>(null);
   const [logCfg, setLogCfg] = useState<{ enabled: boolean; path: string } | null>(null);
 
   useEffect(() => {
     // 与 irData 同款处理:浏览器模式挂载时 WebSocket 可能未认证,连接就绪后重取
     const loadApiCfgs = () => {
       window.electronAPI?.controlApiGetConfig?.().then(c => { if (c) setControlCfg({ ...c }); }).catch(() => {});
-      window.electronAPI?.mcpApiGetConfig?.().then(c => { if (c) setMcpCfg({ ...c, token: (c as { token?: string | null }).token ?? null }); }).catch(() => {});
+      window.electronAPI?.mcpApiGetConfig?.().then(c => {
+        if (c) {
+          const next = mcpConfigToForm(c);
+          setMcpCfg(next);
+          setMcpSavedCfg(mcpFormToSaved(next));
+        }
+      }).catch(() => {});
       window.electronAPI?.logGetConfig?.().then(c => { if (c) setLogCfg({ enabled: !!c.enabled, path: c.path || '' }); }).catch(() => {});
     };
     loadApiCfgs();
@@ -764,12 +808,21 @@ export default function App() {
   };
   const saveMcpCfg = async () => {
     if (!mcpCfg) return;
-    // getConfig 有意不回显 token(避免把密钥发给浏览器端);保存后保留
-    // 本次输入的值,供「复制配置」生成带 Authorization 的完整片段。
-    const savedToken = mcpCfg.token || null;
-    await window.electronAPI?.mcpApiSetConfig?.({ enabled: mcpCfg.enabled, host: mcpCfg.host, port: Number(mcpCfg.port) || 9381, token: savedToken });
+    const payload: { enabled: boolean; host: string; port: number; token?: string | null } = {
+      enabled: mcpCfg.enabled,
+      host: mcpCfg.host.trim(),
+      port: Number(mcpCfg.port) || 9381,
+    };
+    // Only send token when the field was edited. Omitting it keeps the
+    // persisted token unchanged; sending null explicitly clears it.
+    if (mcpCfg.tokenDirty) payload.token = (mcpCfg.token || '').trim() || null;
+    await window.electronAPI?.mcpApiSetConfig?.(payload);
     const c = await window.electronAPI?.mcpApiGetConfig?.();
-    if (c) setMcpCfg({ ...c, token: savedToken });
+    if (c) {
+      const next = mcpConfigToForm(c);
+      setMcpCfg(next);
+      setMcpSavedCfg(mcpFormToSaved(next));
+    }
     showToast('MCP Server 已保存并重启');
   };
   const saveLogCfg = async () => {
@@ -783,17 +836,36 @@ export default function App() {
   const cfgBtnPrimary: React.CSSProperties = { ...cfgBtn, background: colors.primary, color: '#fff', border: 'none' };
   const cfgBtnGhost: React.CSSProperties = { ...cfgBtn, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}` };
 
-  // 「复制配置」:把当前 MCP Server 的 host/port/token 生成 mcpServers JSON。
-  // MCP 未启用或 host/port 缺失时禁用,并在按钮旁显示原因。
-  const mcpCopyAvailability = getCopyConfigAvailability({
-    enabled: !!mcpCfg?.enabled,
-    host: mcpCfg?.host,
-    port: mcpCfg?.port,
-  });
+  // The Copy Config control always describes the persisted/running server, not
+  // unsaved form edits. It is disabled while the form is dirty so the copied
+  // JSON cannot claim a host/port/token the server is not using.
+  const mcpDirty = !!(mcpCfg && mcpSavedCfg && (
+    mcpCfg.enabled !== mcpSavedCfg.enabled ||
+    mcpCfg.host !== mcpSavedCfg.host ||
+    Number(mcpCfg.port) !== mcpSavedCfg.port ||
+    mcpCfg.tokenDirty
+  ));
+  const mcpCopyAvailability = mcpSavedCfg
+    ? getCopyConfigAvailability({
+        enabled: mcpSavedCfg.enabled,
+        host: mcpSavedCfg.host,
+        port: mcpSavedCfg.port,
+        tokenSet: mcpSavedCfg.tokenSet,
+        listening: mcpSavedCfg.listening,
+        dirty: mcpDirty,
+      })
+    : { enabled: false as const, reason: 'MCP 配置未加载' };
   const copyMcpConfig = async () => {
-    if (!mcpCfg || !mcpCopyAvailability.enabled) return;
+    if (!mcpCopyAvailability.enabled) return;
     try {
-      await navigator.clipboard.writeText(buildMcpConfigSnippet(mcpCfg).json);
+      // Dedicated IPC reads the persisted config (including a token that
+      // survived a restart) and returns only the ready-to-paste JSON.
+      const res = await window.electronAPI?.mcpApiGetCopyConfig?.();
+      if (!res || !res.ok || !res.json) {
+        showToast(res?.error || '复制失败:无法读取已保存的 MCP 配置');
+        return;
+      }
+      await navigator.clipboard.writeText(res.json);
       showToast('已复制 MCP 配置');
     } catch {
       showToast('复制失败:无法写入剪贴板');
@@ -820,6 +892,10 @@ export default function App() {
         inTerminal,
         hasActiveTab: !!activeConnTabId,
         hasModal: hasOpenModal(),
+        // IME composition (Chinese/Japanese input) owns the keyboard: do not
+        // switch tabs or close them mid-composition. keyCode 229 is the legacy
+        // composition signal some IMEs still emit.
+        isComposing: e.isComposing || e.keyCode === 229,
       });
       if (!action) return;
       // 捕获阶段拦截,避免 xterm 同时处理 Ctrl+Tab / Ctrl+Shift+W / ⌘W。
@@ -1187,32 +1263,46 @@ export default function App() {
         {mcpCfg && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
-              <input type="checkbox" checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+              <input data-testid="mcp-enabled" type="checkbox" checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
             </label>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
-              <input value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
+              <input data-testid="mcp-host" value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
               <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
-              <input value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
-              <button onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
+              <input data-testid="mcp-port" value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
+              <button data-testid="mcp-save" onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
               <button onClick={() => window.electronAPI?.mcpApiRestart?.()} style={cfgBtnGhost}>重启服务</button>
             </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>
-              <input value={mcpCfg.token || ''} onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value })} placeholder="留空 = 不校验" style={{ ...cfgInput, flex: 1 }} />
+              <input
+                data-testid="mcp-token"
+                value={mcpCfg.token || ''}
+                onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value, tokenDirty: true })}
+                placeholder={mcpCfg.tokenSet && !mcpCfg.tokenDirty ? '已配置 token（留空保持不变）' : '留空 = 不校验'}
+                style={{ ...cfgInput, flex: 1 }}
+              />
+              {mcpCfg.tokenSet && (
+                <button type="button" onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={cfgBtnGhost}>清除</button>
+              )}
             </div>
+            {mcpCfg.tokenSet && !mcpCfg.tokenDirty && (
+              <span style={{ fontSize: 10, color: colors.textTertiary }}>已配置 token；输入新值可替换，点「清除」可移除</span>
+            )}
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <button
                 type="button"
                 data-testid="mcp-copy-config"
                 onClick={copyMcpConfig}
                 disabled={!mcpCopyAvailability.enabled}
-                title={mcpCopyAvailability.enabled ? '复制 mcpServers / claude_desktop_config JSON' : mcpCopyAvailability.reason}
+                aria-disabled={!mcpCopyAvailability.enabled}
+                aria-describedby="mcp-copy-config-reason"
+                title={mcpCopyAvailability.enabled ? '复制已保存并运行中的 mcpServers / claude_desktop_config JSON' : mcpCopyAvailability.reason}
                 style={{ ...cfgBtnGhost, ...(mcpCopyAvailability.enabled ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}
               >复制配置</button>
-              <span style={{ fontSize: 10, color: colors.textTertiary }}>
+              <span id="mcp-copy-config-reason" style={{ fontSize: 10, color: colors.textTertiary }}>
                 {mcpCopyAvailability.enabled
-                  ? 'OpenClaw / Claude Desktop: mcpServers JSON'
+                  ? '复制已保存并运行中的配置'
                   : mcpCopyAvailability.reason}
               </span>
             </div>

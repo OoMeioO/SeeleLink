@@ -176,9 +176,10 @@ terminal/
 - `forwardRef` + `useImperativeHandle` 暴露完整 `TerminalHandle`
 - ConPTY 焦点转义序列过滤（避免 Alt+Tab 切换后光标显示异常）
 - 键盘输入通过 `window.__terminalPanelInput` 路由到 Panel
-- **Ctrl+C / Ctrl+V**（`attachCustomKeyEventHandler`，平台感知）：
+- **Ctrl+C / Ctrl+V**（`attachCustomKeyEventHandler`，平台感知，路由在 `core/clipboardShortcuts.ts`）：
   - 有选中文本 → Ctrl+C 复制并清选区（不发 SIGINT）；无选中 → 保持 SIGINT
   - 粘贴：macOS 为 `Cmd+V`（`Ctrl+V` 保留为终端 literal-next）；Windows/Linux 为 `Ctrl+V`；`Ctrl+Shift+V` 为强制粘贴别名
+  - Windows/Linux 不拦截 `Win`/`Super` + `C`/`V`，交给系统（剪贴板历史等）
   - 粘贴 → 读剪贴板后直接发后端（绕过 xterm bracketed paste，避免部分 shell 打印 `ESC[200~`）
   - xterm 6 会对同一次按键调用两次 handler，用 150ms 去重防止粘贴两遍
 - **拖放文件**：拖到终端 → 把路径粘贴到当前终端（`pasteText`）；拖到输入框/文本域 → 插入本地路径（全局 drop handler，见 App.tsx）
@@ -252,9 +253,11 @@ Container (flex column, height: 100vh)
 
 - `Ctrl+Tab` / `Ctrl+Shift+Tab`：所有平台、焦点在终端内也连续切换。
 - 关闭标签：macOS `Cmd+W`（终端内也生效，`Ctrl+W` 留给 readline）；
-  Windows/Linux 焦点不在终端时 `Ctrl+W`，终端内用 `Ctrl+Shift+W`。
+  Windows/Linux 焦点不在终端时 `Ctrl+W`，终端内用 `Ctrl+Shift+W`
+  （`Ctrl+Shift+W` 在终端外也是别名）。作用域是当前终端连接标签。
 - `Cmd+Shift+W` 仍是 macOS 原生「关闭窗口」。
-- `Ctrl/Cmd+F` 仅在焦点不在终端时聚焦搜索。
+- `Ctrl/Cmd+F` 仅在焦点不在终端时聚焦搜索；Windows/Linux 不拦截 `Win+F`。
+- IME 组合期间（`isComposing` / keyCode 229）不处理任何快捷键。
 
 完整矩阵见 [shortcuts.md](shortcuts.md)。
 

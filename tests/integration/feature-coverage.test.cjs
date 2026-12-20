@@ -23,7 +23,7 @@ let skipped = 0;
 let automationSupported = true;
 
 async function test(name, fn) {
-  if (!automationSupported && /^control:(mouse|keyboard|screen|debug):/.test(name)) {
+  if (!automationSupported && /^(control:(mouse|keyboard|screen|debug):|window:(click|moveMouse)$)/.test(name)) {
     console.log(`  ${name}... [SKIP] 平台未实现桌面自动化`);
     skipped++;
     return;
@@ -636,9 +636,12 @@ async function runMcpTests() {
   // must return the same readable error as the Control API (D-4), not run.
   function assertKeyboardGate(r, label) {
     assertEqual(r.status, 200, 'status');
+    const result = r.body.result || r.body;
+    const text = (result.content || []).map((c) => c.text || '').join('\n') || JSON.stringify(result);
     if (!automationSupported) {
-      const text = JSON.stringify(r.body.result || r.body);
       assertTrue(text.includes('当前平台未实现桌面自动化'), `${label} returns the shared unsupported error`);
+    } else {
+      assertTrue(text.includes('"ok":true'), `${label} returns ok:true on a supported platform`);
     }
   }
 
@@ -786,8 +789,6 @@ async function runMcpTests() {
       ['app_set_zoom', { zoom: 100 }],
       ['app_get_color_scheme', {}],
       ['app_set_color_scheme', { scheme: 'default' }],
-      ['app_save_connection', { connection: { id: 'test-1', name: 'Test', type: 'ssh', host: '127.0.0.1', port: '22' } }],
-      ['app_delete_connection', { id: 'test-1' }],
     ];
     for (const [toolName, toolArgs] of NOT_IMPLEMENTED_TOOLS) {
       await test('MCP: ' + toolName + ' (未实现 → 应报 Unknown tool)', async () => {
@@ -798,6 +799,25 @@ async function runMcpTests() {
       });
     }
   }
+
+  // ── Connection management tools (implemented; verify the positive path) ──
+  await test('MCP: app_save_connection', async () => {
+    const r = await callMcpTool('app_save_connection', {
+      connection: { id: 'test-1', name: 'Test', type: 'ssh', host: '127.0.0.1', port: '22' },
+    });
+    assertEqual(r.status, 200, 'status');
+    const result = r.body.result || r.body;
+    const text = (result.content || []).map((c) => c.text || '').join('\n') || JSON.stringify(result);
+    assertTrue(text.includes('"ok":true'), 'app_save_connection returns ok:true');
+  });
+
+  await test('MCP: app_delete_connection', async () => {
+    const r = await callMcpTool('app_delete_connection', { id: 'test-1' });
+    assertEqual(r.status, 200, 'status');
+    const result = r.body.result || r.body;
+    const text = (result.content || []).map((c) => c.text || '').join('\n') || JSON.stringify(result);
+    assertTrue(text.includes('"ok":true'), 'app_delete_connection returns ok:true');
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────

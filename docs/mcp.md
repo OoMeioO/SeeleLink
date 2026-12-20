@@ -23,7 +23,8 @@
 
 SeeleLink acts as an MCP (Model Context Protocol) server, allowing AI tools like OpenClaw and Claude Desktop to call its tools via MCP.
 
-**Endpoint:** `http://127.0.0.1:9381/` (POST), `http://127.0.0.1:9381/mcp` (SSE)
+**Endpoint:** `http://127.0.0.1:9381/mcp` (Streamable HTTP; canonical client URL).
+The server also accepts JSON-RPC POSTs on `/` for legacy clients.
 **Health:** `http://127.0.0.1:9381/health`
 
 ## Configuration

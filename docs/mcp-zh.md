@@ -11,7 +11,7 @@
 
 SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenClaw 和 Claude Desktop 等 AI 工具通过 MCP 调用其工具。
 
-**端点：** `http://127.0.0.1:9381/`（POST）、`http://127.0.0.1:9381/mcp`（SSE）
+**端点：** `http://127.0.0.1:9381/mcp`（Streamable HTTP，客户端标准 URL）。为兼容旧客户端，`/` 也接受 JSON-RPC POST。
 **健康检查：** `http://127.0.0.1:9381/health`
 
 ## 配置
@@ -31,13 +31,13 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 {
   "mcpServers": {
     "SeeleLink": {
-      "url": "http://127.0.0.1:9381/"
+      "url": "http://127.0.0.1:9381/mcp"
     }
   }
 }
 ```
 
-或使用 **Settings → OpenClaw → Copy Config** 按钮。
+或使用 **Settings → MCP Server → 复制配置** 按钮（读取已保存并运行中的配置，含重启后仍保留的 token）。
 
 ---
 

@@ -140,6 +140,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // MCP API (Settings)
   mcpApiGetConfig: () => ipcRenderer.invoke('mcpApi:getConfig'),
+  mcpApiGetCopyConfig: () => ipcRenderer.invoke('mcpApi:getCopyConfig'),
   mcpApiSetConfig: (cfg) => ipcRenderer.invoke('mcpApi:setConfig', cfg),
   mcpApiFindAvailablePort: (host) => ipcRenderer.invoke('mcpApi:findAvailablePort', { host }),
   mcpApiRestart: () => ipcRenderer.invoke('mcpApi:restart'),

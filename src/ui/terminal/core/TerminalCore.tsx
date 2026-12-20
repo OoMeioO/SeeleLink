@@ -11,6 +11,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import type { TerminalHandle } from './types.js';
 import { useTerminalTheme } from './useTerminalTheme.js';
 import { useTheme } from '../../themes';
+import { resolveTerminalClipboardShortcut } from './clipboardShortcuts.js';
 
 interface TerminalCoreProps {
   tabId: string;
@@ -80,49 +81,45 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
       // Ctrl+C / Ctrl+V(终端默认 Ctrl+C=SIGINT、Ctrl+V=0x16, 都不是复制/粘贴):
       //  - 有选中文本: Ctrl+C 复制并清选区, 不发送 SIGINT
       //  - 无选中: Ctrl+C 保持原行为(SIGINT)
-      //  - Ctrl+V: 读剪贴板后直接发后端(绕过 bracketed paste)
+      //  - 粘贴: macOS 用 Cmd+V(Ctrl+V 保留 literal-next); Windows/Linux 用 Ctrl+V。
+      //    Win/Super+V、Win/Super+C 必须放行给系统,不能被当成 Ctrl。
       //  - Ctrl+Shift+C / Ctrl+Shift+V: 强制复制/粘贴(传统终端习惯)
       // 注意: xterm 6 会对同一次按键调用两次 handler(keydown + keypress),
       //       用 150ms 时间去重, 否则 Ctrl+V 会粘贴两遍。
       let lastShortcutAt = 0;
-      const isMac = window.electronAPI?.platform === 'darwin' || /Mac/i.test(navigator.platform || '');
+      const platform = window.electronAPI?.platform
+        || (/Mac/i.test(navigator.platform || '') ? 'darwin'
+          : /Win/i.test(navigator.platform || '') ? 'win32' : 'linux');
       term.attachCustomKeyEventHandler((e: KeyboardEvent) => {
-        const ctrl = e.ctrlKey || e.metaKey;
-        if (!ctrl || e.altKey) return true;
-        const key = (e.key || '').toLowerCase();
-        if (key !== 'c' && key !== 'v') return true;
+        const action = resolveTerminalClipboardShortcut({
+          platform,
+          key: e.key,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          hasSelection: term.hasSelection(),
+        });
+        if (action === 'pass') return true;
 
         const now = Date.now();
         if (now - lastShortcutAt < 150) return false;
         lastShortcutAt = now;
 
-        if (e.shiftKey && key === 'c') {
+        if (action === 'copy-selection') {
           e.preventDefault();
           const sel = term.getSelection();
           if (sel) { navigator.clipboard.writeText(sel).catch(() => {}); term.clearSelection(); }
           return false;
         }
-        if (e.shiftKey && key === 'v') {
+        if (action === 'suppress') {
           e.preventDefault();
-          navigator.clipboard.readText().then(t => { if (t) sendPaste(t); }).catch(() => {})
-            .finally(() => { try { term.focus(); } catch { /* ignore */ } });
           return false;
         }
-        if (key === 'c') {
-          if (term.hasSelection()) {
-            e.preventDefault();
-            const sel = term.getSelection();
-            if (sel) navigator.clipboard.writeText(sel).catch(() => {});
-            term.clearSelection();
-            return false;
-          }
-          // macOS: Cmd+C without selection is a no-op (Ctrl+C remains SIGINT)
-          if (isMac && e.metaKey) { e.preventDefault(); return false; }
+        if (action === 'sigint') {
           return true; // 无选中 → 让 xterm 发送 SIGINT
         }
-        // key === 'v'
-        // macOS: Ctrl+V is the terminal's literal-next, not paste
-        if (isMac && e.ctrlKey && !e.metaKey) return true;
+        // paste
         e.preventDefault();
         navigator.clipboard.readText().then(t => { if (t) sendPaste(t); }).catch(() => {})
           .finally(() => { try { term.focus(); } catch { /* ignore */ } });

@@ -181,6 +181,23 @@ export interface McpApiConfig {
   enabled: boolean;
   host: string;
   port: number;
+  /** True when a token is persisted (the token itself is never returned here). */
+  tokenSet?: boolean;
+  /** True when the MCP HTTP server is currently listening. */
+  listening?: boolean;
+}
+
+/** Result of the dedicated, user-triggered Copy Config IPC. */
+export interface McpCopyConfigResult {
+  ok: boolean;
+  /** Ready-to-paste mcpServers JSON (includes Authorization only when a token is set). */
+  json?: string;
+  error?: string;
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  tokenSet?: boolean;
+  listening?: boolean;
 }
 
 export interface LogConfig {
@@ -508,7 +525,8 @@ export interface WindowAPI {
   // Settings
   controlApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number } | null>;
   controlApiSetConfig: (cfg: { enabled: boolean; host: string; port: number }) => Promise<void>;
-  mcpApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number; token?: string | null } | null>;
+  mcpApiGetConfig: () => Promise<{ enabled: boolean; host: string; port: number; tokenSet?: boolean; listening?: boolean; token?: string | null } | null>;
+  mcpApiGetCopyConfig: () => Promise<McpCopyConfigResult | null>;
   mcpApiSetConfig: (cfg: { enabled: boolean; host: string; port: number; token?: string | null }) => Promise<void>;
 
   // Android

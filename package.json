@@ -22,6 +22,7 @@
     "postinstall": "node scripts/patch-node-pty.cjs",
     "test": "npm run test:unit && node tests/run-all.cjs",
     "test:ui": "node tests/ui-smoke.cjs",
+    "test:electron": "node tests/electron/followup.e2e.cjs",
     "test:control": "node tests/control-api-tcp.cjs",
     "test:mcp": "node tests/mcp-api-http.cjs",
     "test:coverage": "node tests/integration/feature-coverage.test.cjs",

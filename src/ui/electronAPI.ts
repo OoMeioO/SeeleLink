@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -205,6 +205,7 @@ export interface ElectronAPI {
   controlApiFindAvailablePort: (host: string) => Promise<number>;
   controlApiRestart:          () => Promise<{ ok: boolean }>;
   mcpApiGetConfig:            () => Promise<McpApiConfig | null>;
+  mcpApiGetCopyConfig:        () => Promise<McpCopyConfigResult | null>;
   mcpApiSetConfig:            (cfg: McpApiConfig & { token?: string | null }) => Promise<void>;
   mcpApiFindAvailablePort:    (host: string) => Promise<number>;
   mcpApiRestart:              () => Promise<{ ok: boolean }>;

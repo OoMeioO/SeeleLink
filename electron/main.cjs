@@ -234,6 +234,19 @@ function automationDeniedToolResult() {
   };
 }
 
+// OS-level 鼠标/键盘自动化命令：仅声明了 features.automation 的平台才允许执行。
+// Control API(TCP)、WebBridge invoke、IPC 与 MCP 键盘工具共用此集合和
+// automationGate(),避免任何公共路径绕过 macOS 的能力门禁。
+// 注意:window:sendKeys / window_send_keys 使用 webContents.sendInputEvent
+// 只作用于 SeeleLink 自己的窗口,不调用 OS 辅助功能,不属于这里的 OS 级门禁。
+const AUTOMATION_CONTROL_COMMANDS = new Set([
+  'control:mouse:position', 'control:mouse:move', 'control:mouse:click',
+  'control:mouse:doubleClick', 'control:mouse:drag',
+  'control:keyboard:type', 'control:keyboard:press', 'control:keyboard:pressKeys',
+  'control:keyboard:copy', 'control:keyboard:paste', 'control:keyboard:cut',
+  'control:keyboard:selectAll',
+]);
+
 // ── adb 解析:把能找到的 platform-tools 加入 PATH,覆盖所有 adb 调用 ──
 // 优先级:ANDROID_HOME / ANDROID_SDK_ROOT / 标准 LOCALAPPDATA SDK;
 // 最后才是开发者本机兜底路径(不阻塞通用环境,换机无此目录会自动跳过)。
@@ -3155,6 +3168,14 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
     return { ok: false, error: 'command denied over WebBridge' };
   }
 
+  // WebBridge is a public control path: apply the same OS-level automation
+  // gate as TCP/IPC/MCP so macOS cannot be bypassed from a browser client.
+  // (handleControlCommand also gates, but this makes the public path explicit
+  // and keeps the behavior stable if the delegation changes.)
+  if (AUTOMATION_CONTROL_COMMANDS.has(action) && !automationGate().allowed) {
+    return { ok: false, error: AUTOMATION_UNSUPPORTED_ERROR };
+  }
+
   try {
     switch (action) {
       // CMD/Bash
@@ -5151,15 +5172,19 @@ function buildMcpTools() {
   ];
 }
 
+// ── MCP copy-config helpers (shared validation + snippet) ──────────────────
+// The persisted config is the source of truth for Copy Config. The token is
+// only returned by the dedicated `mcpApi:getCopyConfig` channel on explicit
+// user action; it is never logged and never included in `mcpApi:getConfig`.
+// Validation/snippet logic lives in a standalone, unit-testable CJS module.
+const { isLoopbackMcpHost, validateMcpServerConfig, buildMcpCopyConfig } = require('./mcp-config.cjs');
+
 async function startMcpServer(cfg) {
-  if (mcpServer) {
-    try { mcpServer.close(); } catch (e) {}
-    mcpServer = null;
-  }
+  // Always stop the previous HTTP server first so `listening` reflects the
+  // current config and a restart does not leave the old port bound.
+  stopMcpServer();
   if (!cfg || !cfg.enabled) { log('MCP server: disabled'); return; }
-  const loopbackHosts = new Set(['127.0.0.1', 'localhost', '::1']);
-  const isLoopbackHost = loopbackHosts.has(String(cfg.host || '').toLowerCase());
-  if (!isLoopbackHost && !cfg.token) {
+  if (!isLoopbackMcpHost(cfg.host) && !cfg.token) {
     log('MCP server: refusing to bind non-loopback host without a token');
     return;
   }
@@ -6528,12 +6553,25 @@ async function startMcpServer(cfg) {
       }
     });
 
-    server.on('error', (e) => { log('MCP HTTP server error:', e.message); });
-    server.listen(cfg.port, cfg.host, () => {
-      log('MCP server listening on ' + cfg.host + ':' + cfg.port + ' (HTTP+SSE)');
+    server.on('error', (e) => {
+      log('MCP HTTP server error:', e.message);
+      if (mcpHttpServer === server) mcpHttpServer = null;
     });
-
-    mcpHttpServer = server;
+    // Resolve only after the socket is actually listening (or after a bind
+    // error), so mcpApi:getConfig's `listening` field is accurate.
+    await new Promise((resolve) => {
+      const onListenError = (e) => {
+        log('MCP server listen error:', e.message);
+        resolve();
+      };
+      server.once('error', onListenError);
+      server.listen(cfg.port, cfg.host, () => {
+        server.removeListener('error', onListenError);
+        log('MCP server listening on ' + cfg.host + ':' + cfg.port + ' (HTTP+SSE)');
+        mcpHttpServer = server;
+        resolve();
+      });
+    });
   } catch (e) {
     log('MCP server start error:', e.message);
   }
@@ -6653,15 +6691,7 @@ const scrcpyManager = new ScrcpyManager({
   onEvent: (deviceId, ev) => broadcastAndroidVideo(deviceId, ev),
 });
 
-// 鼠标/键盘自动化命令：仅声明了 features.automation 的平台才允许执行。
-// macOS 当前为有限实现，直接返回可读错误，避免 Control API 调用半成品。
-const AUTOMATION_CONTROL_COMMANDS = new Set([
-  'control:mouse:position', 'control:mouse:move', 'control:mouse:click',
-  'control:mouse:doubleClick', 'control:mouse:drag',
-  'control:keyboard:type', 'control:keyboard:press', 'control:keyboard:pressKeys',
-  'control:keyboard:copy', 'control:keyboard:paste', 'control:keyboard:cut',
-  'control:keyboard:selectAll',
-]);
+// 鼠标/键盘自动化命令的共享门禁集合定义在文件顶部(WebBridge/TCP/IPC/MCP 共用)。
 
 async function handleControlCommand(req) {
   if (!req || typeof req !== 'object') return { error: 'invalid request' };
@@ -7715,7 +7745,24 @@ async function handleControlCommand(req) {
       });
     }
     case 'mcpApi:getConfig': {
-      return { ok: true, result: { enabled: appConfig.mcpApi?.enabled ?? false, host: appConfig.mcpApi?.host || '127.0.0.1', port: appConfig.mcpApi?.port || 9381 } };
+      return { ok: true, result: { enabled: appConfig.mcpApi?.enabled ?? false, host: appConfig.mcpApi?.host || '127.0.0.1', port: appConfig.mcpApi?.port || 9381, tokenSet: !!appConfig.mcpApi?.token, listening: mcpHttpServer !== null } };
+    }
+    case 'mcpApi:getCopyConfig': {
+      const mcpCfg = loadConfig().mcpApi;
+      const validation = validateMcpServerConfig(mcpCfg);
+      if (!validation.ok) return { ok: false, error: validation.error };
+      const snippet = buildMcpCopyConfig(mcpCfg);
+      return {
+        ok: true,
+        result: {
+          json: snippet.json,
+          enabled: !!mcpCfg.enabled,
+          host: mcpCfg.host,
+          port: mcpCfg.port,
+          tokenSet: !!mcpCfg.token,
+          listening: mcpHttpServer !== null,
+        },
+      };
     }
     case 'mcpApi:setConfig': {
       if (!args[0] || typeof args[0] !== 'object') return { ok: false, error: 'config object required' };
@@ -7724,7 +7771,9 @@ async function handleControlCommand(req) {
       if (cfg.enabled !== undefined) appConfig.mcpApi.enabled = cfg.enabled;
       if (cfg.host !== undefined) appConfig.mcpApi.host = cfg.host;
       if (cfg.port !== undefined) appConfig.mcpApi.port = cfg.port;
+      if (cfg.token !== undefined) appConfig.mcpApi.token = cfg.token;
       saveConfig(appConfig);
+      await startMcpServer(appConfig.mcpApi);
       return { ok: true, result: appConfig.mcpApi };
     }
     case 'mcpApi:findAvailablePort': {
@@ -9056,13 +9105,33 @@ ipcMain.handle('webBridge:setToken', async (event, token) => {
 // Settings API - MCP Server Management
 // ============================================================
 
-// Get current MCP config
+// Get current MCP config (never includes the token; use getCopyConfig for that)
 ipcMain.handle('mcpApi:getConfig', async () => {
   const cfg = loadConfig().mcpApi;
   return {
     enabled: cfg.enabled,
     host: cfg.host,
     port: cfg.port,
+    tokenSet: !!cfg.token,
+    listening: mcpHttpServer !== null,
+  };
+});
+
+// Dedicated Copy Config path: reads the persisted config (including the token)
+// and returns only the ready-to-paste JSON. The token is never logged and is
+// not part of the broad getConfig response.
+ipcMain.handle('mcpApi:getCopyConfig', async () => {
+  const cfg = loadConfig().mcpApi;
+  const validation = validateMcpServerConfig(cfg);
+  if (!validation.ok) return { ok: false, error: validation.error };
+  const snippet = buildMcpCopyConfig(cfg);
+  return {
+    ok: true,
+    json: snippet.json,
+    enabled: !!cfg.enabled,
+    host: cfg.host,
+    port: cfg.port,
+    tokenSet: !!cfg.token,
     listening: mcpHttpServer !== null,
   };
 });
@@ -9077,7 +9146,7 @@ ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port, token })
   if (token !== undefined) cfg.mcpApi.token = token;
   saveConfig(cfg);
   appConfig = cfg;
-  startMcpServer(cfg.mcpApi);
+  await startMcpServer(cfg.mcpApi);
   return cfg.mcpApi;
 });
 
@@ -9089,7 +9158,7 @@ ipcMain.handle('controlApi:restart', async () => {
 });
 ipcMain.handle('mcpApi:restart', async () => {
   stopMcpServer();
-  startMcpServer(appConfig.mcpApi);
+  await startMcpServer(appConfig.mcpApi);
   return { ok: true };
 });
 

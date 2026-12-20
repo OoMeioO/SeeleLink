@@ -80,7 +80,7 @@ client.on('data', d => console.log(JSON.parse(d.toString())));
 OpenClaw 配置（`~/.openclaw/config.json`）：
 
 ```json
-{ "mcpServers": { "SeeleLink": { "url": "http://127.0.0.1:9381/" } } }
+{ "mcpServers": { "SeeleLink": { "url": "http://127.0.0.1:9381/mcp" } } }
 ```
 
 ### Web UI — `9383`（HTTP）

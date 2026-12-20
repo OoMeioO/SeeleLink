@@ -45,6 +45,11 @@ export interface ShortcutInput {
   hasActiveTab: boolean;
   /** True when a modal dialog currently owns the keyboard. */
   hasModal: boolean;
+  /**
+   * True while an IME composition is active (`KeyboardEvent.isComposing` or
+   * keyCode 229). Shortcut routing must not steal composition keys.
+   */
+  isComposing?: boolean;
 }
 
 /**
@@ -55,7 +60,9 @@ export interface ShortcutInput {
  */
 export function resolveShortcut(input: ShortcutInput): ShortcutAction {
   const { platform, ctrlKey, metaKey, shiftKey, altKey, inTerminal, hasActiveTab, hasModal } = input;
-  if (hasModal || altKey) return null;
+  // Never steal keys during an IME composition (Chinese/Japanese input), or a
+  // Ctrl+Tab while composing would switch tabs and drop the composition.
+  if (hasModal || altKey || input.isComposing) return null;
 
   const key = (input.key || '').toLowerCase();
   const isMac = platform === 'darwin';
@@ -67,7 +74,10 @@ export function resolveShortcut(input: ShortcutInput): ShortcutAction {
   }
 
   // Search: leave Ctrl/Cmd+F to the shell when the terminal is focused.
-  if ((ctrlKey || metaKey) && key === 'f' && !shiftKey && !inTerminal) {
+  // macOS accepts both Cmd+F and Ctrl+F; Windows/Linux accept Ctrl+F only
+  // (Win+F is a system shortcut and must pass through).
+  const searchModifier = isMac ? (ctrlKey || metaKey) : (ctrlKey && !metaKey);
+  if (searchModifier && key === 'f' && !shiftKey && !inTerminal) {
     return 'focus-search';
   }
 

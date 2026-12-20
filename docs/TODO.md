@@ -32,16 +32,20 @@
 
 | 操作 | macOS | Windows / Linux |
 |---|---|---|
-| 关闭当前标签(焦点不在终端) | `Cmd+W` | `Ctrl+W` |
-| 关闭当前标签(焦点在终端内) | `Cmd+W` | `Ctrl+Shift+W` |
+| 关闭当前终端连接标签(焦点不在终端) | `Cmd+W` | `Ctrl+W` |
+| 关闭当前终端连接标签(焦点在终端内) | `Cmd+W` | `Ctrl+Shift+W`(终端外也是别名) |
 | 关闭窗口 | `Cmd+Shift+W`(原生菜单) | `Alt+F4` / 窗口按钮 |
 | 切换标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | 聚焦搜索 | `Cmd+F` / `Ctrl+F`(焦点不在终端) | `Ctrl+F`(焦点不在终端) |
 | 粘贴到终端 | `Cmd+V`(`Ctrl+V` 为 literal-next) | `Ctrl+V` / `Ctrl+Shift+V` |
+| 复制终端选区 | `Cmd+C` / `Ctrl+C` / `Ctrl+Shift+C`(有选区) | `Ctrl+C`(有选区) / `Ctrl+Shift+C` |
 
 - `Ctrl+W` **不会**在所有平台无条件关标签：终端内它留给 shell 的 readline
   delete-word；Windows/Linux 终端内用 `Ctrl+Shift+W`。
-- `Ctrl+Tab` / `Ctrl+Shift+Tab` 在捕获阶段处理，焦点在终端内也能连续切换。
+- `Ctrl+Tab` / `Ctrl+Shift+Tab` 在捕获阶段处理，焦点在终端内也能连续切换；
+  IME 组合期间（`isComposing` / keyCode 229）不处理任何快捷键。
+- 关闭标签的作用域是当前终端连接标签；FTP/Android/IR/设备页签由各自页面关闭。
+- Windows/Linux 不拦截 `Win+F` / `Win+C` / `Win+V`（交给系统）。
 
 ---
 
@@ -59,7 +63,7 @@
 - [x] 修复 `disconnectSerial` 未定义、日志清理 `mtimeMs.getTime()`、`loadConfig` 丢失 `update`、浏览器模式双 WebSocket 连接
 - [x] Android Control API/MCP 的 adb 调用改为 `spawn(adbPath, args)`，消除 shell 拼接并适配 mac 路径
 - [x] 快捷键平台化：macOS `Cmd+W` 关标签（`Ctrl+W` 保留 readline）；Windows/Linux `Ctrl+W` 仅焦点不在终端时关标签、终端内 `Ctrl+Shift+W`；`Ctrl+Tab` / `Ctrl+Shift+Tab` 捕获阶段连续切换；文档统一 `Cmd+V` / `Ctrl+V`（见 [shortcuts.md](shortcuts.md)）
-- [x] MCP 键盘工具与 Control API 共用 `features.automation` 门禁（macOS 两条路径返回同一可读错误）；Settings → MCP Server 新增「复制配置」按钮，生成 `mcpServers` JSON（含 host/port/token）
+- [x] MCP 键盘工具与 Control API/WebBridge 共用 `features.automation` 门禁（macOS 所有公共路径返回同一可读错误）；Settings → MCP Server 新增「复制配置」按钮：通过专用 IPC 读取**已保存并运行中**的配置（含重启后仍保留的 token），表单有未保存修改或服务未运行时禁用并显示原因
 
 ### 2026-11 终端复制粘贴 / 文件拖放
 

@@ -62,6 +62,13 @@ describe('platform-aware shortcut routing', () => {
         .toBe('close-tab');
     });
 
+    it('Ctrl+Shift+W is also an alias outside the terminal', () => {
+      expect(resolveShortcut(input({ platform: 'win32', key: 'W', ctrlKey: true, shiftKey: true, inTerminal: false })))
+        .toBe('close-tab');
+      expect(resolveShortcut(input({ platform: 'linux', key: 'W', ctrlKey: true, shiftKey: true, inTerminal: false })))
+        .toBe('close-tab');
+    });
+
     it('does nothing when there is no active tab', () => {
       expect(resolveShortcut(input({ platform: 'darwin', key: 'w', metaKey: true, hasActiveTab: false })))
         .toBeNull();
@@ -102,6 +109,28 @@ describe('platform-aware shortcut routing', () => {
     it('leaves Ctrl/Cmd+F to the terminal when it is focused', () => {
       expect(resolveShortcut(input({ platform: 'darwin', key: 'f', metaKey: true, inTerminal: true }))).toBeNull();
       expect(resolveShortcut(input({ platform: 'win32', key: 'f', ctrlKey: true, inTerminal: true }))).toBeNull();
+    });
+
+    it('does not hijack Win/Super+F on Windows/Linux', () => {
+      expect(resolveShortcut(input({ platform: 'win32', key: 'f', metaKey: true }))).toBeNull();
+      expect(resolveShortcut(input({ platform: 'linux', key: 'f', metaKey: true }))).toBeNull();
+    });
+
+    it('still accepts Ctrl+F on macOS outside the terminal', () => {
+      expect(resolveShortcut(input({ platform: 'darwin', key: 'f', ctrlKey: true }))).toBe('focus-search');
+    });
+  });
+
+  describe('IME composition (D-3)', () => {
+    it('ignores every routed shortcut while composing', () => {
+      for (const platform of ['darwin', 'win32', 'linux']) {
+        expect(resolveShortcut(input({ platform, key: 'Tab', ctrlKey: true, isComposing: true }))).toBeNull();
+        expect(resolveShortcut(input({ platform, key: 'Tab', ctrlKey: true, shiftKey: true, isComposing: true }))).toBeNull();
+        expect(resolveShortcut(input({ platform, key: 'f', ctrlKey: true, isComposing: true }))).toBeNull();
+      }
+      expect(resolveShortcut(input({ platform: 'darwin', key: 'w', metaKey: true, isComposing: true }))).toBeNull();
+      expect(resolveShortcut(input({ platform: 'win32', key: 'w', ctrlKey: true, isComposing: true }))).toBeNull();
+      expect(resolveShortcut(input({ platform: 'win32', key: 'W', ctrlKey: true, shiftKey: true, isComposing: true }))).toBeNull();
     });
   });
 

@@ -178,9 +178,11 @@ This is the easiest way to find the right (x, y) for `window:click`.
 
 ---
 
-## Settings → Copy Config
+## Settings → MCP Server → 复制配置
 
-The **Settings → OpenClaw → Copy Config** button generates the correct JSON for your current configuration:
+The **Settings → MCP Server → 复制配置** (Copy Config) button reads the saved,
+running MCP server config (including a token that survived an app restart) and
+generates the correct JSON:
 
 ```json
 {
