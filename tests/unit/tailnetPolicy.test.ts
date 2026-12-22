@@ -9,6 +9,7 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const {
   validateTailnetTarget,
+  resolveTailnetTarget,
   isTailnetIPv4,
   isMagicDnsHost,
 } = require('../../electron/tailnet-policy.cjs');
@@ -123,6 +124,80 @@ describe('rejects dangerous / non-tailnet addresses', () => {
       expect(r.allowed, String(port)).toBe(false);
       expect(r.reason).toBe('invalid-port');
     }
+  });
+});
+
+describe('DNS resolution pinning (F0-09)', () => {
+  const magic = 'tower.tailf91629.ts.net';
+
+  it('resolves MagicDNS once, validates every address and pins the tailnet IP', async () => {
+    let calls = 0;
+    const r = await resolveTailnetTarget(magic, 4001, {
+      lookup: async (host: string) => {
+        calls++;
+        expect(host).toBe(magic);
+        return [{ address: '100.89.207.62', family: 4 }];
+      },
+    });
+    expect(calls).toBe(1);
+    expect(r.allowed).toBe(true);
+    expect(r.connectHost).toBe('100.89.207.62');
+  });
+
+  it('rejects DNS rebinding to loopback / link-local / cloud-metadata / public', async () => {
+    for (const address of ['127.0.0.1', '169.254.169.254', '169.254.1.1', '192.168.1.5', '8.8.8.8']) {
+      const r = await resolveTailnetTarget(magic, 4001, {
+        lookup: async () => [{ address, family: 4 }],
+      });
+      expect(r.allowed, address).toBe(false);
+      expect(r.reason, address).toBe('resolved-address-rejected');
+      expect(r.connectHost).toBeNull();
+    }
+  });
+
+  it('rejects when ANY resolved address is non-tailnet', async () => {
+    const r = await resolveTailnetTarget(magic, 4001, {
+      lookup: async () => [
+        { address: '100.89.207.62', family: 4 },
+        { address: '127.0.0.1', family: 4 },
+      ],
+    });
+    expect(r.allowed).toBe(false);
+    expect(r.reason).toBe('resolved-address-rejected');
+  });
+
+  it('returns an explicit DNS error when lookup fails or is empty', async () => {
+    const fail = await resolveTailnetTarget(magic, 4001, { lookup: async () => { throw new Error('ENOTFOUND'); } });
+    expect(fail.allowed).toBe(false);
+    expect(fail.reason).toBe('dns-error');
+    const empty = await resolveTailnetTarget(magic, 4001, { lookup: async () => [] });
+    expect(empty.allowed).toBe(false);
+    expect(empty.reason).toBe('dns-error');
+  });
+
+  it('requirePaired:true verifies resolved IP against paired peer ip', async () => {
+    const peers = [{ ip: '100.89.207.62', dnsName: magic }];
+    const ok = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true, peers,
+      lookup: async () => [{ address: '100.89.207.62', family: 4 }],
+    });
+    expect(ok.allowed).toBe(true);
+    expect(ok.connectHost).toBe('100.89.207.62');
+
+    const mismatch = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true, peers,
+      lookup: async () => [{ address: '100.64.0.1', family: 4 }],
+    });
+    expect(mismatch.allowed).toBe(false);
+    expect(mismatch.reason).toBe('peer-ip-mismatch');
+  });
+
+  it('literal tailnet IPv4 skips DNS lookup', async () => {
+    let calls = 0;
+    const r = await resolveTailnetTarget('100.77.89.56', 4001, { lookup: async () => { calls++; return []; } });
+    expect(r.allowed).toBe(true);
+    expect(r.connectHost).toBe('100.77.89.56');
+    expect(calls).toBe(0);
   });
 });
 

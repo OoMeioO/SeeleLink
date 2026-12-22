@@ -125,7 +125,7 @@ export interface ElectronAPI {
   androidKey:            (connId: string, keycode: number) => Promise<void>;
   androidGetLocalIp:     () => Promise<{ ok: boolean; ips?: { name: string; ip: string; netmask: string; mac: string }[]; error?: string }>;
   androidGetLocalIpForTarget: (targetIp: string) => Promise<{ ok: boolean; localIp?: string; interface?: string; error?: string }>;
-  androidScanNetwork:    (options?: { timeout?: number; targetIp?: string; port?: number }) => Promise<{
+  androidScanNetwork:    (options?: { timeout?: number; targetIp?: string; port?: number; allowSubnetScan?: boolean }) => Promise<{
     ok: boolean;
     devices: { id: string; ip: string; port: number; type: 'network'; status: string; model?: string; manufacturer?: string; version?: string; error?: string }[];
     scanned?: number;

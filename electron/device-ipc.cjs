@@ -6,7 +6,7 @@
 const dgram = require('dgram');
 const http = require('http');
 const { WebSocket } = require('ws');
-const { BrowserWindow } = require('electron');
+const { resolveTailnetTarget } = require('./tailnet-policy.cjs');
 
 const DISCOVERY_PORT = 9399;
 const STALE_MS = 15000;
@@ -16,7 +16,14 @@ const REQUEST_TIMEOUT = 15000;
 const IMAGE_TIMEOUT = 120000;
 
 function broadcast(channel, payload) {
-  for (const win of BrowserWindow.getAllWindows()) {
+  let wins = [];
+  try {
+    const { BrowserWindow } = require('electron');
+    wins = BrowserWindow ? BrowserWindow.getAllWindows() : [];
+  } catch {
+    /* non-Electron (unit test) */
+  }
+  for (const win of wins) {
     try {
       win.webContents.send(channel, payload);
     } catch {
@@ -56,13 +63,37 @@ function httpJson({ host, port, token, path, method, body, timeout }) {
   });
 }
 
-function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }) {
+function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, policyProvider, lookup }) {
   const devices = new Map();      // key -> device record
   const wsClients = new Map();    // key -> WebSocket
   let udp = null;
   let pruneTimer = null;
 
   const logger = log || (() => {});
+
+  /**
+   * F0-06: Device Agent targets go through the same tailnet/allowlist/pairing
+   * policy as network serial: reject loopback/link-local/cloud-metadata/
+   * public/private-LAN arbitrary addresses; MagicDNS is resolved and pinned.
+   */
+  async function validateTarget(host, port) {
+    const policy = typeof policyProvider === 'function'
+      ? (policyProvider() || {})
+      : { requirePaired: true, peers: [], allowlist: [] };
+    let check;
+    try {
+      check = await resolveTailnetTarget(host, port, {
+        ...policy,
+        lookup: typeof lookup === 'function' ? lookup : policy.lookup,
+      });
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : 'target validation failed' };
+    }
+    if (!check.allowed) {
+      return { ok: false, error: check.error || 'target not allowed', reason: check.reason };
+    }
+    return { ok: true, host: check.host, connectHost: check.connectHost, port: check.port, target: check };
+  }
 
   /**
    * Resolve the auth token for a request. A caller-provided token wins;
@@ -154,13 +185,16 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }
   }
 
   // -- websocket events ----------------------------------------------------
-  function subscribe({ host, port, token }) {
-    const key = `${host}:${port}`;
+  async function subscribe({ host, port, token }) {
+    const target = await validateTarget(host, port);
+    if (!target.ok) return { ok: false, error: target.error };
+    const key = `${target.host}:${target.port}`;
     if (wsClients.has(key)) return { ok: true, already: true };
     const auth = resolveAuthToken(token);
     if (!auth.ok) return { ok: false, error: auth.error };
     // D-02: never put the token in the URL query; use Authorization header.
-    const url = `ws://${host}:${port}/ws`;
+    // F0-09: connect to the pinned/validated IP, not the raw hostname.
+    const url = `ws://${target.connectHost}:${target.port}/ws`;
     const options = auth.token ? { headers: { Authorization: `Bearer ${auth.token}` } } : undefined;
     const ws = options ? new WebSocket(url, options) : new WebSocket(url);
     ws.on('message', (data) => {
@@ -197,10 +231,14 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }
   async function status(params) {
     const { host, port, token } = params || {};
     if (!host || !port) return { ok: false, error: 'host and port required' };
+    const target = await validateTarget(host, port);
+    if (!target.ok) return { ok: false, error: target.error };
     const auth = resolveAuthToken(token);
     if (!auth.ok) return { ok: false, error: auth.error };
     try {
-      return await httpJson({ host, port, token: auth.token, path: '/api/status', method: 'GET' });
+      return await httpJson({
+        host: target.connectHost, port: target.port, token: auth.token, path: '/api/status', method: 'GET',
+      });
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -210,12 +248,14 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }
     const { host, port, token, cmd, args } = params || {};
     if (!host || !port) return { ok: false, error: 'host and port required' };
     if (!cmd) return { ok: false, error: 'cmd required' };
+    const target = await validateTarget(host, port);
+    if (!target.ok) return { ok: false, error: target.error };
     const auth = resolveAuthToken(token);
     if (!auth.ok) return { ok: false, error: auth.error };
     try {
       return await httpJson({
-        host,
-        port,
+        host: target.connectHost,
+        port: target.port,
         token: auth.token,
         path: '/api/command',
         method: 'POST',
@@ -244,7 +284,7 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }
     return setToken(typeof token === 'string' ? token : '');
   });
 
-  return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command, resolveAuthToken };
+  return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command, resolveAuthToken, validateTarget };
 }
 
 module.exports = { registerDeviceIpc, DISCOVERY_PORT };

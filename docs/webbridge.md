@@ -40,8 +40,9 @@ WebBridge 是 SeeleLink 的 **WebSocket 控制通道**。自 C-01 修复起,WebB
 `invoke` 的 `action` 支持 WebBridge 专属动作(连接管理 `saveConnection/loadConnections/deleteConnection`、`ps:connect`、`ssh:connect`、`serial:connect`、`window_x` 等,见 `src/ui/webAPI.ts` 定义的完整列表);**未匹配的动作会透传给 Control API**(见 `docs/control-api.md`/`docs/generated-api-inventory.md`)。
 
 > ⚠️ 安全:
-> - WebBridge 已启用 **限流**(复用 Control API 的限流器),并默认**拒绝**以下高危/仅本地命令:`quit`、`app:quit`、`window:eval`、`plugin:uninstall`、`serial:release`、`serial:detectBaud`。
+> - WebBridge 已启用 **限流**(复用 Control API 的限流器),并默认**拒绝**以下高危/仅本地命令:`quit`、`app:quit`、`window:eval`、`plugin:uninstall`、`serial:release`、`serial:detectBaud`,以及**全部 `mcpApi:*` 控制面动作**(`mcpApi:getConfig/getCopyConfig/setConfig/restart/findAvailablePort` 等,防止跨通道读取 MCP token 或把 MCP 重新绑定到非回环地址;MCP 配置/一次性 reveal 仅允许本地 IPC)。
 > - **per-action 所有权校验**:连接相关动作(`serial:disconnect/execute/send`、`terminal:output`、`cmd/ps/ssh/ws` 的 execute/send/disconnect/resize 等)只能操作本 WebBridge 客户端自己建立的 connId,越权调用返回 `{ok:false,error:"connection not owned by this client: ..."}`。
+> - **connId 冲突与清理**:各 `*:connect` 在覆盖前校验 connId 是否已被其他客户端拥有或已有活动连接;所有断开/关闭/错误路径都会清理 `webBridgeOwnedConnections` 与客户端 `connections` 集合。
 > - `serial:connect` 支持可选 `transport`(默认 `local`,兼容旧 payload);`transport:'tcp'` 的网络目标仅允许 tailnet(`100.64.0.0/10` 或 MagicDNS `*.ts.net`),拒绝回环/link-local/云元数据/公网地址(见 `docs/control-api.md`「网络串口目标策略」)。
 > - token 请勿泄露;非回环部署请使用强 token + TLS。
 

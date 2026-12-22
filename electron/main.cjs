@@ -63,6 +63,7 @@ const {
   isWebBridgeActionDenied,
   authorizeWebBridgeInvoke,
   authorizeControlAction,
+  canClaimConnection,
   WEB_BRIDGE_DENIED_ACTIONS,
 } = require('./control-policy.cjs');
 const {
@@ -73,7 +74,7 @@ const {
 } = require('./serial-transport.cjs');
 const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
 const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
-const { findLocalIpForTarget } = require('./android-network.cjs');
+const { findLocalIpForTarget, validateAndroidScanTarget } = require('./android-network.cjs');
 
 // B-01/B-02: in-process serial arbitration shared by Serial sessions, baud
 // probing and IR board probing (OS-level flock/exclusive via serialport lock).
@@ -579,6 +580,8 @@ const deviceOps = registerDeviceIpc({
   log,
   // A-03: device token is stored in the OS keychain; renderer may pass a
   // session token, otherwise main resolves the stored one server-side.
+  // F0-06: Device Agent targets use the same tailnet/allowlist/pairing policy.
+  policyProvider: () => getNetSerialPolicyOptions(),
   resolveToken: () => {
     const r = getDeviceTokenResult();
     return r.ok ? r.value : { error: r.error };
@@ -1941,6 +1944,7 @@ function connectSSH(connId, host, port, username, password, existingLogId) {
                   log('SSH reconnect failed:', e.message);
                   if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, `\r\n[Reconnect failed: ${e.message}]\r\n`);
                   sshConnections.delete(connId);
+                  releaseWebBridgeOwnership(connId);
                   if (connInfo.logId) closeSessionLog(connInfo.logId);
                 });
               }, 2000);
@@ -1950,6 +1954,7 @@ function connectSSH(connId, host, port, username, password, existingLogId) {
               clearOutputBuffer(connId);
               if (mainWindow) mainWindow.webContents.send('ssh:data:' + connId, '[Connection closed]\r\n');
               if (logId) closeSessionLog(logId);
+              releaseWebBridgeOwnership(connId);
             }
           });
           sshConnections.set(connId, { client, stream, logId, connInfo, username });
@@ -1960,6 +1965,7 @@ function connectSSH(connId, host, port, username, password, existingLogId) {
       client.on('error', (err) => {
         log('SSH error for', connId, ':', err.message);
         sshConnections.delete(connId);
+        releaseWebBridgeOwnership(connId);
         if (logId) closeSessionLog(logId);
         reject(err);
       });
@@ -1993,6 +1999,7 @@ function disconnectSSH(connId) {
     utf8Decoders.delete(connId);
     clearOutputBuffer(connId);
   }
+  releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -2027,7 +2034,7 @@ function connectPowerShell(connId) {
   pty.onExit(() => {
     psConnections.delete(connId);
     clearOutputBuffer(connId);
-    webBridgeOwnedConnections.delete(connId);
+    releaseWebBridgeOwnership(connId);
     if (mainWindow) mainWindow.webContents.send('ps:data:' + connId, '\r\n[PowerShell exited]\r\n');
     if (logId) closeSessionLog(logId);
     // Notify WebBridge client
@@ -2044,6 +2051,7 @@ function disconnectPowerShell(connId) {
     if (conn.logId) closeSessionLog(conn.logId);
     psConnections.delete(connId);
   }
+  releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -2080,7 +2088,7 @@ function connectCMD(connId) {
   pty.onExit(() => {
     cmdConnections.delete(connId);
     clearOutputBuffer(connId);
-    webBridgeOwnedConnections.delete(connId);
+    releaseWebBridgeOwnership(connId);
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Bash exited]\r\n');
     if (logId) closeSessionLog(logId);
     // Notify WebBridge client
@@ -2097,6 +2105,7 @@ function disconnectCMD(connId) {
     if (conn.logId) closeSessionLog(conn.logId);
     cmdConnections.delete(connId);
   }
+  releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -2307,6 +2316,7 @@ function createPortHub(portKey, portPath, transport, raw, baudRate, transportKin
         serialConnections.delete(cid);
         utf8Decoders.delete(cid);
         clearOutputBuffer(cid);
+        releaseWebBridgeOwnership(cid);
         serialArbiter.release(info.portKey || info.portPath, cid);
       }
       serialPortHubs.delete(portKey);
@@ -2712,6 +2722,7 @@ async function listSerialPortsSafe() {
 }
 
 function disconnectSerialByConnId(connId) {
+  releaseWebBridgeOwnership(connId);
   const info = serialConnections.get(connId);
   if (!info) return 'not found';
   const portPath = info.portPath;
@@ -2840,6 +2851,7 @@ function connectWebSocket(connId, url, existingLogId) {
           if (logId) closeSessionLog(logId);
           if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '[Connection closed]\n');
           sendToWebBridgeByConnId(connId, 'data', '[Connection closed]\n');
+          releaseWebBridgeOwnership(connId);
         }
       });
     } catch (e) { reject(e); }
@@ -2856,6 +2868,7 @@ function disconnectWebSocket(connId) {
     wsConnections.delete(connId);
     clearOutputBuffer(connId);
   }
+  releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -3489,13 +3502,41 @@ function trackWebBridgeConnection(clientId, connId) {
   if (client) client.connections.add(connId);
 }
 
+/** F0-10: release ownership from every disconnect/close/error path. */
+function releaseWebBridgeOwnership(connId) {
+  if (!connId) return;
+  const ownerId = webBridgeOwnedConnections.get(connId);
+  webBridgeOwnedConnections.delete(connId);
+  if (ownerId !== undefined) {
+    const client = webBridgeClients.get(ownerId);
+    if (client && client.connections) client.connections.delete(connId);
+  }
+}
+
+/** F0-10: reject connId reuse/overwrite across clients or active connections. */
+function checkWebBridgeConnectionAvailable(connId, clientId) {
+  const active = new Set();
+  for (const map of [cmdConnections, psConnections, sshConnections, serialConnections, wsConnections, androidConnections]) {
+    for (const k of map.keys()) active.add(k);
+  }
+  if (ftpOps && ftpOps.sessions) {
+    for (const k of ftpOps.sessions.keys()) active.add(k);
+  }
+  return canClaimConnection({
+    connId,
+    clientId,
+    ownedByClient: webBridgeOwnedConnections,
+    activeConnections: active,
+  });
+}
+
 // Tear down all connections owned by a WebBridge client (called on abrupt
 // disconnect so pty processes / sockets / connection slots don't leak)
 function cleanupWebBridgeClientConnections(clientId) {
   const client = webBridgeClients.get(clientId);
   if (!client || !client.connections || client.connections.size === 0) return;
   const count = client.connections.size;
-  for (const connId of client.connections) {
+  for (const connId of Array.from(client.connections)) {
     try {
       if (cmdConnections.has(connId)) {
         const conn = cmdConnections.get(connId);
@@ -3506,6 +3547,7 @@ function cleanupWebBridgeClientConnections(clientId) {
       if (psConnections.has(connId)) {
         const conn = psConnections.get(connId);
         try { conn.pty.kill(); } catch (e) {}
+        if (conn.logId) closeSessionLog(conn.logId);
         psConnections.delete(connId);
       }
       if (sshConnections.has(connId)) {
@@ -3519,7 +3561,7 @@ function cleanupWebBridgeClientConnections(clientId) {
       if (ftpOps && ftpOps.sessions && ftpOps.sessions.has(connId)) {
         try { ftpOps.disconnect(connId); } catch (e) { /* ignore */ }
       }
-      webBridgeOwnedConnections.delete(connId);
+      releaseWebBridgeOwnership(connId);
     } catch (e) {
       log('WebBridge: cleanup error for', connId, ':', e.message);
     }
@@ -3875,23 +3917,18 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
     switch (action) {
       // CMD/Bash
       case 'cmd:connect': {
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         const result = await connectCMD(connId);
-        if (result === 'connected') {
-          // Track ownership
-          webBridgeOwnedConnections.set(connId, clientId);
-          const client = webBridgeClients.get(clientId);
-          if (client) client.connections.add(connId);
-        }
+        if (result === 'connected') trackWebBridgeConnection(clientId, connId);
         return result;
       }
       case 'cmd:disconnect':
         if (cmdConnections.has(connId)) {
           try { cmdConnections.get(connId).pty.kill(); } catch (e) {}
           cmdConnections.delete(connId);
-          webBridgeOwnedConnections.delete(connId);
-          const client = webBridgeClients.get(clientId);
-          if (client) client.connections.delete(connId);
         }
+        releaseWebBridgeOwnership(connId);
         return 'disconnected';
       case 'cmd:ready':
         return 'ready';
@@ -3912,17 +3949,15 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // PowerShell
       case 'ps:connect': {
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         const result = await connectPowerShell(connId);
-        if (result === 'connected') {
-          webBridgeOwnedConnections.set(connId, clientId);
-          const client = webBridgeClients.get(clientId);
-          if (client) client.connections.add(connId);
-        }
+        if (result === 'connected') trackWebBridgeConnection(clientId, connId);
         return result;
       }
       case 'ps:disconnect': {
         const result = disconnectPowerShell(connId);
-        webBridgeOwnedConnections.delete(connId);
+        releaseWebBridgeOwnership(connId);
         return result;
       }
       case 'ps:execute':
@@ -3941,7 +3976,9 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       }
 
       // SSH
-      case 'ssh:connect':
+      case 'ssh:connect': {
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         return await new Promise((resolve, reject) => {
           const pw = resolveSavedConnectionPassword(rest.connectionId || rest.savedConnectionId, rest.password);
           if (!pw.ok) { resolve({ error: pw.error }); return; }
@@ -3949,7 +3986,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           const client = new Client();
           client.on('ready', () => {
             client.shell((err, stream) => {
-              if (err) { resolve({ error: err.message }); return; }
+              if (err) { releaseWebBridgeOwnership(connId); resolve({ error: err.message }); return; }
               stream.on('data', (data) => {
                 sendToWebBridgeByConnId(connId, 'data', data.toString());
               });
@@ -3958,22 +3995,21 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
               });
               stream.on('close', () => {
                 sshConnections.delete(connId);
-                webBridgeOwnedConnections.delete(connId);
+                releaseWebBridgeOwnership(connId);
               });
               sshConnections.set(connId, { client, stream });
-              webBridgeOwnedConnections.set(connId, clientId);
-              const wbClient = webBridgeClients.get(clientId);
-              if (wbClient) wbClient.connections.add(connId);
+              trackWebBridgeConnection(clientId, connId);
               resolve('connected');
             });
           });
-          client.on('error', (err) => { sshConnections.delete(connId); webBridgeOwnedConnections.delete(connId); resolve({ error: err.message }); });
+          client.on('error', (err) => { sshConnections.delete(connId); releaseWebBridgeOwnership(connId); resolve({ error: err.message }); });
           client.connect({ host: rest.host, port: rest.port || 22, username: rest.username, password: pw.password, readyTimeout: 20000 });
         });
+      }
       case 'ssh:disconnect':
         const sshConn = sshConnections.get(connId);
         if (sshConn) { try { sshConn.client.end(); } catch (e) {} sshConnections.delete(connId); }
-        webBridgeOwnedConnections.delete(connId);
+        releaseWebBridgeOwnership(connId);
         return 'disconnected';
       case 'ssh:execute':
         const sshStream = sshConnections.get(connId);
@@ -3996,11 +4032,8 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // 浏览器模式拉串口列表必抛 ReferenceError
         return handleControlCommand({ cmd: 'serial:list', args: [] });
       case 'serial:connect': {
-        if (!connId) return { ok: false, error: 'connId required' };
-        const existingOwner = webBridgeOwnedConnections.get(connId);
-        if (existingOwner && existingOwner !== clientId) {
-          return { ok: false, error: 'connection already owned by another client: ' + connId };
-        }
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         const request = normalizeSerialRequest({ ...rest, connId });
         if (!request.ok) return { ok: false, error: request.error };
         const result = await connectSerialFromRequest(connId, request, {});
@@ -4009,9 +4042,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       }
       case 'serial:disconnect': {
         const r = disconnectSerialByConnId(connId);
-        webBridgeOwnedConnections.delete(connId);
-        const client = webBridgeClients.get(clientId);
-        if (client) client.connections.delete(connId);
+        releaseWebBridgeOwnership(connId);
         return r;
       }
       case 'serial:execute':
@@ -4024,15 +4055,15 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // WebSocket
       case 'ws:connect': {
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         const r = await connectWebSocket(connId, rest.url);
-        trackWebBridgeConnection(clientId, connId);
+        if (r === 'connected') trackWebBridgeConnection(clientId, connId);
         return r;
       }
       case 'ws:disconnect': {
         const r = disconnectWebSocket(connId);
-        webBridgeOwnedConnections.delete(connId);
-        const wbClient = webBridgeClients.get(clientId);
-        if (wbClient) wbClient.connections.delete(connId);
+        releaseWebBridgeOwnership(connId);
         return r;
       }
       case 'ws:send':
@@ -4047,17 +4078,27 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'android:devices':
         // Reuse the Control-API implementation (devices enumeration + state).
         return await handleControlCommand({ cmd: 'android:devices', args: [] });
-      case 'android:connect':
+      case 'android:connect': {
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         // Reuse the Control-API implementation (sanitizes deviceId, verifies
         // get-state, records the connection in androidConnections).
-        return await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: rest.deviceId }] });
-      case 'android:disconnect':
-        return await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
+        const r = await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: rest.deviceId }] });
+        if (r && r.ok) trackWebBridgeConnection(clientId, connId);
+        return r;
+      }
+      case 'android:disconnect': {
+        const r = await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
+        releaseWebBridgeOwnership(connId);
+        return r;
+      }
       case 'android:scanNetwork': {
-        // WebBridge sends { options: { timeout, targetIp, port } }
-        // Extract options from data
-        const options = (data && typeof data === 'object' && data.options) ? data.options : {};
-        // Delegate to IPC handler's logic by calling scanAndroidNetwork function
+        // WebBridge sends either { options: {...} } or the options object directly.
+        const options = (data && typeof data === 'object' && data.options && typeof data.options === 'object')
+          ? data.options
+          : (data && typeof data === 'object' ? data : {});
+        // F0-07: implicit /24 scanning is disabled; targetIp or explicit
+        // allowSubnetScan:true is required inside scanAndroidNetwork.
         return scanAndroidNetwork(options);
       }
       case 'android:stream:start':
@@ -4107,6 +4148,8 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // FTP — delegate to ftpOps (registered from ./ftp-ipc.cjs)
       case 'ftp:connect': {
+        const claim = checkWebBridgeConnectionAvailable(rest.connId, clientId);
+        if (!claim.allowed) return { ok: false, error: claim.error };
         const ftpData = { ...(data || {}) };
         if ((ftpData.password === undefined || ftpData.password === '') && ftpData.connectionId) {
           const pw = resolveSavedConnectionPassword(ftpData.connectionId, ftpData.password);
@@ -4114,7 +4157,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
           ftpData.password = pw.password;
         }
         const r = await ftpOps.connect(rest.connId, ftpData);
-        trackWebBridgeConnection(clientId, rest.connId);
+        if (r && r.ok) trackWebBridgeConnection(clientId, rest.connId);
         return r;
       }
       case 'ftp:list':
@@ -4133,8 +4176,11 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir, rest.expectedSize, rest.transferId);
       case 'ftp:cancel':
         return ftpOps.cancel(rest.transferId);
-      case 'ftp:disconnect':
-        return ftpOps.disconnect(rest.connId);
+      case 'ftp:disconnect': {
+        const r = ftpOps.disconnect(rest.connId);
+        releaseWebBridgeOwnership(rest.connId);
+        return r;
+      }
       case 'shell:showItemInFolder':
         try {
           shell.showItemInFolder(String(rest.targetPath || ''));
@@ -5286,13 +5332,14 @@ function buildMcpTools() {
     },
     {
       name: 'android_scan_network',
-      description: 'Scan LAN for Android ADB devices (port 5555)',
+      description: 'Scan LAN for Android ADB devices (port 5555). Implicit /24 scanning is disabled: provide targetIp or explicit allowSubnetScan:true',
       inputSchema: {
         type: 'object',
         properties: {
           timeout: { type: 'number', description: 'Timeout per IP in ms (default 3000)' },
-          targetIp: { type: 'string', description: 'Single IP to check (optional)' },
+          targetIp: { type: 'string', description: 'Single IP to check (required unless allowSubnetScan:true)' },
           port: { type: 'number', description: 'Port to check (default 5555)' },
+          allowSubnetScan: { type: 'boolean', description: 'Explicit opt-in to scan local /24 subnets (default false)' },
         },
       },
     },
@@ -6865,6 +6912,7 @@ async function startMcpServer(cfg) {
               timeout: args.timeout !== undefined ? args.timeout : o.timeout,
               targetIp: args.targetIp !== undefined ? args.targetIp : o.targetIp,
               port: args.port !== undefined ? args.port : o.port,
+              allowSubnetScan: args.allowSubnetScan !== undefined ? args.allowSubnetScan === true : o.allowSubnetScan === true,
             };
             const result = await handleControlCommand({ cmd: 'android:scanNetwork', args: [merged] });
             return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -10151,6 +10199,30 @@ ipcMain.handle('android:getLocalIpForTarget', async (event, targetIp) => {
 // Shared function for both IPC and WebBridge
 async function scanAndroidNetwork(options = {}) {
   const { timeout = 3000, targetIp = null, port = 5555 } = options;
+  // F0-07: no implicit /24 subnet scan. A whole-subnet scan requires explicit
+  // opt-in (allowSubnetScan:true) or a single explicit targetIp.
+  const allowSubnetScan = options.allowSubnetScan === true;
+  if (!targetIp && !allowSubnetScan) {
+    log('[AndroidScan] implicit subnet scan disabled; provide targetIp or allowSubnetScan:true');
+    return {
+      ok: false,
+      error: 'implicit subnet scan disabled; provide targetIp or explicit allowSubnetScan:true',
+      devices: [],
+      scanned: 0,
+    };
+  }
+  let normalizedTargetIp = null;
+  if (targetIp) {
+    const check = validateAndroidScanTarget(targetIp);
+    if (!check.ok) {
+      return { ok: false, error: check.error, devices: [], scanned: 0 };
+    }
+    normalizedTargetIp = check.ip;
+  }
+  const scanPortNum = Number(port);
+  if (!Number.isInteger(scanPortNum) || scanPortNum < 1 || scanPortNum > 65535) {
+    return { ok: false, error: 'port must be an integer 1-65535', devices: [], scanned: 0 };
+  }
   const { exec } = require('child_process');
   const net = require('net');
   const adbPath = cachedFindAdbPath();
@@ -10176,8 +10248,8 @@ async function scanAndroidNetwork(options = {}) {
 
   // Step 2: If a specific target IP is given, check that single IP
   const subnetsToScan = [];
-  if (targetIp) {
-    const parts = targetIp.split('.').map(Number);
+  if (normalizedTargetIp) {
+    const parts = normalizedTargetIp.split('.').map(Number);
     const subnet = parts.slice(0, 3).join('.');
     subnetsToScan.push({ subnet, prefix: subnet + '.', start: parts[3], end: parts[3] });
   } else {
@@ -10270,7 +10342,7 @@ async function scanAndroidNetwork(options = {}) {
       for (let batch = 0; batch < ips.length; batch += concurrency) {
         const batch_ips = ips.slice(batch, batch + concurrency);
         const batchResults = await Promise.all(
-          batch_ips.map(ip => scanPort(ip, port, scanTimeout))
+          batch_ips.map(ip => scanPort(ip, scanPortNum, scanTimeout))
         );
         for (let j = 0; j < batch_ips.length; j++) {
           if (batchResults[j]) {
@@ -10280,10 +10352,10 @@ async function scanAndroidNetwork(options = {}) {
       }
     }
 
-    log(`[AndroidScan] Found ${found.length} IPs with port ${port} open`);
+    log(`[AndroidScan] Found ${found.length} IPs with port ${scanPortNum} open`);
 
     // Step 6: Try adb connect on found IPs
-    const connectResults = await Promise.all(found.map(ip => tryConnect(ip, port)));
+    const connectResults = await Promise.all(found.map(ip => tryConnect(ip, scanPortNum)));
 
     // Step 7: Filter to successful connections and get device info
     for (const result of connectResults) {

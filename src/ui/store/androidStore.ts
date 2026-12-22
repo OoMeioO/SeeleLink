@@ -313,7 +313,8 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
         ? `发现 ${localIpResult.ips.length} 个网卡，逐一扫描...`
         : `正在扫描 ${localIpResult.ips[0].ip} 所在网段...`);
 
-      const result = await window.electronAPI?.androidScanNetwork({ timeout: 2000 });
+      // F0-07: only the explicit manual scan (quiet=false) opts into /24 scanning.
+      const result = await window.electronAPI?.androidScanNetwork({ timeout: 2000, allowSubnetScan: !quiet });
 
       if (!result?.ok) {
         setFail(result?.error || '扫描失败');

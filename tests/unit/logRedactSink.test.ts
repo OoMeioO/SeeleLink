@@ -55,6 +55,20 @@ describe('redactText (D-01 sink redaction)', () => {
     }
   });
 
+  it('redacts command/cmd/text/script values and ALL URL query values (F0-05)', () => {
+    for (const s of [
+      `command=echo ${SENTINEL}`,
+      `cmd=${SENTINEL}`,
+      `text: ${SENTINEL}`,
+      JSON.stringify({ command: `echo ${SENTINEL}`, cmd: SENTINEL, text: SENTINEL, script: SENTINEL }),
+      `see http://host/path?foo=${SENTINEL}&bar=${SENTINEL}`,
+      `https://user@host/path?whatever=${SENTINEL}`,
+    ]) {
+      const out = redactText(s);
+      expect(out, s).not.toContain(SENTINEL);
+    }
+  });
+
   it('redacts PEM private key blocks', () => {
     const pem = `-----BEGIN RSA PRIVATE KEY-----\n${SENTINEL}\n-----END RSA PRIVATE KEY-----`;
     const out = redactText(`key: ${pem}`);
@@ -87,6 +101,17 @@ describe('MCP tool-call redaction (D-01)', () => {
     expect(text).not.toContain(SENTINEL);
     expect(text).toContain('"id":"c1"');
     expect(text).toContain('***');
+  });
+
+  it('redacts command/cmd/text/script MCP args (F0-05)', () => {
+    for (const tool of ['ps_execute', 'cmd_execute', 'ssh_execute', 'android_text']) {
+      for (const key of ['command', 'cmd', 'text', 'script']) {
+        const text = formatMcpToolCall(tool, { id: 'c1', [key]: `echo ${SENTINEL}` });
+        expect(text, `${tool}.${key}`).not.toContain(SENTINEL);
+      }
+    }
+    const nested = formatMcpToolCall('device_command', { host: '100.77.89.56', args: { data: SENTINEL } });
+    expect(nested).not.toContain(SENTINEL);
   });
 
   it('logMcpToolCall never prints the sentinel', () => {
