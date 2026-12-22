@@ -13,6 +13,8 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 > **安全边界（C-01）**：Control API **无认证**，默认只绑定回环 `127.0.0.1`（本机任意进程均可调用）。绑定非回环地址必须显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`，届时网络上的任意主机都将获得完全控制权，不建议开启。`serial:release` 为本地专用命令，WebBridge 与远程 Control API 默认拒绝。
 >
 > **网络串口目标策略**：`serial:connect` 支持可选 `transport`（默认 `local`，旧 payload 兼容）；`transport:'tcp'` 使用 `host` + `tcpPort`（或 `port:'host:port'`），目标仅允许 tailnet（`100.64.0.0/10` 或 MagicDNS `*.ts.net`），拒绝回环/link-local/云元数据/私网 LAN/公网地址；不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers`。
+>
+> **凭据与日志（A-03 / D-01 / D-02）**：连接密码、WebBridge/MCP token、设备 token 由 Electron `safeStorage`（Keychain/DPAPI/libsecret）加密为 `safe:v1:` blob 存入 `config.yaml`（文件 `0600`、目录 `0700`）；密钥库不可用时明确报错，不回退明文。通用配置/连接查询只返回 `hasToken/tokenSet/hasPassword`；`mcpApi:getCopyConfig` 为显式一次性 reveal 且 TCP 拒绝。日志 sink 统一脱敏；会话日志默认只记元数据与字节长度（`log.transcript:false`），显式开启后写脱敏内容并受 `retentionDays` 限制；日志文件 `0600`、目录 `0700`。
 
 **协议：** TCP JSON，每行一个 JSON 对象（换行终止）
 

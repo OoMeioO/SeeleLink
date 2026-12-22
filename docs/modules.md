@@ -22,6 +22,10 @@
 | Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单 |
 | 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket）+ `serial:connect` payload 规范化（旧 payload 默认 local） |
 | Android 网络辅助 | `electron/android-network.cjs`：`findLocalIpForTarget` 纯函数（IPC/Control API 共用） |
+| OS 密钥库 | `electron/secret-store.cjs`：Electron `safeStorage` 封装（Keychain/DPAPI/libsecret），`safe:v1:` blob，密钥库不可用时抛错不回退明文 |
+| 私有文件权限 | `electron/secure-fs.cjs`：敏感目录 `0700`、文件 `0600`（config.yaml/日志/会话转录） |
+| 连接凭据 | `electron/connection-store.cjs`：密码加密保存、公共视图去密码仅 `hasPassword`、服务端解析已保存密码 |
+| 日志脱敏/会话格式 | `electron/log-redact.cjs`（sink 级 URL/Authorization/token/私钥脱敏）、`electron/session-log-format.cjs`（默认仅元数据+字节长度，显式 `log.transcript` opt-in） |
 
 ### 连接池 Map
 

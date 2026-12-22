@@ -129,7 +129,8 @@ describe('control-plane default bind wiring (0.4 / C-01)', () => {
     expect(MAIN_SRC).toContain('webBridge: { ...DEFAULT_WEB_BRIDGE_CONFIG }');
     expect(MAIN_SRC).toContain('mcpApi: { ...DEFAULT_MCP_CONFIG }');
     expect(MAIN_SRC).toContain('controlApi: { ...DEFAULT_CONTROL_API_CONFIG }');
-    expect(MAIN_SRC).toMatch(/function startWebBridgeServer\(cfg\)[\s\S]{0,900}validateWebBridgeBindConfig\(cfg, process\.env\)/);
+    expect(MAIN_SRC).toMatch(/function startWebBridgeServer\(cfg\)[\s\S]{0,1200}getWebBridgeRuntimePolicy\(cfg\)/);
+    expect(MAIN_SRC).toContain('validateWebBridgeBindConfig({ ...cfg, token }, process.env)');
     expect(MAIN_SRC).toMatch(/function startControlServer\(cfg\)[\s\S]{0,900}validateControlApiBindConfig\(cfg, process\.env\)/);
     // Web UI static server also follows the loopback default.
     expect(MAIN_SRC).toMatch(/startWebUIServer\(9383,\s*webUiBind\.allowed && webUiBind\.remote \? webUiBind\.host : '127\.0\.0\.1'\)/);

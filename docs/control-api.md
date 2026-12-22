@@ -12,6 +12,7 @@
 - **截图语义修正**:`control:screen:capture/captureRegion/captureWindow` 基于 **应用窗口** `webContents.capturePage()`,返回 `screen:"app"`(不是系统全屏)。
 - `window:eval` 仅开发模式可用。
 - **安全**:Control API **默认只绑定 `127.0.0.1` 且没有认证**(本机任意进程可调用,这就是无认证边界);绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`(不推荐,远程暴露等于把整机控制权交给网络)。`serial:release` 为本地专用高风险命令:远程 Control API(`SEELELINK_ALLOW_REMOTE_CONTROL=1` 且非回环连接)与 WebBridge 默认均拒绝。
+- **凭据与日志(A-03 / D-01 / D-02)**:连接密码、WebBridge/MCP token、设备 token 使用 Electron `safeStorage` 加密为 `safe:v1:` blob 存入 `config.yaml`(权限 `0600`/目录 `0700`);密钥库不可用时明确报错,不回退明文。`app:getConnections`、`loadConnections`、`webBridge:getConfig`、`mcpApi:getConfig` 等通用查询只返回 `hasPassword/hasToken/tokenSet`,不返回明文;`mcpApi:getCopyConfig` 为显式一次性 reveal 且 TCP 通道拒绝。日志 sink 统一脱敏(URL userinfo/query、Authorization、token/password/私钥等);会话日志默认只记录元数据与字节长度(`log.transcript:false`),显式开启后写入脱敏内容并受 `retentionDays` 限制;`electron.log`/`debug.log`/会话日志权限均为 `0600`。
 - **网络串口目标策略(C-01)**:`serial:connect` 新增可选 `transport` 字段(默认 `local`,旧 payload 完全兼容);`transport: 'tcp'` 时使用 `host` + `tcpPort`(或 `port: 'host:port'`)。目标仅允许 tailnet:IPv4 `100.64.0.0/10` 或 MagicDNS `*.ts.net`;拒绝 loopback(`127.0.0.0/8`/`::1`/`localhost`)、link-local(`169.254.0.0/16`/`fe80::/10`)、云元数据(`169.254.169.254` 等)、组播/广播、私网 LAN 与公网地址;不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers` 进一步收紧。
 
 ## Overview

@@ -36,7 +36,7 @@ interface WebAPI {
   onCmdData: (connId: string, cb: (data: string) => void) => void;
 
   // --- SSH ---
-  sshConnect: (config: { connId: string; host: string; port?: string; username: string; password: string }) => Promise<void>;
+  sshConnect: (config: { connId: string; host: string; port?: string; username: string; password: string; connectionId?: string; savedConnectionId?: string }) => Promise<void>;
   sshDisconnect: (connId: string) => Promise<void>;
   sshExecute: (connId: string, cmd: string) => Promise<void>;
   sshResize: (connId: string, cols: number, rows: number) => Promise<string>;
@@ -162,7 +162,7 @@ interface WebAPI {
   adbBridgeTunnelStatus: () => Promise<AdbBridgeTunnelStatus>;
 
   // --- FTP ---
-  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string; connectionId?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
   ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
   ftpList:       (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
   ftpPwd:        (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
@@ -225,7 +225,7 @@ interface WebAPI {
   isConnected: () => boolean;
 
   // --- WebBridge ---
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token?: string | null; hasToken?: boolean; tokenSet?: boolean; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; tokenError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<void>;
@@ -1180,7 +1180,7 @@ class WebAPIClient {
   // --- WebBridge (IPC bypass — these go through main process IPC, not WebBridge) ---
   // Note: These are only available in Electron mode; in browser mode they fail silently.
   // The Settings component always runs in Electron renderer, so it's fine.
-  async webBridgeGetConfig(): Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }> {
+  async webBridgeGetConfig(): Promise<{ enabled: boolean; token?: string | null; hasToken?: boolean; tokenSet?: boolean; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; tokenError?: string | null; connectedIps: string[]; lanIp: string }> {
     return this.sendMessage('invoke', 'webBridge:getConfig', {});
   }
   async webBridgeSetEnabled(enabled: boolean): Promise<void> {

@@ -71,6 +71,8 @@
 | `serialDetectBaud(port, opts)` | `ipcMain.handle('serial:detectBaud')` | invoke | 本地波特率探测（仅本地路径） |
 | `onSerialData(connId, cb)` | `webContents.send('serial:data:' + connId)` | on | 接收数据 |
 
+> 凭据：`saveConnection` 的密码经 OS 密钥库（Electron `safeStorage`）加密后写入 `config.yaml`（`0600`/目录 `0700`）；`loadConnections` 只返回 `hasPassword`，不返回明文密码。`sshConnect`/`ftpConnect` 可传 `connectionId` 由主进程从密钥库解析已保存密码。WebBridge/MCP token 仅返回 `hasToken/tokenSet`（重置时一次性 reveal）。
+
 ---
 
 ### WebSocket

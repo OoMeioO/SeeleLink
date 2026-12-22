@@ -553,8 +553,15 @@ function registerFtpIpc(deps) {
   ipcMain.handle('ftp:connect', async (event, params) => {
     const connId = params && params.connId;
     if (!connId) return { ok: false, error: 'connId required' };
+    let connectParams = params;
+    if (params && params.connectionId && (params.password === undefined || params.password === '')
+        && typeof deps.resolveConnectionPassword === 'function') {
+      const pw = deps.resolveConnectionPassword(params.connectionId, params.password);
+      if (!pw || !pw.ok) return { ok: false, error: (pw && pw.error) || 'connection password unavailable' };
+      connectParams = { ...params, password: pw.password };
+    }
     trackSender(event, connId);
-    try { return await ops.connect(connId, params); }
+    try { return await ops.connect(connId, connectParams); }
     catch (e) { return { ok: false, error: e.message, ftpCode: e.ftpCode || 0 }; }
   });
 

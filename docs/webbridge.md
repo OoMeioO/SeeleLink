@@ -1,6 +1,6 @@
 # WebBridge 与 Web UI(`:9382` / `:9383`)
 
-WebBridge 是 SeeleLink 的 **WebSocket 控制通道**。自 C-01 修复起,WebBridge 与 Web UI 静态服务**默认只绑定 `127.0.0.1`**(`:9382` / `:9383`),不再默认监听 `0.0.0.0`;浏览器打开 `http://localhost:9383/?token=<token>` 即可获得与桌面端基本一致的界面,支持多设备同时查看会话。
+WebBridge 是 SeeleLink 的 **WebSocket 控制通道**。自 C-01 修复起,WebBridge 与 Web UI 静态服务**默认只绑定 `127.0.0.1`**(`:9382` / `:9383`),不再默认监听 `0.0.0.0`;浏览器打开 `http://localhost:9383/` 并在认证页输入 token 即可获得与桌面端基本一致的界面,支持多设备同时查看会话。
 
 ## 暴露范围与远程 opt-in(C-01)
 
@@ -15,7 +15,10 @@ WebBridge 是 SeeleLink 的 **WebSocket 控制通道**。自 C-01 修复起,WebB
 
 ## 鉴权(必须)
 
-- 启动时自动生成 32 字节 hex token,存于 `~/.seelelink/config.yaml` 的 `settings.webBridge.token`。
+- 启动时自动生成 32 字节 hex token,经 Electron `safeStorage`(macOS Keychain / Windows DPAPI / Linux libsecret)加密后以 `safe:v1:<base64>` 存入 `~/.seelelink/config.yaml` 的 `settings.webBridge.token`;密钥库不可用时拒绝启动/保存并明确报错,不回退明文。
+- **配置查询不返回 token**:`webBridge:getConfig` 与 MCP `web_bridge_get_config` 只返回 `hasToken/tokenSet`。重置 token(`webBridge:regenerateToken` / `web_bridge_regenerate_token`)或显式设置时才会一次性返回新 token。
+- **token 不进 URL/剪贴板**:WebBridge/Web UI 地址不含 `?token=`;浏览器打开后在认证页手动输入 token。UI 不展示已保存 token。
+- `config.yaml` 权限 `0600`、`~/.seelelink` 目录 `0700`;连接密码同样加密存于 OS 密钥库,`loadConnections` 等连接 API 只返回 `hasPassword`。
 - **首条消息必须是** `{"type":"auth","token":"<token>"}`;校验通过服务端回 `{"type":"connected","clientId":N}`,之后才能 invoke。
 - token 错误会收到 `{"type":"error","error":"Invalid token"}` 并被断开;无 token 访问 Web UI 显示 Access Denied。
 - 旧的 token 失效时,取新地址:`Settings → WebBridge`(或看 `~/.seelelink/config.yaml`)。

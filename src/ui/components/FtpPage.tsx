@@ -19,7 +19,7 @@ import { ConfirmDialog, PromptDialog } from './ui';
 
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
-  prefill?: { host?: string; port?: string; username?: string; password?: string } | null;
+  prefill?: { id?: string; host?: string; port?: string; username?: string; password?: string; hasPassword?: boolean } | null;
   /** 由 App 传入的稳定会话 id(多标签);缺省时内部生成 */
   connId?: string;
   /** 打开时自动连接(类似 SSH 标签) */
@@ -156,7 +156,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     setConnecting(true);
     setError('');
     try {
-      const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password });
+      const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password, connectionId: prefill?.id });
       if (res.ok) {
         setConnected(true);
         // 重连/重挂载后回到该会话最后浏览的目录(登录目录 → 历史路径)

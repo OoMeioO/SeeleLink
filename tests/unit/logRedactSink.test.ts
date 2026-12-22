@@ -1,0 +1,154 @@
+/**
+ * Log sink redaction + session log formatting tests (0.6 / D-01, D-02).
+ * Sentinel secret must never survive redaction in logs, transcripts or MCP args.
+ */
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const {
+  redactText,
+  formatLogArgs,
+  formatMcpToolCall,
+  logMcpToolCall,
+  redactMcpArgs,
+} = require('../../electron/log-redact.cjs');
+const { formatSessionLogEntry } = require('../../electron/session-log-format.cjs');
+
+const SENTINEL = 'SENTINEL_SECRET_0.6_xyz789';
+
+describe('redactText (D-01 sink redaction)', () => {
+  it('redacts URL userinfo and sensitive query parameters', () => {
+    const s = `http://alice:${SENTINEL}@example.test/path?token=${SENTINEL}&x=1#password=${SENTINEL}`;
+    const out = redactText(s);
+    expect(out).not.toContain(SENTINEL);
+    expect(out).toContain('http://***:***@example.test/path');
+    expect(out).toContain('token=***');
+    expect(out).toContain('password=***');
+  });
+
+  it('redacts Authorization headers and bare Bearer tokens', () => {
+    for (const s of [
+      `Authorization: Bearer ${SENTINEL}`,
+      `authorization=${SENTINEL}`,
+      `Bearer ${SENTINEL}`,
+      `Proxy-Authorization: Basic ${Buffer.from('user:' + SENTINEL).toString('base64')}`,
+    ]) {
+      const out = redactText(s);
+      expect(out, s).not.toContain(SENTINEL);
+      expect(out, s).toContain('***');
+    }
+  });
+
+  it('redacts JSON / key=value / key: value secrets', () => {
+    for (const s of [
+      JSON.stringify({ token: SENTINEL, password: SENTINEL, nested: { secret: SENTINEL } }),
+      JSON.stringify({ authorization: `Bearer ${SENTINEL}` }),
+      `token=${SENTINEL} password=${SENTINEL}`,
+      `token: ${SENTINEL}`,
+      `password: ${SENTINEL}`,
+      `api_key=${SENTINEL}`,
+      `device_token=${SENTINEL}`,
+    ]) {
+      const out = redactText(s);
+      expect(out, s).not.toContain(SENTINEL);
+    }
+  });
+
+  it('redacts PEM private key blocks', () => {
+    const pem = `-----BEGIN RSA PRIVATE KEY-----\n${SENTINEL}\n-----END RSA PRIVATE KEY-----`;
+    const out = redactText(`key: ${pem}`);
+    expect(out).not.toContain(SENTINEL);
+    expect(out).toContain('[REDACTED_PRIVATE_KEY]');
+  });
+
+  it('keeps non-secret log content intact', () => {
+    const out = redactText('Serial connect requested: c1 /dev/ttyUSB0 115200 transport: local');
+    expect(out).toBe('Serial connect requested: c1 /dev/ttyUSB0 115200 transport: local');
+  });
+
+  it('formatLogArgs redacts object args and secret-bearing error messages', () => {
+    const out = formatLogArgs(['save', { token: SENTINEL, host: 'h' }, new Error(`Authorization: Bearer ${SENTINEL}`)]);
+    expect(out).not.toContain(SENTINEL);
+    expect(out).toContain('"host":"h"');
+    expect(out).toContain('Authorization: ***');
+  });
+});
+
+describe('MCP tool-call redaction (D-01)', () => {
+  it('redacts token/password/data/payload keys', () => {
+    const text = formatMcpToolCall('serial_send', {
+      id: 'c1',
+      data: SENTINEL,
+      payload: SENTINEL,
+      password: SENTINEL,
+      token: SENTINEL,
+    });
+    expect(text).not.toContain(SENTINEL);
+    expect(text).toContain('"id":"c1"');
+    expect(text).toContain('***');
+  });
+
+  it('logMcpToolCall never prints the sentinel', () => {
+    const captured: string[] = [];
+    logMcpToolCall(
+      (...args: unknown[]) => captured.push(args.map(String).join(' ')),
+      'serial_send',
+      { id: 'c1', data: SENTINEL },
+    );
+    const joined = captured.join('\n');
+    expect(joined).toContain('serial_send');
+    expect(joined).not.toContain(SENTINEL);
+  });
+
+  it('redactMcpArgs does not mutate the original object', () => {
+    const args = { token: SENTINEL, data: SENTINEL };
+    const redacted = redactMcpArgs(args);
+    expect(args.token).toBe(SENTINEL);
+    expect(redacted.token).toBe('***');
+    expect(redacted.data).toBe('***');
+  });
+});
+
+describe('session log formatting policy (D-01)', () => {
+  it('defaults to metadata only (direction + byte length), never payload', () => {
+    for (const direction of ['send', 'receive']) {
+      const out = formatSessionLogEntry({
+        direction,
+        data: `secret payload ${SENTINEL}`,
+        time: '12:00:00',
+        capturePayload: false,
+      });
+      expect(out).toBe(`[12:00:00] [${direction} ${Buffer.byteLength(`secret payload ${SENTINEL}`)} bytes]\n`);
+      expect(out).not.toContain(SENTINEL);
+      expect(out).not.toContain('secret payload');
+    }
+  });
+
+  it('opt-in transcript records redacted content only', () => {
+    const out = formatSessionLogEntry({
+      direction: 'send',
+      data: `password=${SENTINEL}\n`,
+      time: '12:00:00',
+      capturePayload: true,
+    });
+    expect(out).toBe('[12:00:00] password=***\n');
+    expect(out).not.toContain(SENTINEL);
+  });
+
+  it('strips ANSI before length/content formatting', () => {
+    const out = formatSessionLogEntry({
+      direction: 'receive',
+      data: '\u001b[31mhello\u001b[0m',
+      time: '12:00:00',
+      capturePayload: true,
+      stripAnsi: (s: string) => s.replace(/\u001b\[[0-9;]*m/g, ''),
+    });
+    expect(out).toBe('[12:00:00] hello\n');
+  });
+
+  it('returns null for empty data', () => {
+    expect(formatSessionLogEntry({ direction: 'send', data: '', time: 't', capturePayload: false })).toBeNull();
+    expect(formatSessionLogEntry({ direction: 'send', data: '   ', time: 't', capturePayload: false })).not.toBeNull();
+  });
+});

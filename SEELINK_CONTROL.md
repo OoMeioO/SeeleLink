@@ -38,6 +38,7 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 
 - 默认仅监听 `127.0.0.1`,无 token。**绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`**,否则服务拒绝启动;该模式没有鉴权,请只在可信网络使用。
 - 限流:每 socket 500 次/分钟;非本机来源另按 IP 限 5000 次/分钟。
+- 凭据与日志:连接密码/WebBridge/MCP/设备 token 存于 OS 密钥库(`safeStorage` 加密 blob);`config.yaml` `0600`/目录 `0700`;通用 API 只返回 `hasPassword/hasToken/tokenSet`;日志 sink 统一脱敏,会话日志默认仅元数据+字节长度(`log.transcript:false`),日志文件 `0600`。
 - 客户端示例见 `README.md` 与 `docs/control-api.md`。
 
 > 生成方式:`node scripts/gen-api-inventory.cjs` 重新生成命令清单(当前 128 条)。

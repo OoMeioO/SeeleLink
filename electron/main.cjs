@@ -1,5 +1,5 @@
 ﻿const _electron = require('electron');
-const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage, shell } = _electron;
+const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage, shell, safeStorage } = _electron;
 
 // Check for debug flags before app is ready (must be before app.whenReady())
 if (process.argv.includes('--debug-gpu')) {
@@ -29,13 +29,29 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const iconv = require('iconv-lite');
 const {
-  getEncryptionKey, encryptPassword, decryptPassword,
+  decryptPassword,
   utf8Decoders, decodeTermData, encodeSerialOutbound,
   recordOutput, readOutputTail, clearOutputBuffer,
   sanitizeDeviceId, sanitizeCoordinate, isValidSerialPort,
 } = require('./utils.cjs');
 const { createUpdater } = require('./updater.cjs');
-const { logMcpToolCall } = require('./log-redact.cjs');
+const { logMcpToolCall, redactText, formatLogArgs } = require('./log-redact.cjs');
+const { ensurePrivateDir, writePrivateFile, appendPrivateFile, hardenFile, hardenTree } = require('./secure-fs.cjs');
+const { createSecretStore, createElectronSafeStorageBackend } = require('./secret-store.cjs');
+const { createConnectionStore, publicConnection, redactConnectionForLog } = require('./connection-store.cjs');
+const { formatSessionLogEntry } = require('./session-log-format.cjs');
+
+// A-03: OS keychain-backed secret store (safeStorage -> Keychain/DPAPI/libsecret).
+// No plaintext fallback: encrypt/decrypt throw SecretStoreUnavailableError when
+// the OS keychain is unavailable.
+const secretStore = createSecretStore({
+  backend: createElectronSafeStorageBackend(safeStorage),
+  log: (...args) => { try { console.error(...args); } catch (e) { /* ignore */ } },
+});
+const connectionStore = createConnectionStore({
+  secretStore,
+  legacyDecrypt: decryptPassword,
+});
 const {
   DEFAULT_CONTROL_API_CONFIG,
   DEFAULT_MCP_CONFIG,
@@ -74,7 +90,8 @@ const defaultConfig = {
   mcpApi: { ...DEFAULT_MCP_CONFIG },
   webBridge: { ...DEFAULT_WEB_BRIDGE_CONFIG },
   netSerial: { ...DEFAULT_NET_SERIAL_CONFIG, allowlist: [], peers: [] },
-  log: { enabled: true, path: null },
+  log: { enabled: true, path: null, transcript: false, retentionDays: 7 },
+  deviceToken: null, // encrypted OS-keychain blob (never plaintext)
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
   // Background-mode / tray / auto-start behavior
   startup: { autoLaunch: false, launchHidden: true },
@@ -121,9 +138,13 @@ function readUserConfig() {
 /** 把 { settings, connections, data } 写回 config.yaml(应用更新不动它) */
 function writeUserConfig({ settings, connections, data }) {
   try {
-    const dir = path.dirname(configYamlPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(configYamlPath, yaml.dump({ settings: settings || {}, connections: connections || [], data: data || {} }, { noRefs: true, lineWidth: -1 }));
+    // A-03: ~/.seelelink is 0700, config.yaml is 0600.
+    ensurePrivateDir(path.dirname(configYamlPath));
+    writePrivateFile(
+      configYamlPath,
+      yaml.dump({ settings: settings || {}, connections: connections || [], data: data || {} }, { noRefs: true, lineWidth: -1 }),
+      'utf8',
+    );
   } catch (e) { log('Save config.yaml error:', e.message); }
 }
 
@@ -199,45 +220,229 @@ function saveConfig(cfg) {
   const prev = (userConfigCache && typeof userConfigCache === 'object') ? userConfigCache : readUserConfig();
   const conns = Array.isArray(prev.connections) ? prev.connections : [];
   const data = (prev.data && typeof prev.data === 'object') ? prev.data : {};
-  writeUserConfig({ settings: cfg, connections: conns, data });
-  userConfigCache = { settings: cfg, connections: conns, data };
+  const safeCfg = sanitizeSecretsForPersist(cfg);
+  writeUserConfig({ settings: safeCfg, connections: conns, data });
+  userConfigCache = { settings: safeCfg, connections: conns, data };
 }
 
-// 连接存取也走 config.yaml(单一文件;密码仍加密存储)
-function loadConnections() {
+// 连接存取也走 config.yaml(单一文件;密码存 OS 密钥库加密 blob,不落明文)
+function loadStoredConnections() {
   const { connections } = (userConfigCache = readUserConfig());
-  const arr = Array.isArray(connections) ? connections : [];
-  // 解密连接密码(保持旧行为)
-  return arr.map(conn => ({ ...conn, ...(conn.password ? { password: decryptPassword(conn.password) } : {}) }));
+  return Array.isArray(connections) ? connections : [];
 }
 
-/** Public view for logs / MCP / Control API: never expose plaintext passwords. */
-function publicConnection(conn) {
-  if (!conn || typeof conn !== 'object') return conn;
-  const { password, ...rest } = conn;
-  return { ...rest, hasPassword: !!password };
+/** Public view for all APIs: strips password, exposes hasPassword only. */
+function loadConnectionsPublic() {
+  return loadStoredConnections().map(publicConnection);
 }
 
-function redactConnForLog(conn) {
-  if (!conn || typeof conn !== 'object') return conn;
-  const { password, ...rest } = conn;
-  return { ...rest, password: password ? '***' : undefined };
+function getStoredConnectionById(id) {
+  if (!id) return null;
+  return loadStoredConnections().find((c) => c && c.id === id) || null;
+}
+
+/**
+ * Resolve a password for server-side connect. A caller-provided plaintext
+ * wins; otherwise decrypt the saved connection's OS-keychain blob. Never
+ * returns a plaintext password stored in config.yaml.
+ */
+function resolveSavedConnectionPassword(savedId, providedPassword) {
+  if (providedPassword !== undefined && providedPassword !== null && String(providedPassword) !== '') {
+    return { ok: true, password: String(providedPassword) };
+  }
+  if (!savedId) return { ok: true, password: '' };
+  const conn = getStoredConnectionById(savedId);
+  if (!conn) return { ok: true, password: '' };
+  return connectionStore.resolvePassword(conn, `connection ${savedId} password`);
 }
 
 function saveConnections(conns) {
   const prev = (userConfigCache && typeof userConfigCache === 'object') ? userConfigCache : readUserConfig();
   const settings = (prev.settings && typeof prev.settings === 'object') ? prev.settings : (appConfig || {});
   const data = (prev.data && typeof prev.data === 'object') ? prev.data : {};
-  // 加密连接密码后写入
-  const enc = (Array.isArray(conns) ? conns : []).map(conn => ({
-    ...conn,
-    ...(conn.password ? { password: encryptPassword(conn.password) } : {}),
-  }));
+  const existingStored = Array.isArray(prev.connections) ? prev.connections : [];
+  // Encrypt plaintext passwords via OS keychain; throws if keychain unavailable.
+  const enc = connectionStore.prepareForSave(conns, existingStored);
   writeUserConfig({ settings, connections: enc, data });
   userConfigCache = { settings, connections: enc, data };
+  return enc;
 }
 
+// Alias used by existing log call sites.
+const redactConnForLog = redactConnectionForLog;
+
 let appConfig = loadConfig();
+
+// ── Secret helpers (A-03) ──────────────────────────────────────────────────
+// All persisted tokens/passwords are `safe:v1:` blobs encrypted by the OS
+// keychain. Plaintext values found in config are migrated at startup; if the
+// keychain is unavailable we report an explicit error and refuse to use them.
+const secretMigrationErrors = new Map(); // label -> explicit error message
+
+function getStoredSecretResult(blob, label) {
+  if (secretMigrationErrors.has(label)) {
+    return { ok: false, error: secretMigrationErrors.get(label) };
+  }
+  if (blob === undefined || blob === null || blob === '') return { ok: true, value: '' };
+  if (!secretStore.isEncrypted(blob)) {
+    return { ok: false, error: `${label} is not stored in the OS keychain (plaintext refused)` };
+  }
+  try {
+    return { ok: true, value: secretStore.decrypt(blob, label) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/** Never allow plaintext secrets to be written back to config.yaml. */
+function sanitizeSecretsForPersist(cfg) {
+  const out = { ...(cfg || {}) };
+  const scrub = (section, key, label) => {
+    const obj = out[section];
+    if (!obj || typeof obj !== 'object') return;
+    const val = obj[key];
+    if (val && !secretStore.isEncrypted(val)) {
+      log(`WARNING: refusing to persist ${label} in plaintext; clearing from saved config`);
+      out[section] = { ...obj, [key]: null };
+    }
+  };
+  scrub('webBridge', 'token', 'WebBridge token');
+  scrub('mcpApi', 'token', 'MCP token');
+  if (out.deviceToken && !secretStore.isEncrypted(out.deviceToken)) {
+    log('WARNING: refusing to persist Device token in plaintext; clearing from saved config');
+    out.deviceToken = null;
+  }
+  return out;
+}
+
+function getWebBridgeTokenResult() {
+  if (appConfig.webBridge?.tokenUnavailable) {
+    return { ok: false, error: 'WebBridge token unavailable: OS keychain migration failed; set a new token' };
+  }
+  return getStoredSecretResult(appConfig.webBridge?.token, 'WebBridge token');
+}
+
+function setWebBridgeToken(plainToken) {
+  try {
+    const blob = secretStore.encrypt(plainToken, 'WebBridge token');
+    if (!appConfig.webBridge) appConfig.webBridge = {};
+    appConfig.webBridge.token = blob;
+    delete appConfig.webBridge.tokenUnavailable;
+    return { ok: true, blob };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function getMcpTokenResult(cfg = appConfig.mcpApi) {
+  if (cfg?.tokenUnavailable) {
+    return { ok: false, error: 'MCP token unavailable: OS keychain migration failed; set a new token' };
+  }
+  return getStoredSecretResult(cfg?.token, 'MCP token');
+}
+
+function setMcpToken(plainToken, cfg = appConfig.mcpApi) {
+  if (!cfg) cfg = {};
+  if (!plainToken) { cfg.token = null; delete cfg.tokenUnavailable; return { ok: true, blob: null }; }
+  try {
+    const blob = secretStore.encrypt(plainToken, 'MCP token');
+    cfg.token = blob;
+    delete cfg.tokenUnavailable;
+    return { ok: true, blob };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+function getDeviceTokenResult() {
+  if (appConfig.deviceTokenUnavailable) {
+    return { ok: false, error: 'Device token unavailable: OS keychain migration failed; set a new token' };
+  }
+  return getStoredSecretResult(appConfig.deviceToken, 'Device token');
+}
+
+function setDeviceToken(plainToken) {
+  try {
+    if (!plainToken) { appConfig.deviceToken = null; delete appConfig.deviceTokenUnavailable; return { ok: true, blob: null }; }
+    const blob = secretStore.encrypt(plainToken, 'Device token');
+    appConfig.deviceToken = blob;
+    delete appConfig.deviceTokenUnavailable;
+    return { ok: true, blob };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
+
+/**
+ * Migrate legacy plaintext/legacy-AES secrets to OS-keychain blobs and
+ * tighten file permissions. Called after app is ready.
+ */
+function migrateSecretsAtStartup() {
+  try {
+    const homeDir = path.join(os.homedir(), '.seelelink');
+    ensurePrivateDir(homeDir);
+    hardenFile(configYamlPath);
+    hardenFile(logFile);
+    hardenFile(debugLogFile);
+    try { hardenTree(getLogDir()); } catch (e) { /* ignore */ }
+  } catch (e) { log('Permissions hardening failed:', e.message); }
+
+  let changed = false;
+  const migrateTokenField = (getter, setter, clear, label) => {
+    const cur = getter();
+    if (!cur) return;
+    if (secretStore.isEncrypted(cur)) return;
+    const r = setter(cur);
+    if (r.ok) {
+      changed = true;
+      log(`${label} migrated to OS keychain`);
+    } else {
+      // Fail closed: never keep using or persisting the plaintext value.
+      secretMigrationErrors.set(label, r.error);
+      clear();
+      changed = true;
+      log(`WARNING: ${label} migration failed (keychain unavailable?):`, r.error);
+    }
+  };
+  migrateTokenField(
+    () => appConfig.webBridge?.token,
+    (v) => setWebBridgeToken(v),
+    () => { if (appConfig.webBridge) { appConfig.webBridge.token = null; appConfig.webBridge.tokenUnavailable = true; } },
+    'WebBridge token',
+  );
+  migrateTokenField(
+    () => appConfig.mcpApi?.token,
+    (v) => setMcpToken(v),
+    () => { if (appConfig.mcpApi) { appConfig.mcpApi.token = null; appConfig.mcpApi.tokenUnavailable = true; } },
+    'MCP token',
+  );
+  migrateTokenField(
+    () => appConfig.deviceToken,
+    (v) => setDeviceToken(v),
+    () => { appConfig.deviceToken = null; appConfig.deviceTokenUnavailable = true; },
+    'Device token',
+  );
+
+  // Connection passwords: encrypt plaintext or legacy machine-AES blobs.
+  let connectionsChanged = false;
+  try {
+    const prev = (userConfigCache && typeof userConfigCache === 'object') ? userConfigCache : readUserConfig();
+    const conns = Array.isArray(prev.connections) ? prev.connections : [];
+    const res = connectionStore.migrateStored(conns);
+    if (res.changed) {
+      const settings = (userConfigCache && userConfigCache.settings) || appConfig;
+      const data = (prev.data && typeof prev.data === 'object') ? prev.data : {};
+      userConfigCache = { settings, connections: res.connections, data };
+      connectionsChanged = true;
+      log('Connection passwords migrated to OS keychain');
+    }
+    for (const err of res.errors) log('WARNING: connection password migration failed:', err);
+  } catch (e) {
+    log('WARNING: connection password migration error:', e.message);
+  }
+
+  if (changed || connectionsChanged) saveConfig(appConfig);
+}
 
 // 更新服务实例(在 app.whenReady 中初始化)
 let updater = null;
@@ -292,7 +497,14 @@ function publicMcpConfig(cfg) {
     // Do not silently map port 0 to 9381; an explicit 0 is invalid and must
     // surface as 0 so validation/UI can reject it.
     port: Number.isFinite(port) ? port : 9381,
-    tokenSet: !!cfg?.token,
+    tokenSet: !!cfg?.token || !!cfg?.tokenUnavailable || secretMigrationErrors.has('MCP token'),
+    tokenError: (() => {
+      if (secretMigrationErrors.has('MCP token')) return secretMigrationErrors.get('MCP token');
+      if (cfg?.tokenUnavailable) return 'MCP token unavailable: OS keychain migration failed; set a new token';
+      if (!cfg?.token) return null;
+      const r = getStoredSecretResult(cfg.token, 'MCP token');
+      return r.ok ? null : r.error;
+    })(),
     listening: mcpHttpServer !== null,
   };
 }
@@ -326,16 +538,17 @@ const logFile = path.join(os.homedir(), '.seelelink', 'electron.log');
 const debugLogFile = path.join(os.homedir(), '.seelelink', 'debug.log');
 
 function log(...args) {
-  const msg = new Date().toISOString() + ' ' + args.join(' ');
+  // D-01: sink-level redaction (URL userinfo/query, Authorization, tokens,
+  // passwords, private keys). Never writes raw arguments to disk/stdout.
+  const msg = redactText(new Date().toISOString() + ' ' + formatLogArgs(args));
   console.log(msg);
   try {
     // 路径在调用时才解析:loadConfig() 在模块顶部先于 logFile 声明执行,
     // 直接引用 const 会命中 TDZ(Cannot access 'logFile' before initialization)。
     const dir = path.join(os.homedir(), '.seelelink');
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.appendFileSync(path.join(dir, 'electron.log'), msg + '\n');
-    fs.appendFileSync(path.join(dir, 'debug.log'), msg + '\n');
-  } catch (e) { console.error('log error:', e); }
+    appendPrivateFile(path.join(dir, 'electron.log'), msg + '\n');
+    appendPrivateFile(path.join(dir, 'debug.log'), msg + '\n');
+  } catch (e) { console.error('log error:', redactText(e && e.message)); }
 }
 
 // 在 log 可用后首次解析 adb(结果写进 PATH,覆盖后续所有 adb 调用)
@@ -344,11 +557,34 @@ ensureAdbOnPath();
 // FTP backend — zero-dependency FTP client + ftp:* IPC handlers.
 // Registered before app.whenReady() so handlers are armed at window load.
 const { registerFtpIpc } = require('./ftp-ipc.cjs');
-const ftpOps = registerFtpIpc({ ipcMain, log });
+const ftpOps = registerFtpIpc({
+  ipcMain,
+  log,
+  resolveConnectionPassword: (connectionId, provided) => resolveSavedConnectionPassword(connectionId, provided),
+});
 
 // SeeleLink device agent — UDP discovery + HTTP/WS control client.
 const { registerDeviceIpc } = require('./device-ipc.cjs');
-const deviceOps = registerDeviceIpc({ ipcMain, log });
+const deviceOps = registerDeviceIpc({
+  ipcMain,
+  log,
+  // A-03: device token is stored in the OS keychain; renderer may pass a
+  // session token, otherwise main resolves the stored one server-side.
+  resolveToken: () => {
+    const r = getDeviceTokenResult();
+    return r.ok ? r.value : { error: r.error };
+  },
+  setToken: (token) => {
+    const r = setDeviceToken(token);
+    if (!r.ok) return { ok: false, error: r.error };
+    try { saveConfig(appConfig); } catch (e) { return { ok: false, error: e.message }; }
+    return { ok: true, hasToken: !!r.blob };
+  },
+  tokenStatus: () => {
+    const r = getDeviceTokenResult();
+    return { ok: r.ok, hasToken: !!(r.ok && r.value), error: r.ok ? null : r.error };
+  },
+});
 
 // ADB device tracker — adb server host:track-devices long connection
 // (push instead of polling; falls back to polling when unavailable).
@@ -749,37 +985,39 @@ function createSessionLog(type, name, info) {
   try {
     const logDir = getLogDir();
     const typeDir = path.join(logDir, type.charAt(0).toUpperCase() + type.slice(1));
-    if (!fs.existsSync(typeDir)) {
-      fs.mkdirSync(typeDir, { recursive: true });
-    }
+    // D-01: log dirs 0700, files 0600.
+    ensurePrivateDir(logDir);
+    ensurePrivateDir(typeDir);
 
-    const safeName = sanitizeFileName(name);
+    const safeName = sanitizeFileName(redactText(String(name || '')));
     const timestamp = formatTimestamp(new Date());
     const fileName = `${safeName}_${timestamp}.log`;
     const filePath = path.join(typeDir, fileName);
 
-    // Create log header
+    // Create log header (redacted; never persist secrets in headers/names)
     const header = [
       '=============================================================',
       'SeeleLink Session Log',
       '=============================================================',
       `Type:       ${type.toUpperCase()}`,
-      `Name:       ${name}`,
+      `Name:       ${redactText(String(name || ''))}`,
       `Started:    ${new Date().toLocaleString()}`,
       `Session ID: log_${Date.now()}`,
+      `Transcript: ${appConfig.log?.transcript === true ? 'enabled (redacted)' : 'disabled (metadata only)'}`,
     ];
 
     if (info) {
       for (const [key, value] of Object.entries(info)) {
-        header.push(`${key}:       ${value}`);
+        header.push(`${key}:       ${redactText(String(value))}`);
       }
     }
 
     header.push('=============================================================\n');
-    fs.writeFileSync(filePath, header.join('\n') + '\n', 'utf-8');
+    writePrivateFile(filePath, header.join('\n') + '\n', 'utf-8');
 
     const logId = `log_${Date.now()}_${crypto.randomUUID().replace(/-/g, '').substring(0, 9)}`;
-    const stream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf-8' });
+    const stream = fs.createWriteStream(filePath, { flags: 'a', encoding: 'utf-8', mode: 0o600 });
+    hardenFile(filePath);
 
     sessionLogs.set(logId, {
       id: logId,
@@ -935,14 +1173,36 @@ function getSessionLogPath(logId) {
 }
 
 // IPC handlers for session logs
+function getLogConfigPublic() {
+  return {
+    enabled: appConfig.log?.enabled ?? true,
+    path: appConfig.log?.path || null,
+    transcript: appConfig.log?.transcript === true,
+    retentionDays: normalizeRetentionDays(appConfig.log?.retentionDays),
+  };
+}
+
+function normalizeRetentionDays(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 7;
+  return Math.min(90, Math.max(1, Math.floor(n)));
+}
+
+function applyLogConfigPatch(patch) {
+  if (!appConfig.log) appConfig.log = { enabled: true, path: null, transcript: false, retentionDays: 7 };
+  if (!patch || typeof patch !== 'object') return;
+  if (patch.enabled !== undefined) appConfig.log.enabled = !!patch.enabled;
+  if (patch.path !== undefined) appConfig.log.path = patch.path;
+  if (patch.transcript !== undefined) appConfig.log.transcript = patch.transcript === true;
+  if (patch.retentionDays !== undefined) appConfig.log.retentionDays = normalizeRetentionDays(patch.retentionDays);
+}
+
 ipcMain.handle('log:getConfig', async () => {
-  return { enabled: appConfig.log?.enabled ?? true, path: appConfig.log?.path || null };
+  return getLogConfigPublic();
 });
 
 ipcMain.handle('log:setConfig', async (event, config) => {
-  if (!appConfig.log) appConfig.log = { enabled: true, path: null };
-  if (config.enabled !== undefined) appConfig.log.enabled = config.enabled;
-  if (config.path !== undefined) appConfig.log.path = config.path;
+  applyLogConfigPatch(config);
   saveConfig(appConfig);
   return 'saved';
 });
@@ -953,8 +1213,10 @@ const MAX_LOG_AGE_DAYS = 7; // Default: keep logs for 7 days
 function cleanupOldLogs() {
   const logDir = getLogDir();
   if (!fs.existsSync(logDir)) return;
+  try { hardenTree(logDir); } catch (e) { /* ignore */ }
 
-  const maxAgeMs = MAX_LOG_AGE_DAYS * 24 * 60 * 60 * 1000;
+  const maxAgeDays = normalizeRetentionDays(appConfig.log?.retentionDays ?? MAX_LOG_AGE_DAYS);
+  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
   const now = Date.now();
   let deletedCount = 0;
   let totalSize = 0;
@@ -1379,21 +1641,19 @@ function writeSessionLog(logId, direction, data) {
   const sessionLog = sessionLogs.get(logId);
   if (!sessionLog || !sessionLog.stream) return;
 
-  // Add to buffer instead of writing directly
+  // D-01: metadata only by default; explicit log.transcript opt-in records
+  // redacted content. Never write raw payloads/secrets.
   const time = formatTime(new Date());
-  let formatted;
-
-  if (direction === 'send') {
-    const cleanData = stripAnsi(String(data));
-    const cmdLine = cleanData.replace(/\r?\n/g, '').trim();
-    if (!cmdLine) return;
-    formatted = Buffer.from(`[${time}] ${cmdLine}\n`, 'utf8');
-  } else {
-    const cleanData = stripAnsi(String(data));
-    if (!cleanData) return;
-    const lines = cleanData.split('\n');
-    formatted = Buffer.from(lines.map(line => `[${time}] ${line}`).join('\n') + '\n', 'utf8');
-  }
+  const capturePayload = appConfig.log?.transcript === true;
+  const text = formatSessionLogEntry({
+    direction,
+    data,
+    time,
+    capturePayload,
+    stripAnsi,
+  });
+  if (!text) return;
+  const formatted = Buffer.from(text, 'utf8');
 
   // Accumulate in buffer
   sessionLog.buffer.push(formatted);
@@ -2566,7 +2826,7 @@ function createTray() {
   updateTray();
 }
 
-/** Copy the LAN HTTP URL (with token) to the clipboard. */
+/** Copy the LAN HTTP URL (without any token; D-02: no secrets in URLs/clipboard). */
 function copyLanHttp() {
   let lanIp = '127.0.0.1';
   try {
@@ -2578,8 +2838,7 @@ function copyLanHttp() {
       if (lanIp !== '127.0.0.1') break;
     }
   } catch (e) {}
-  const token = appConfig.webBridge?.token || '';
-  const url = `http://${lanIp}:9383/?token=${token}`;
+  const url = `http://${lanIp}:9383/`;
   clipboard.writeText(url);
   log('Tray: LAN URL copied:', url);
 }
@@ -2801,7 +3060,7 @@ function applyUiZoom(webContents) {
 
 function createWindow() {
   // Clear debug log on startup
-  try { fs.writeFileSync(debugLogFile, ''); } catch (e) {}
+  try { writePrivateFile(debugLogFile, '', 'utf8'); } catch (e) {}
 
   log('Creating window');
   // 平台差异（mac 原生红绿灯 / Windows 无边框）由适配器提供
@@ -3125,7 +3384,7 @@ function cleanupWebBridgeClientConnections(clientId) {
 
 // Broadcast connection changes to all WebBridge clients and Electron renderer
 function broadcastConnectionsChanged() {
-  const conns = loadConnections();
+  const conns = loadConnectionsPublic();
   log('[Broadcast] connections:changed to', webBridgeClients.size, 'clients, mainWindow:', !!mainWindow, '- total conns:', conns.length);
   // Notify all WebBridge clients
   for (const [clientId, client] of webBridgeClients) {
@@ -3166,7 +3425,17 @@ function startWebBridgeServer(cfg) {
 
   // C-01: loopback by default. Non-loopback requires explicit opt-in AND a
   // strong token (and should use TLS via webBridge.tls {cert,key} or a tunnel).
-  const bind = validateWebBridgeBindConfig(cfg, process.env);
+  // A-03: the token must be available from the OS keychain (no plaintext fallback).
+  const runtimePolicy = getWebBridgeRuntimePolicy(cfg);
+  if (runtimePolicy.tokenError) {
+    log('WebBridge: refusing to start:', runtimePolicy.tokenError);
+    return Promise.resolve(false);
+  }
+  if (!runtimePolicy.token) {
+    log('WebBridge: refusing to start: token not configured');
+    return Promise.resolve(false);
+  }
+  const bind = runtimePolicy.bind;
   if (!bind.allowed) {
     log('WebBridge: refusing to start:', bind.error);
     return Promise.resolve(false);
@@ -3293,10 +3562,23 @@ function generateToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+/**
+ * Resolve the WebBridge token from the OS keychain and evaluate bind policy
+ * using the plaintext token (never the encrypted blob). Returns { bind, token }.
+ */
+function getWebBridgeRuntimePolicy(cfg = appConfig.webBridge || {}) {
+  const tokenRes = cfg.tokenUnavailable
+    ? { ok: false, error: 'WebBridge token unavailable: OS keychain migration failed; set a new token' }
+    : getStoredSecretResult(cfg.token, 'WebBridge token');
+  const token = tokenRes.ok ? tokenRes.value : '';
+  const bind = validateWebBridgeBindConfig({ ...cfg, token }, process.env);
+  return { bind, token, tokenError: tokenRes.ok ? null : tokenRes.error };
+}
+
 /** Public WebBridge config snapshot shared by IPC and WebBridge invoke. */
 function getWebBridgePublicConfig() {
   const cfg = appConfig.webBridge || {};
-  const bind = validateWebBridgeBindConfig(cfg, process.env);
+  const { bind, tokenError } = getWebBridgeRuntimePolicy(cfg);
   const connectedIps = [];
   for (const [, client] of webBridgeClients) {
     if (client.authenticated) connectedIps.push(client.ip);
@@ -3314,7 +3596,9 @@ function getWebBridgePublicConfig() {
   }
   return {
     enabled: cfg.enabled ?? true,
-    token: cfg.token ?? null,
+    // D-02: never return the token through config queries; hasToken only.
+    hasToken: !!(cfg.token || cfg.tokenUnavailable),
+    tokenSet: !!(cfg.token || cfg.tokenUnavailable),
     port: cfg.port || 9382,
     host: bind.host || cfg.host || DEFAULT_WEB_BRIDGE_CONFIG.host,
     allowRemote: cfg.allowRemote === true,
@@ -3322,6 +3606,7 @@ function getWebBridgePublicConfig() {
     loopbackOnly: !(bind.allowed && bind.remote),
     listening: !!webBridgeServer,
     bindError: bind.allowed ? null : bind.error,
+    tokenError: tokenError || null,
     connectedIps,
     lanIp,
   };
@@ -3512,6 +3797,8 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       // SSH
       case 'ssh:connect':
         return await new Promise((resolve, reject) => {
+          const pw = resolveSavedConnectionPassword(rest.connectionId || rest.savedConnectionId, rest.password);
+          if (!pw.ok) { resolve({ error: pw.error }); return; }
           const { Client } = require('ssh2');
           const client = new Client();
           client.on('ready', () => {
@@ -3535,7 +3822,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
             });
           });
           client.on('error', (err) => { sshConnections.delete(connId); webBridgeOwnedConnections.delete(connId); resolve({ error: err.message }); });
-          client.connect({ host: rest.host, port: rest.port || 22, username: rest.username, password: rest.password, readyTimeout: 20000 });
+          client.connect({ host: rest.host, port: rest.port || 22, username: rest.username, password: pw.password, readyTimeout: 20000 });
         });
       case 'ssh:disconnect':
         const sshConn = sshConnections.get(connId);
@@ -3674,7 +3961,13 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // FTP — delegate to ftpOps (registered from ./ftp-ipc.cjs)
       case 'ftp:connect': {
-        const r = await ftpOps.connect(rest.connId, data);
+        const ftpData = { ...(data || {}) };
+        if ((ftpData.password === undefined || ftpData.password === '') && ftpData.connectionId) {
+          const pw = resolveSavedConnectionPassword(ftpData.connectionId, ftpData.password);
+          if (!pw.ok) return { ok: false, error: pw.error };
+          ftpData.password = pw.password;
+        }
+        const r = await ftpOps.connect(rest.connId, ftpData);
         trackWebBridgeConnection(clientId, rest.connId);
         return r;
       }
@@ -3769,26 +4062,34 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       // Connection management
       case 'loadConnections':
         log('[WebBridge] loadConnections called');
-        return loadConnections();
+        return loadConnectionsPublic();
       case 'saveConnection':
         log('[WebBridge] saveConnection called with:', JSON.stringify(redactConnForLog(data && data.conn)));
         if (data && data.conn) {
-          const conns = loadConnections();
+          const conns = loadStoredConnections();
           const existing = conns.findIndex(c => c.id === data.conn.id);
           if (existing >= 0) {
             conns[existing] = data.conn;
           } else {
             conns.push(data.conn);
           }
-          saveConnections(conns);
+          try {
+            saveConnections(conns);
+          } catch (e) {
+            return { ok: false, error: e.message };
+          }
           broadcastConnectionsChanged();  // Notify all clients
           return 'saved';
         }
         return 'invalid data';
       case 'deleteConnection':
         if (data && data.id) {
-          const conns = loadConnections().filter(c => c.id !== data.id);
-          saveConnections(conns);
+          const conns = loadStoredConnections().filter(c => c.id !== data.id);
+          try {
+            saveConnections(conns);
+          } catch (e) {
+            return { ok: false, error: e.message };
+          }
           broadcastConnectionsChanged();  // Notify all clients
           return 'deleted';
         }
@@ -3806,16 +4107,17 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         saveConfig(appConfig);
         if (enabled) {
           const started = await startWebBridgeServer(appConfig.webBridge);
-          return started ? { ok: true } : { ok: false, error: validateWebBridgeBindConfig(appConfig.webBridge, process.env).error || 'WebBridge failed to start' };
+          return started ? { ok: true } : { ok: false, error: getWebBridgeRuntimePolicy(appConfig.webBridge).bind.error || 'WebBridge failed to start' };
         }
         stopWebBridgeServer();
         return { ok: true };
       }
       case 'webBridge:regenerateToken': {
         const newToken = generateToken();
-        if (!appConfig.webBridge) appConfig.webBridge = {};
-        appConfig.webBridge.token = newToken;
+        const setRes = setWebBridgeToken(newToken);
+        if (!setRes.ok) return { ok: false, error: setRes.error };
         saveConfig(appConfig);
+        // Explicit one-time reveal: the new token is returned to the caller.
         return newToken;
       }
       case 'webBridge:setToken': {
@@ -3826,7 +4128,8 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         if (!tokenBind.allowed && tokenBind.remote) {
           return { ok: false, error: tokenBind.error };
         }
-        appConfig.webBridge.token = t;
+        const setRes = setWebBridgeToken(t);
+        if (!setRes.ok) return { ok: false, error: setRes.error };
         saveConfig(appConfig);
         return { ok: true };
       }
@@ -3861,8 +4164,10 @@ async function handleWebBridgeMessage(clientId, msg, ws) {
 
   // Auth gate: require valid token on first message
   if (!client.authenticated) {
-    const token = appConfig.webBridge?.token;
-    if (type === 'auth' && msg.token === token) {
+    const tokenRes = getWebBridgeTokenResult();
+    const token = tokenRes.ok ? tokenRes.value : '';
+    if (!tokenRes.ok) log('WebBridge: token unavailable:', tokenRes.error);
+    if (type === 'auth' && token && msg.token === token) {
       client.authenticated = true;
       log('WebBridge: client authenticated, id:', clientId);
       ws.send(JSON.stringify({ type: 'connected', clientId }));
@@ -4108,7 +4413,8 @@ function buildMcpTools() {
           host: { type: 'string', description: 'SSH host' },
           port: { type: 'number', description: 'SSH port', default: 22 },
           username: { type: 'string', description: 'Username' },
-          password: { type: 'string', description: 'Password' },
+          password: { type: 'string', description: 'Password (optional when connectionId refers to a saved connection in the OS keychain)' },
+          connectionId: { type: 'string', description: 'Saved connection id; main resolves the stored password from the OS keychain' },
         },
         required: ['id', 'host', 'username'],
       },
@@ -5075,6 +5381,7 @@ function buildMcpTools() {
           connId: { type: 'string', description: 'Session id used by later ftp_* calls' },
           host: { type: 'string' }, port: { type: 'number', description: 'Default 21' },
           username: { type: 'string' }, password: { type: 'string' },
+          connectionId: { type: 'string', description: 'Saved connection id; main resolves the stored password from the OS keychain' },
         },
         required: ['connId', 'host'],
       },
@@ -5453,7 +5760,14 @@ async function startMcpServer(cfg) {
   // current config and a restart does not leave the old port bound.
   await stopMcpServer();
   if (!cfg || !cfg.enabled) { log('MCP server: disabled'); return; }
-  if (!isLoopbackMcpHost(cfg.host) && !cfg.token) {
+  // A-03: decrypt the token from the OS keychain. Plaintext is refused.
+  const tokenRes = getMcpTokenResult(cfg);
+  if (!tokenRes.ok) {
+    log('MCP server: refusing to start: token unavailable:', tokenRes.error);
+    return;
+  }
+  const runtimeToken = tokenRes.value || '';
+  if (!isLoopbackMcpHost(cfg.host) && !runtimeToken) {
     log('MCP server: refusing to bind non-loopback host without a token');
     return;
   }
@@ -5576,6 +5890,8 @@ async function startMcpServer(cfg) {
 
           case 'ssh_connect': {
             if (sshConnections.has(args.id)) return { content: [{ type: 'text', text: 'already connected' }] };
+            const pw = resolveSavedConnectionPassword(args.connectionId || args.savedConnectionId, args.password);
+            if (!pw.ok) return { content: [{ type: 'text', text: pw.error }], isError: true };
             return new Promise((resolve) => {
               const { Client } = require('ssh2');
               const client = new Client();
@@ -5592,7 +5908,7 @@ async function startMcpServer(cfg) {
               });
               client.on('error', (err) => { sshConnections.delete(args.id); resolve({ content: [{ type: 'text', text: err.message }], isError: true }); });
               client.on('close', () => sshConnections.delete(args.id));
-              client.connect({ host: args.host, port: args.port || 22, username: args.username, password: args.password, readyTimeout: 20000 });
+              client.connect({ host: args.host, port: args.port || 22, username: args.username, password: pw.password, readyTimeout: 20000 });
             });
           }
 
@@ -6120,7 +6436,7 @@ async function startMcpServer(cfg) {
 
           case 'app_get_connections': {
             try {
-              const conns = loadConnections().map(publicConnection);
+              const conns = loadConnectionsPublic();
               return { content: [{ type: 'text', text: JSON.stringify(conns) }] };
             } catch (e) {
               return { content: [{ type: 'text', text: JSON.stringify([]) }] };
@@ -6179,15 +6495,13 @@ async function startMcpServer(cfg) {
 
           // ── Session Log ────────────────────────────────────────────────
           case 'log_get_config': {
-            return { content: [{ type: 'text', text: JSON.stringify({ enabled: appConfig.log?.enabled ?? true, path: appConfig.log?.path || null }) }] };
+            return { content: [{ type: 'text', text: JSON.stringify(getLogConfigPublic()) }] };
           }
 
           case 'log_set_config': {
-            if (!appConfig.log) appConfig.log = { enabled: true, path: null };
-            if (args.enabled !== undefined) appConfig.log.enabled = args.enabled;
-            if (args.path !== undefined) appConfig.log.path = args.path;
+            applyLogConfigPatch(args);
             saveConfig(appConfig);
-            return { content: [{ type: 'text', text: JSON.stringify(appConfig.log) }] };
+            return { content: [{ type: 'text', text: JSON.stringify(getLogConfigPublic()) }] };
           }
 
           case 'log_get_dir': {
@@ -6224,8 +6538,8 @@ async function startMcpServer(cfg) {
           }
 
           case 'mcp_api_get_config': {
-            const cfg = loadConfig().mcpApi;
-            return { content: [{ type: 'text', text: JSON.stringify({ enabled: cfg.enabled, host: cfg.host, port: cfg.port, tokenSet: !!cfg.token, listening: mcpHttpServer !== null }) }] };
+            const pub = publicMcpConfig(loadConfig().mcpApi);
+            return { content: [{ type: 'text', text: JSON.stringify({ enabled: pub.enabled, host: pub.host, port: pub.port, tokenSet: pub.tokenSet, tokenError: pub.tokenError, listening: pub.listening }) }] };
           }
 
           case 'mcp_api_set_config': {
@@ -6234,22 +6548,31 @@ async function startMcpServer(cfg) {
             if (args.enabled !== undefined) next.enabled = args.enabled;
             if (args.host !== undefined) next.host = args.host;
             if (args.port !== undefined) next.port = args.port;
-            if (args.token !== undefined) next.token = args.token;
+            const tokenProvided = args.token !== undefined;
+            const plainToken = tokenProvided ? String(args.token || '') : '';
+            // Validate with the plaintext token before encrypting it for storage.
+            const validationCfg = tokenProvided ? { ...next, token: plainToken || null } : next;
+            if (next.enabled) {
+              const validation = validateMcpServerConfig(validationCfg);
+              if (!validation.ok) {
+                return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: validation.error }) }], isError: true };
+              }
+            }
+            if (tokenProvided) {
+              const setRes = setMcpToken(plainToken, next);
+              if (!setRes.ok) {
+                return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: setRes.error }) }], isError: true };
+              }
+            }
             // No-op calls must not restart the HTTP server that is serving this
             // very request (that would hang up the client).
             const changed =
               next.enabled !== cfg.mcpApi.enabled ||
               next.host !== cfg.mcpApi.host ||
               next.port !== cfg.mcpApi.port ||
-              next.token !== cfg.mcpApi.token;
+              (tokenProvided && (plainToken !== '' || !!cfg.mcpApi.token));
             if (!changed) {
-              return { content: [{ type: 'text', text: JSON.stringify(publicMcpConfig(cfg.mcpApi)) }] };
-            }
-            if (next.enabled) {
-              const validation = validateMcpServerConfig(next);
-              if (!validation.ok) {
-                return { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: validation.error }) }], isError: true };
-              }
+              return { content: [{ type: 'text', text: JSON.stringify(publicMcpConfig(next)) }] };
             }
             cfg.mcpApi = next;
             saveConfig(cfg);
@@ -6547,10 +6870,13 @@ async function startMcpServer(cfg) {
             }));
 
           // ── FTP ────────────────────────────────────────────────────────
-          case 'ftp_connect':
+          case 'ftp_connect': {
+            const pw = resolveSavedConnectionPassword(args.connectionId || args.savedConnectionId, args.password);
+            if (!pw.ok) return fail(pw.error);
             return ok(await ftpOps.connect(args.connId, {
-              host: args.host, port: args.port, username: args.username, password: args.password,
+              host: args.host, port: args.port, username: args.username, password: pw.password,
             }));
+          }
           case 'ftp_list':
             return ok(await ftpOps.list(args.connId, args.dir));
           case 'ftp_pwd':
@@ -6620,7 +6946,10 @@ async function startMcpServer(cfg) {
             const wbPublic = getWebBridgePublicConfig();
             return ok({
               enabled: appConfig.webBridge?.enabled ?? true,
-              token: appConfig.webBridge?.token ?? null,
+              // D-02: never return the token through config queries.
+              hasToken: !!(appConfig.webBridge?.token || appConfig.webBridge?.tokenUnavailable),
+              tokenSet: !!(appConfig.webBridge?.token || appConfig.webBridge?.tokenUnavailable),
+              tokenError: wbPublic.tokenError,
               port: appConfig.webBridge?.port || 9382,
               host: wbPublic.host,
               allowRemote: appConfig.webBridge?.allowRemote === true,
@@ -6636,7 +6965,7 @@ async function startMcpServer(cfg) {
             if (appConfig.webBridge.enabled) {
               const started = await startWebBridgeServer(appConfig.webBridge);
               if (!started) {
-                const bind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
+                const bind = getWebBridgeRuntimePolicy(appConfig.webBridge).bind;
                 return fail(bind.error || 'WebBridge failed to start');
               }
             } else {
@@ -6646,8 +6975,8 @@ async function startMcpServer(cfg) {
           }
           case 'web_bridge_regenerate_token': {
             const newToken = generateToken();
-            if (!appConfig.webBridge) appConfig.webBridge = {};
-            appConfig.webBridge.token = newToken;
+            const setRes = setWebBridgeToken(newToken);
+            if (!setRes.ok) return fail(setRes.error);
             saveConfig(appConfig);
             return ok({ ok: true, token: newToken });
           }
@@ -6656,7 +6985,8 @@ async function startMcpServer(cfg) {
             if (!appConfig.webBridge) appConfig.webBridge = {};
             const tokenBind = validateWebBridgeBindConfig({ ...appConfig.webBridge, token: args.token }, process.env);
             if (!tokenBind.allowed && tokenBind.remote) return fail(tokenBind.error);
-            appConfig.webBridge.token = args.token;
+            const setRes = setWebBridgeToken(args.token);
+            if (!setRes.ok) return fail(setRes.error);
             saveConfig(appConfig);
             return ok({ ok: true });
           }
@@ -6733,16 +7063,17 @@ async function startMcpServer(cfg) {
           case 'app_save_connection': {
             const conn = args.connection;
             if (!conn || !conn.id) return fail('connection.id required');
-            const conns = loadConnections();
+            const conns = loadStoredConnections();
             const idx = conns.findIndex((c) => c.id === conn.id);
             if (idx >= 0) conns[idx] = conn; else conns.push(conn);
-            saveConnections(conns);
+            try { saveConnections(conns); } catch (e) { return fail(e.message); }
             broadcastConnectionsChanged();
             return ok({ ok: true, id: conn.id });
           }
           case 'app_delete_connection': {
             if (!args.id) return fail('id required');
-            saveConnections(loadConnections().filter((c) => c.id !== args.id));
+            try { saveConnections(loadStoredConnections().filter((c) => c.id !== args.id)); }
+            catch (e) { return fail(e.message); }
             broadcastConnectionsChanged();
             return ok({ ok: true, id: args.id });
           }
@@ -6814,7 +7145,7 @@ async function startMcpServer(cfg) {
 
       // Optional Bearer token auth: 设置 mcpApi.token 后,非健康检查请求必须携带
       // Authorization: Bearer <token>
-      const cfgToken = cfg.token;
+      const cfgToken = runtimeToken;
       if (cfgToken) {
         const auth = req.headers['authorization'] || '';
         const sp = auth.indexOf(' ');
@@ -7216,11 +7547,18 @@ async function handleControlCommand(req, context = {}) {
 
     case 'ssh:connect': {
       let [connId, host, port, username, password] = args;
+      let connectionId = null;
       // Handle object format
-      if (typeof connId === 'object') { username = connId.username; password = connId.password; host = connId.host; port = connId.port; connId = connId.connId; }
+      if (typeof connId === 'object') {
+        username = connId.username; password = connId.password; host = connId.host; port = connId.port;
+        connectionId = connId.connectionId || connId.savedConnectionId || null;
+        connId = connId.connId;
+      }
       if (!connId) connId = 'ssh-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+      const pw = resolveSavedConnectionPassword(connectionId, password);
+      if (!pw.ok) return { connected: false, error: pw.error };
       try {
-        const r = await connectSSH(connId, host, port, username, password);
+        const r = await connectSSH(connId, host, port, username, pw.password);
         return { connected: true, connId, message: r };
       } catch (e) {
         return { connected: false, error: e.message };
@@ -8023,7 +8361,7 @@ async function handleControlCommand(req, context = {}) {
 
     case 'app:getConnections': {
       // Return saved connections without plaintext passwords.
-      return loadConnections().map(publicConnection);
+      return loadConnectionsPublic();
     }
 
     // ── Window Control ───────────────────────────────────────────────
@@ -8109,10 +8447,14 @@ async function handleControlCommand(req, context = {}) {
         return { ok: false, error: 'mcpApi:getCopyConfig is denied over the Control API (use Settings or authenticated WebBridge)' };
       }
       const mcpCfg = loadConfig().mcpApi;
-      const validation = validateMcpServerConfig(mcpCfg);
+      const tokenRes = getMcpTokenResult(mcpCfg);
+      if (!tokenRes.ok) return { ok: false, error: tokenRes.error };
+      const revealCfg = { ...mcpCfg, token: tokenRes.value || null };
+      const validation = validateMcpServerConfig(revealCfg);
       if (!validation.ok) return { ok: false, error: validation.error };
       if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）' };
-      const snippet = buildMcpCopyConfig(mcpCfg);
+      // Explicit one-time reveal (Copy Config); never logged or returned by getConfig.
+      const snippet = buildMcpCopyConfig(revealCfg);
       return {
         ok: true,
         result: {
@@ -8136,11 +8478,17 @@ async function handleControlCommand(req, context = {}) {
       if (cfg.enabled !== undefined) next.enabled = cfg.enabled;
       if (cfg.host !== undefined) next.host = cfg.host;
       if (cfg.port !== undefined) next.port = cfg.port;
-      if (cfg.token !== undefined) next.token = cfg.token;
+      const tokenProvided = cfg.token !== undefined;
+      const plainToken = tokenProvided ? String(cfg.token || '') : '';
+      const validationCfg = tokenProvided ? { ...next, token: plainToken || null } : next;
       // Validate before applying; disabling is always allowed.
       if (next.enabled) {
-        const validation = validateMcpServerConfig(next);
+        const validation = validateMcpServerConfig(validationCfg);
         if (!validation.ok) return { ok: false, error: validation.error, saved: false };
+      }
+      if (tokenProvided) {
+        const setRes = setMcpToken(plainToken, next);
+        if (!setRes.ok) return { ok: false, error: setRes.error, saved: false };
       }
       appConfig.mcpApi = next;
       saveConfig(appConfig);
@@ -8176,16 +8524,12 @@ async function handleControlCommand(req, context = {}) {
 
     // ── Log ────────────────────────────────────────────────────
     case 'log:getConfig': {
-      return { ok: true, result: { enabled: appConfig.log?.enabled ?? true, path: appConfig.log?.path || null } };
+      return { ok: true, result: getLogConfigPublic() };
     }
     case 'log:setConfig': {
-      if (!appConfig.log) appConfig.log = { enabled: true, path: null };
-      if (args[0] && typeof args[0] === 'object') {
-        if (args[0].enabled !== undefined) appConfig.log.enabled = args[0].enabled;
-        if (args[0].path !== undefined) appConfig.log.path = args[0].path;
-      }
+      if (args[0] && typeof args[0] === 'object') applyLogConfigPatch(args[0]);
       saveConfig(appConfig);
-      return { ok: true, result: appConfig.log };
+      return { ok: true, result: getLogConfigPublic() };
     }
     case 'log:getDir': {
       return { ok: true, result: getLogDir() };
@@ -8386,20 +8730,27 @@ async function handleControlCommand(req, context = {}) {
 app.whenReady().then(() => {
   log('App ready');
 
-  // Ensure WebBridge token exists (generate on first run)
+  // A-03: migrate legacy secrets to OS keychain + tighten permissions first.
+  migrateSecretsAtStartup();
+
+  // Ensure WebBridge token exists (generate on first run; encrypted in keychain)
   if (!appConfig.webBridge) appConfig.webBridge = { ...DEFAULT_WEB_BRIDGE_CONFIG };
-  if (!appConfig.webBridge.token) {
-    appConfig.webBridge.token = generateToken();
-    saveConfig(appConfig);
-    log('WebBridge token generated');
+  if (!appConfig.webBridge.token && !appConfig.webBridge.tokenUnavailable && !secretMigrationErrors.has('WebBridge token')) {
+    const setRes = setWebBridgeToken(generateToken());
+    if (setRes.ok) {
+      saveConfig(appConfig);
+      log('WebBridge token generated (stored in OS keychain)');
+    } else {
+      log('WARNING: WebBridge token could not be stored in OS keychain:', setRes.error);
+    }
   }
 
-  // Ensure log directory exists on startup
+  // Ensure log directory exists on startup (0700)
   const logDir = getLogDir();
-  if (!fs.existsSync(logDir)) {
-    fs.mkdirSync(logDir, { recursive: true });
-    log('Created log directory:', logDir);
-  }
+  try {
+    ensurePrivateDir(logDir);
+    if (!fs.existsSync(logDir)) log('Created log directory:', logDir);
+  } catch (e) { log('Log directory setup error:', e.message); }
 
   // Cleanup old session logs on startup
   cleanupOldLogs();
@@ -8430,7 +8781,7 @@ app.whenReady().then(() => {
   startWebBridgeServer(appConfig.webBridge);
   // Web UI static server follows WebBridge exposure: loopback by default, only
   // binds the remote host when WebBridge itself was explicitly opted in.
-  const webUiBind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
+  const webUiBind = getWebBridgeRuntimePolicy(appConfig.webBridge).bind;
   startWebUIServer(9383, webUiBind.allowed && webUiBind.remote ? webUiBind.host : '127.0.0.1');
 
   // Background mode: system tray keeps the app alive in the background.
@@ -8514,7 +8865,7 @@ ipcMain.handle('ps:connect', async (event, { connId }) => {
 });
 
 ipcMain.handle('ps:execute', async (event, { connId, cmd }) => {
-  log('PS execute for', connId, ':', JSON.stringify(cmd));
+  log('PS execute for', connId, 'bytes:', Buffer.byteLength(String(cmd ?? ''), 'utf8'));
   const conn = psConnections.get(connId);
   if (conn && conn.pty) {
     try {
@@ -8639,7 +8990,7 @@ ipcMain.handle('serial:detectBaud', async (event, params) => {
 });
 
 ipcMain.handle('serial:execute', async (event, { connId, data }) => {
-  log('Serial execute for', connId, ':', JSON.stringify(data));
+  log('Serial execute for', connId, 'bytes:', Buffer.byteLength(String(data ?? ''), 'utf8'));
   const conn = serialConnections.get(connId);
   if (!conn) return 'not connected';
   try {
@@ -8672,12 +9023,14 @@ ipcMain.handle('serial:list', async () => {
 
 // SSH
 ipcMain.handle('ssh:connect', async (event, params) => {
-  const validationError = validateParams(params, ['connId', 'host', 'username', 'password']);
+  const validationError = validateParams(params, ['connId', 'host', 'username']);
   if (validationError) return 'error: ' + validationError;
-  const { connId, host, port, username, password } = params;
+  const { connId, host, port, username, password, connectionId, savedConnectionId } = params;
   log('SSH connect requested:', connId, host, port || 22, username);
+  const pw = resolveSavedConnectionPassword(connectionId || savedConnectionId, password);
+  if (!pw.ok) return 'error: ' + pw.error;
   try {
-    return await connectSSH(connId, host, port, username, password);
+    return await connectSSH(connId, host, port, username, pw.password);
   } catch (e) {
     log('SSH connect error:', e.message);
     return 'error: ' + e.message;
@@ -8686,7 +9039,7 @@ ipcMain.handle('ssh:connect', async (event, params) => {
 
 ipcMain.handle('ssh:execute', async (event, { connId, cmd }) => {
   executeCount++;
-  log('SSH execute for', connId, ':', JSON.stringify(cmd), '#', executeCount);
+  log('SSH execute for', connId, 'bytes:', Buffer.byteLength(String(cmd ?? ''), 'utf8'), '#', executeCount);
   const conn = sshConnections.get(connId);
   if (!conn) return 'not connected';
   if (!conn.stream) return 'connection not ready';
@@ -8722,7 +9075,7 @@ ipcMain.on('log', (event, ...args) => { log(...args); });
 // Connection Store
 ipcMain.handle('saveConnection', async (event, conn) => {
   log('Save connection:', JSON.stringify(redactConnForLog(conn)));
-  const conns = loadConnections();
+  const conns = loadStoredConnections();
   const idx = conns.findIndex(c => c.id === conn.id);
   if (idx >= 0) conns[idx] = conn;
   else conns.push(conn);
@@ -8733,12 +9086,12 @@ ipcMain.handle('saveConnection', async (event, conn) => {
 
 ipcMain.handle('loadConnections', async () => {
   log('Load connections');
-  return loadConnections();
+  return loadConnectionsPublic();
 });
 
 ipcMain.handle('deleteConnection', async (event, id) => {
   log('Delete connection:', id);
-  const conns = loadConnections().filter(c => c.id !== id);
+  const conns = loadStoredConnections().filter(c => c.id !== id);
   saveConnections(conns);
   broadcastConnectionsChanged();  // Notify all clients
   return 'deleted';
@@ -9452,8 +9805,8 @@ ipcMain.handle('webBridge:setEnabled', async (event, enabled) => {
   if (enabled) {
     const started = await startWebBridgeServer(appConfig.webBridge);
     if (!started) {
-      const bind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
-      return { ok: false, error: bind.error || 'WebBridge failed to start' };
+      const policy = getWebBridgeRuntimePolicy(appConfig.webBridge);
+      return { ok: false, error: policy.tokenError || policy.bind.error || 'WebBridge failed to start' };
     }
   } else {
     stopWebBridgeServer();
@@ -9464,8 +9817,8 @@ ipcMain.handle('webBridge:setEnabled', async (event, enabled) => {
 ipcMain.handle('webBridge:regenerateToken', async () => {
   const newToken = generateToken();
   log('webBridge:regenerateToken');
-  if (!appConfig.webBridge) appConfig.webBridge = {};
-  appConfig.webBridge.token = newToken;
+  const setRes = setWebBridgeToken(newToken);
+  if (!setRes.ok) return { ok: false, error: setRes.error };
   saveConfig(appConfig);
   return newToken;
 });
@@ -9482,7 +9835,8 @@ ipcMain.handle('webBridge:setToken', async (event, token) => {
   if (!tokenBind.allowed && tokenBind.remote) {
     return { ok: false, error: tokenBind.error };
   }
-  appConfig.webBridge.token = t;
+  const setRes = setWebBridgeToken(t);
+  if (!setRes.ok) return { ok: false, error: setRes.error };
   saveConfig(appConfig);
   return { ok: true };
 });
@@ -9502,10 +9856,13 @@ ipcMain.handle('mcpApi:getConfig', async () => {
 // reaches this IPC; the unauthenticated TCP path denies it.
 ipcMain.handle('mcpApi:getCopyConfig', async () => {
   const cfg = loadConfig().mcpApi;
-  const validation = validateMcpServerConfig(cfg);
+  const tokenRes = getMcpTokenResult(cfg);
+  if (!tokenRes.ok) return { ok: false, error: tokenRes.error };
+  const revealCfg = { ...cfg, token: tokenRes.value || null };
+  const validation = validateMcpServerConfig(revealCfg);
   if (!validation.ok) return { ok: false, error: validation.error };
   if (mcpHttpServer === null) return { ok: false, error: 'MCP Server 未运行（端口可能被占用或配置无效）' };
-  const snippet = buildMcpCopyConfig(cfg);
+  const snippet = buildMcpCopyConfig(revealCfg);
   return {
     ok: true,
     json: snippet.json,
@@ -9525,11 +9882,17 @@ ipcMain.handle('mcpApi:setConfig', async (event, { enabled, host, port, token })
   if (enabled !== undefined) next.enabled = enabled;
   if (host !== undefined) next.host = host;
   if (port !== undefined) next.port = port;
-  if (token !== undefined) next.token = token;
+  const tokenProvided = token !== undefined;
+  const plainToken = tokenProvided ? String(token || '') : '';
+  const validationCfg = tokenProvided ? { ...next, token: plainToken || null } : next;
   // Validate before applying; disabling is always allowed.
   if (next.enabled) {
-    const validation = validateMcpServerConfig(next);
+    const validation = validateMcpServerConfig(validationCfg);
     if (!validation.ok) return { ok: false, error: validation.error, saved: false };
+  }
+  if (tokenProvided) {
+    const setRes = setMcpToken(plainToken, next);
+    if (!setRes.ok) return { ok: false, error: setRes.error, saved: false };
   }
   cfg.mcpApi = next;
   saveConfig(cfg);

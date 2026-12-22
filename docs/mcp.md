@@ -15,7 +15,8 @@
 - **新增 FTP 工具**:`ftp_connect/list/pwd/cwd/mkdir/delete/upload/download/cancel/disconnect`。
 - **新增投屏 / IR / ADB Bridge**:`android_stream_start|stop|status|control`、`irboard_list|connect|send|send_raw|disconnect`、`adb_bridge_status|start_server|start|stop|tunnel_status`。
 - **新增设置与运维**:`web_bridge_*`、`log_session_*`、`presets_list|get`、`startup_get|set_config`、`update_get_state|check|download|install`、`adb_get_status`、`app_get_capabilities`、`app_save_connection|app_delete_connection`、`control_mouse_double_click`、`control_debug_get_logs|get_stats|clear`、`control_platform_info`、`android_get_local_ip_for_target`、`shell_show_item_in_folder`、`window_is_fullscreen`、`window_hide`。
-- **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;绑定非回环地址时**必须**配置 token。未设置 token 的 MCP 仅允许回环地址,且浏览器 Origin 仅允许 localhost/127.0.0.1。
+- **鉴权**:设置 `mcpApi.token` 后,所有请求(除 `/health`)需带 `Authorization: Bearer <token>`;绑定非回环地址时**必须**配置 token。未设置 token 的 MCP 仅允许回环地址,且浏览器 Origin 仅允许 localhost/127.0.0.1。token 经 Electron `safeStorage` 加密存储(`safe:v1:` blob),`mcp_api_get_config` / `mcpApi:getConfig` 只返回 `tokenSet`;`mcpApi:getCopyConfig`(Copy Config)是显式一次性 reveal,在 TCP 无认证通道上拒绝。
+- **日志/凭据(A-03 / D-01 / D-02)**:MCP 工具调用日志脱敏 token/password/`data`/`payload` 等字段;连接密码/设备 token 同样存于 OS 密钥库;`config.yaml` `0600`、目录 `0700`;会话日志默认只记录元数据与长度(`log.transcript:false`),显式开启后仅写脱敏内容。
 - **默认关闭**:`mcpApi.enabled` 默认 `false`,需在 Settings → MCP Server 勾选启用(或直接编辑 `~/.seelelink/config.yaml` 的 `settings.mcpApi`)。
 - **macOS**:鼠标/键盘自动化工具返回 `当前平台未实现桌面自动化`;这是**设计如此**(`features.automation=false`)。MCP 键盘工具与 Control API 共用同一个能力门禁(D-4),不会绕过。截图类工具仍可用。
 

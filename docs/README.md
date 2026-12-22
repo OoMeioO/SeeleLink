@@ -64,7 +64,7 @@ docs/
 | Control API | 9380 | TCP JSON（默认仅 127.0.0.1） |
 | MCP Server | 9381 | HTTP+SSE（默认关闭，可在 Settings 启用） |
 | WebBridge | 9382 | WebSocket（token 鉴权） |
-| Web UI | 9383 | HTTP（`?token=` 携带 token） |
+| Web UI | 9383 | HTTP（认证页输入 token，URL 不含 token） |
 
 ## 常用命令
 

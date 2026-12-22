@@ -69,7 +69,7 @@ export interface ElectronAPI {
   onCmdData:      (connId: string, cb: (data: string) => void) => void;
 
   // --- SSH ---
-  sshConnect:     (config: { connId: string; host: string; port?: string; username: string; password: string }) => Promise<void>;
+  sshConnect:     (config: { connId: string; host: string; port?: string; username: string; password: string; connectionId?: string; savedConnectionId?: string }) => Promise<void>;
   sshDisconnect:  (connId: string) => Promise<void>;
   sshExecute:     (connId: string, cmd: string) => Promise<void>;
   sshResize:      (connId: string, cols: number, rows: number) => Promise<string>;
@@ -231,7 +231,7 @@ export interface ElectronAPI {
   adbBridgeDeleteTunnel:   (id: string) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
 
   // --- FTP ---
-  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpConnect:    (params: { connId: string; host: string; port?: string | number; username?: string; password?: string; connectionId?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
   ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
   ftpList:       (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
   ftpPwd:        (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
@@ -287,7 +287,7 @@ export interface ElectronAPI {
   onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
 
   // --- WebBridge ---
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token?: string | null; hasToken?: boolean; tokenSet?: boolean; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; tokenError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<void>;

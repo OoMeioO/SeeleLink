@@ -34,6 +34,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
+const { ensurePrivateDir, hardenFile } = require('./secure-fs.cjs');
+const { redactText } = require('./log-redact.cjs');
 
 // ── Defaults (all overridable via config) ────────────────────────────
 const DEF_LOGS_ROOT = path.join(os.homedir(), '.seelelink', 'logs');
@@ -87,7 +89,8 @@ function createLogSessionOps(deps) {
   const active = new Map(); // connId -> { proc, sessionDir, seg, bytes, device, tags, startedAt }
 
   function ensureRoot() {
-    fs.mkdirSync(config.logsRoot, { recursive: true });
+    // D-01: logs root is 0700.
+    ensurePrivateDir(config.logsRoot);
   }
 
   /** Enforce total quota: delete oldest sessions until under maxTotalMb. */
@@ -128,7 +131,8 @@ function createLogSessionOps(deps) {
       sess.seg += 1;
       const segFile = path.join(sess.sessionDir, 'seg-' + String(sess.seg).padStart(4, '0') + '.log');
       sess.ws.close();
-      sess.ws = fs.createWriteStream(segFile, { flags: 'a' });
+      sess.ws = fs.createWriteStream(segFile, { flags: 'a', mode: 0o600 });
+      hardenFile(segFile);
       sess.bytes = 0;
       log('[log-session] rolled to', segFile);
     }
@@ -156,11 +160,12 @@ function createLogSessionOps(deps) {
 
     ensureRoot();
     const devDir = path.join(config.logsRoot, device);
-    fs.mkdirSync(devDir, { recursive: true });
+    ensurePrivateDir(devDir);
     const sessionDir = path.join(devDir, sesId);
-    fs.mkdirSync(sessionDir, { recursive: true });
+    ensurePrivateDir(sessionDir);
     const firstFile = path.join(sessionDir, (params && params.fileName) || 'seg-0001.log');
-    const ws = fs.createWriteStream(firstFile, { flags: 'a' });
+    const ws = fs.createWriteStream(firstFile, { flags: 'a', mode: 0o600 });
+    hardenFile(firstFile);
 
     const adbPath = findAdb();
     let proc;
@@ -181,15 +186,16 @@ function createLogSessionOps(deps) {
       for (const line of lines) {
         if (!line) continue;
         if (!matchesTags(line, tags, excludeTags)) continue;
-        sess.ws.write(line + '\n');
-        sess.bytes += line.length + 1;
+        const safeLine = redactText(line);
+        sess.ws.write(safeLine + '\n');
+        sess.bytes += safeLine.length + 1;
         maybeRoll(sess);
       }
     };
     proc.stdout.on('data', ingest);
     proc.stderr.on('data', (d) => {
       if (sess.stopped) return;
-      const line = d.toString();
+      const line = redactText(d.toString());
       if (matchesTags(line, tags, excludeTags)) { sess.ws.write('[stderr] ' + line); sess.bytes += line.length; maybeRoll(sess); }
     });
     proc.on('error', (e) => { log('[log-session] logcat error', e.message); });
