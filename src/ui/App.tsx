@@ -22,6 +22,21 @@ import { LogSessionsPage } from './components/LogSessionsPage';
 import { DevicePage } from './components/DevicePage';
 import { DeviceProvider, deviceTabBridge } from './components/DeviceContext';
 import { DeviceSidebar } from './components/DeviceSidebar';
+import { NetSerialSidebar } from './components/NetSerialSidebar';
+import { NetSerialPage } from './components/NetSerialPage';
+import { NetSerialStatusBar } from './components/NetSerialStatusBar';
+import { useNetSerialStore } from './store/netSerialStore';
+import {
+  disconnectNetSerialSession,
+  getSubscribedNetSerialIds,
+  subscribeNetSerialStatus,
+  unsubscribeNetSerialStatus,
+} from './netSerialClient';
+import {
+  makeInitialNetSerialStatus,
+  sameNetSerialEndpoint,
+  validateNetSerialConnectionInput,
+} from './netSerialLogic';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
 import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
@@ -41,7 +56,7 @@ import { useTransferStore } from './store/transferStore';
 import { FormDialog, OverlayRoot, hasOpenModal } from './components/ui';
 
 // Tab type
-export type TabType = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
+export type TabType = 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket' | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
 
 // MCP Settings form state. `token` is only the editable input; `tokenSet`
 // records whether the persisted config has a token and `tokenDirty` records
@@ -104,15 +119,15 @@ const WORKSPACE_ITEM_LABELS: Record<keyof WorkspaceItems, { label: string; hint:
 
 // 会话类型 → 导航页(全局标签栏点击时切页)
 const SESSION_KIND_TO_TAB: Record<SessionKind, TabType> = {
-  ssh: 'ssh', serial: 'serial', powershell: 'powershell', cmd: 'cmd',
+  ssh: 'ssh', serial: 'serial', netserial: 'netserial', powershell: 'powershell', cmd: 'cmd',
   websocket: 'websocket', ftp: 'ftp', android: 'android', ir: 'ir', device: 'device',
 };
 const SESSION_ICON: Record<SessionKind, React.ComponentType<{ size?: number | string; color?: string; style?: React.CSSProperties }>> = {
-  ssh: Monitor, serial: Cable, powershell: TerminalIcon, cmd: TerminalSquare,
+  ssh: Monitor, serial: Cable, netserial: Network, powershell: TerminalIcon, cmd: TerminalSquare,
   websocket: Globe, ftp: Folder, android: Smartphone, ir: Tv, device: HardDrive,
 };
 // 显示"左侧配置区 + 会话标签栏"的页面(会话型);其余为全屏页(设置/日志/预设)
-const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir', 'device'];
+const SESSION_PAGES: TabType[] = ['ssh', 'serial', 'netserial', 'powershell', 'cmd', 'websocket', 'android', 'ftp', 'ir', 'device'];
 
 // 会话型页面的 keep-alive 容器样式:页面组件常驻挂载,切走只 display:none。
 // 这样切页不会卸载 FtpPage / AndroidPage 等,后端连接与页面状态(目录、传输
@@ -132,6 +147,7 @@ const isElectronShell = typeof navigator !== 'undefined' && /electron/i.test(nav
 const TABS: { id: TabType; label: string; IconComponent: React.ComponentType<{ size?: number | string; color?: string }> }[] = [
   { id: 'ssh', label: 'SSH', IconComponent: Monitor },
   { id: 'serial', label: 'Serial', IconComponent: Cable },
+  { id: 'netserial', label: 'Tailnet 串口', IconComponent: Network },
   { id: 'powershell', label: 'PowerShell', IconComponent: TerminalIcon },
   { id: 'cmd', label: 'Bash', IconComponent: Command },
   { id: 'websocket', label: 'WebSocket', IconComponent: Globe },
@@ -610,9 +626,11 @@ export default function App() {
   const wsClose = useWorkspaceStore(s => s.close);
   const wsActivate = useWorkspaceStore(s => s.activate);
 
-  const TERMINAL_KINDS: SessionKind[] = ['ssh', 'serial', 'powershell', 'cmd', 'websocket'];
+  const TERMINAL_KINDS: SessionKind[] = ['ssh', 'serial', 'netserial', 'powershell', 'cmd', 'websocket'];
   const terminalSessions = sessions.filter(s => TERMINAL_KINDS.includes(s.kind));
   const ftpSessions = sessions.filter(s => s.kind === 'ftp');
+  const netSerialSessions = sessions.filter(s => s.kind === 'netserial');
+  const activeNetSerialSession = netSerialSessions.find(s => s.key === activeKey) || null;
   const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
   const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
 
@@ -645,6 +663,90 @@ export default function App() {
       serialPort: portPath, baudRate: 'auto',
     });
   }, [sessions, wsActivate, openConnection]);
+
+  // Tailnet 串口：用当前连接参数（传输/端口/波特率/重连/Agent 设备/TLS/内存 Token）
+  // 为已配对节点打开网络串口会话；Token 只进 netSerialStore 内存并在 serialConnect
+  // 的 token 字段发送，不写入 conn / 配置文件 / localStorage / URL。
+  const openNetSerialSession = useCallback((target: { host: string; name?: string }) => {
+    const settings = useNetSerialStore.getState().settings;
+    const checked = validateNetSerialConnectionInput({
+      host: target.host,
+      port: settings.port,
+      transport: settings.transport,
+      baudRate: settings.baudRate,
+      device: settings.device,
+      tls: settings.tls,
+      reconnect: settings.reconnect,
+      token: settings.token,
+    });
+    if (!checked.ok) {
+      showToast(checked.error || '连接参数无效');
+      return;
+    }
+    const existing = sessions.find(s => (
+      s.kind === 'netserial' && s.conn
+      && sameNetSerialEndpoint(s.conn, checked.host, checked.port, checked.transport)
+    ));
+    if (existing) { wsActivate(existing.key); return; }
+
+    const connId = `netsess-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const conn: SavedConn = {
+      id: `netserial-${checked.host}-${checked.port}`,
+      name: target.name || checked.host,
+      type: 'netserial',
+      host: checked.host,
+      port: String(checked.port),
+      serialHost: checked.host,
+      serialTcpPort: checked.port,
+      serialTransport: checked.transport,
+      serialDevice: checked.device,
+      serialTls: checked.tls || undefined,
+      serialReconnect: checked.reconnect,
+      baudRate: String(checked.baudRate),
+    };
+    const store = useNetSerialStore.getState();
+    store.setToken(connId, checked.transport === 'agent' ? (checked.token || '') : '');
+    subscribeNetSerialStatus(connId);
+    store.seedStatus(connId, makeInitialNetSerialStatus({
+      connId,
+      transport: checked.transport,
+      host: checked.host,
+      tcpPort: checked.port,
+      device: checked.device || null,
+      baudRate: checked.baudRate,
+      state: 'idle',
+    }));
+    store.appendLog(
+      connId,
+      'info',
+      `创建会话：${checked.transport === 'tcp' ? '原始 TCP' : 'Device Agent'} ${checked.host}:${checked.port} · ${checked.baudRate} 8N1${checked.device ? ' · ' + checked.device : ''}${checked.tls ? ' · TLS' : ''} · 自动重连${checked.reconnect ? '开' : '关'}`,
+    );
+    wsOpen({
+      kind: 'netserial',
+      connId,
+      title: target.name || `${checked.host}:${checked.port}`,
+      conn,
+    });
+  }, [sessions, wsActivate, wsOpen, showToast]);
+
+  const disconnectNetSerialByConnId = useCallback((connId: string) => {
+    void disconnectNetSerialSession(connId);
+  }, []);
+
+  // Tailnet 串口会话的状态订阅与清理：新会话注册 'serial:state:<connId>'，
+  // 关闭/移除会话时注销并清理 store 中的状态/日志/内存 Token。
+  const netSerialSessionKey = netSerialSessions.map(s => s.connId).join('|');
+  useEffect(() => {
+    for (const s of netSerialSessions) subscribeNetSerialStatus(s.connId);
+    const live = new Set(netSerialSessions.map(s => s.connId));
+    for (const id of getSubscribedNetSerialIds()) {
+      if (!live.has(id)) {
+        unsubscribeNetSerialStatus(id);
+        useNetSerialStore.getState().removeSession(id);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [netSerialSessionKey]);
 
   // FTP 页 "+":开一个空白 FTP 标签(用页内表单填写并保存)
   const openBlankFtpTab = useCallback(() => {
@@ -679,7 +781,7 @@ export default function App() {
   useEffect(() => {
     if (!SESSION_PAGES.includes(activeTab)) return;
     const kind = activeTab as SessionKind;
-    if (!['ssh', 'serial', 'powershell', 'cmd', 'ftp'].includes(kind)) return;
+    if (!['ssh', 'serial', 'netserial', 'powershell', 'cmd', 'ftp'].includes(kind)) return;
     const sameKind = sessions.filter(s => s.kind === kind);
     if (sameKind.length === 0) return;
     if (sameKind.some(s => s.key === activeKey)) return;
@@ -1718,6 +1820,14 @@ export default function App() {
           <div style={styles.sidebar}>
             {activeTab === 'device' ? (
               <DeviceSidebar />
+            ) : activeTab === 'netserial' ? (
+              <NetSerialSidebar
+                sessions={netSerialSessions}
+                activeKey={activeKey}
+                onConnect={openNetSerialSession}
+                onDisconnect={disconnectNetSerialByConnId}
+                onActivate={wsActivate}
+              />
             ) : activeTab === 'android' ? (
               <AndroidDeviceSidebar />
             ) : activeTab === 'ir' ? (
@@ -1858,8 +1968,16 @@ export default function App() {
             </div>
           )}
 
+          {/* Tailnet 串口：活动会话的状态机/重连/错误/日志状态栏（终端在下方 TerminalPanel） */}
+          {activeTab === 'netserial' && activeNetSerialSession && (
+            <NetSerialStatusBar
+              session={activeNetSerialSession}
+              onClose={() => closeGlobalSession(activeNetSerialSession)}
+            />
+          )}
+
           {/* TerminalPanel is ALWAYS mounted — hidden via display:none when viewing other tabs */}
-          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings', 'device'].includes(activeTab) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
+          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings', 'device'].includes(activeTab) || (activeTab === 'netserial' && !activeNetSerialSession) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
@@ -1933,6 +2051,16 @@ export default function App() {
           <div style={keepAliveStyle(activeTab === 'device')}>
             <DevicePage visible={activeTab === 'device'} />
           </div>
+          <div style={keepAliveStyle(activeTab === 'netserial' && !activeNetSerialSession)}>
+            <NetSerialPage
+              sessions={netSerialSessions}
+              activeKey={activeKey}
+              visible={activeTab === 'netserial' && !activeNetSerialSession}
+              onConnect={openNetSerialSession}
+              onDisconnect={disconnectNetSerialByConnId}
+              onActivate={wsActivate}
+            />
+          </div>
           <div style={keepAliveStyle(activeTab === 'ir')}>
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
@@ -1946,7 +2074,7 @@ export default function App() {
             <LogSessionsPage key="logs-page" />
           </div>
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
-          {!['settings', 'android', 'ftp', 'device', 'ir', 'presets', 'logs'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
+          {!['settings', 'android', 'ftp', 'device', 'ir', 'presets', 'logs', 'netserial'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
         </div>
       </div>
       </DeviceProvider>

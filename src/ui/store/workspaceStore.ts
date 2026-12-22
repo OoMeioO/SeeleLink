@@ -8,7 +8,7 @@
 import { create } from 'zustand';
 import type { SavedConn } from '../types.js';
 
-export type SessionKind = 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'ftp' | 'android' | 'ir' | 'device';
+export type SessionKind = 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket' | 'ftp' | 'android' | 'ir' | 'device';
 
 export interface WorkSession {
   key: string;        // 全局唯一
@@ -28,6 +28,8 @@ interface WorkspaceState {
   activate: (key: string) => void;
   /** 关闭并断开后端(按 kind 分派) */
   close: (key: string) => void;
+  /** 更新某个会话的连接配置(如切换重连开关),不重建会话 */
+  updateConn: (key: string, patch: Partial<SavedConn>) => void;
   /** 镜像同步(android 会话来自 androidTabs,由 App 调用来同步) */
   syncAndroid: (items: { key: string; connId: string; deviceId: string }[]) => void;
   /** 镜像同步(device 会话来自 DeviceContext.openTabs) */
@@ -41,6 +43,7 @@ function backendDisconnect(s: WorkSession) {
     switch (s.kind) {
       case 'ssh': e.sshDisconnect(s.connId); break;
       case 'serial': e.serialDisconnect(s.connId); break;
+      case 'netserial': e.serialDisconnect(s.connId); break;
       case 'powershell': e.psDisconnect(s.connId); break;
       case 'cmd': e.cmdDisconnect(s.connId); break;
       case 'websocket': e.wsDisconnect(s.connId); break;
@@ -90,6 +93,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const activeKey = state.activeKey === key ? (sessions[sessions.length - 1]?.key ?? null) : state.activeKey;
     syncWindowBridge(sessions, activeKey);
     return { sessions, activeKey };
+  }),
+
+  updateConn: (key, patch) => set((state) => {
+    const sessions = state.sessions.map(s => (
+      s.key === key && s.conn ? { ...s, conn: { ...s.conn, ...patch } } : s
+    ));
+    syncWindowBridge(sessions, state.activeKey);
+    return { sessions };
   }),
 
   syncAndroid: (items) => set((state) => {

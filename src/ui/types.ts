@@ -93,7 +93,7 @@ export interface TailnetDiscoverResult {
 export interface SavedConn {
   id: string;
   name: string;
-  type: 'ssh' | 'serial' | 'powershell' | 'cmd' | 'websocket' | 'ftp';
+  type: 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket' | 'ftp';
   host?: string;
   port?: string;
   username?: string;
@@ -103,6 +103,19 @@ export interface SavedConn {
   serialPort?: string;
   baudRate?: string;
   url?: string;
+  // ── Tailnet network serial session (in-memory workspace session only) ──
+  /** Network serial transport: raw TCP or SeeleLink Device Agent. */
+  serialTransport?: SerialTransportKind;
+  /** Tailnet target host (100.64.0.0/10 or MagicDNS *.ts.net). */
+  serialHost?: string;
+  /** Service port on the tailnet host (1-65535). */
+  serialTcpPort?: number;
+  /** Remote serial device path for Device Agent transport (e.g. /dev/ttyUSB0). */
+  serialDevice?: string;
+  /** Use TLS for Device Agent (default false; tailnet WireGuard already encrypts). */
+  serialTls?: boolean;
+  /** Auto-reconnect with exponential backoff (default true). */
+  serialReconnect?: boolean;
 }
 
 // FTP types

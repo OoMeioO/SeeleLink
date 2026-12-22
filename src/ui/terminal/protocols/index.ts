@@ -28,6 +28,7 @@ export function createProtocolAdapter(
     case 'cmd':
       return createCmdAdapter(options);
     case 'serial':
+    case 'netserial':
       return createSerialAdapter(options);
     case 'websocket':
       return createWebSocketAdapter(options);
