@@ -66,6 +66,7 @@ const {
   authorizeWebBridgeInvoke,
   authorizeControlAction,
   claimConnection,
+  releaseClaimIfCurrent,
   WEB_BRIDGE_DENIED_ACTIONS,
 } = require('./control-policy.cjs');
 const {
@@ -2064,7 +2065,10 @@ function disconnectSSH(connId) {
   return 'disconnected';
 }
 
-function connectPowerShell(connId) {
+function connectPowerShell(connId, opts = {}) {
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   if (!adapter.capabilities().features.powershell) {
     return Promise.reject(new Error('PowerShell 仅在 Windows 上可用'));
   }
@@ -2081,9 +2085,11 @@ function connectPowerShell(connId) {
     name: 'xterm-256color', cols: 120, rows: 30, cwd: os.homedir(),
     env: { ...process.env, ...shell.env }, conpty: shell.conpty,
   });
+  const entry = { pty, connId, logId };
 
   // VSCode-style: node-pty's outSocket.setEncoding('utf8') handles decoding
   pty.onData((data) => {
+    if (psConnections.get(connId) !== entry) return;
     if (mainWindow) mainWindow.webContents.send('ps:data:' + connId, data);
     if (logId) writeSessionLog(logId, 'receive', data);
     recordOutput(connId, data);
@@ -2093,30 +2099,43 @@ function connectPowerShell(connId) {
   });
 
   pty.onExit(() => {
-    psConnections.delete(connId);
-    clearOutputBuffer(connId);
-    releaseWebBridgeOwnership(connId);
+    if (psConnections.get(connId) === entry) {
+      psConnections.delete(connId);
+      clearOutputBuffer(connId);
+      releaseWebBridgeOwnership(connId);
+    }
     if (mainWindow) mainWindow.webContents.send('ps:data:' + connId, '\r\n[PowerShell exited]\r\n');
     if (logId) closeSessionLog(logId);
     // Notify WebBridge client
-    sendToWebBridgeByConnId(connId, 'data', '\r\n[PowerShell exited]\r\n');
+    if (psConnections.get(connId) === undefined) sendToWebBridgeByConnId(connId, 'data', '\r\n[PowerShell exited]\r\n');
   });
-  psConnections.set(connId, { pty, connId, logId });
+  psConnections.set(connId, entry);
+  if (typeof opts.onEntry === 'function') opts.onEntry(entry);
   return Promise.resolve('connected');
 }
 
 function disconnectPowerShell(connId) {
+  const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
+  const clientId = arguments.length > 2 ? arguments[2] : undefined;
   const conn = psConnections.get(connId);
+  if (expectedEntry !== undefined && conn !== expectedEntry) {
+    if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+    return 'stale';
+  }
   if (conn) {
     try { conn.pty.kill(); } catch (e) {}
     if (conn.logId) closeSessionLog(conn.logId);
     psConnections.delete(connId);
   }
-  releaseWebBridgeOwnership(connId);
+  if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+  else releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
-function connectCMD(connId) {
+function connectCMD(connId, opts = {}) {
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   if (cmdConnections.has(connId)) return Promise.resolve('already connected');
   if (cmdConnections.size >= MAX_CONNECTIONS.cmd) return Promise.reject(new Error('max CMD connections reached'));
   const ptyLib = ensureNodePty();
@@ -2135,9 +2154,11 @@ function connectCMD(connId) {
     env: { ...process.env, ...shell.env },
     conpty: shell.conpty,
   });
+  const entry = { pty, connId, logId };
 
   // node-pty's outSocket.setEncoding('utf8') handles decoding
   pty.onData((data) => {
+    if (cmdConnections.get(connId) !== entry) return;
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, data);
     if (logId) writeSessionLog(logId, 'receive', data);
     recordOutput(connId, data);
@@ -2147,26 +2168,36 @@ function connectCMD(connId) {
   });
 
   pty.onExit(() => {
-    cmdConnections.delete(connId);
-    clearOutputBuffer(connId);
-    releaseWebBridgeOwnership(connId);
+    if (cmdConnections.get(connId) === entry) {
+      cmdConnections.delete(connId);
+      clearOutputBuffer(connId);
+      releaseWebBridgeOwnership(connId);
+    }
     if (mainWindow) mainWindow.webContents.send('cmd:data:' + connId, '\r\n[Bash exited]\r\n');
     if (logId) closeSessionLog(logId);
     // Notify WebBridge client
-    sendToWebBridgeByConnId(connId, 'data', '\r\n[Bash exited]\r\n');
+    if (cmdConnections.get(connId) === undefined) sendToWebBridgeByConnId(connId, 'data', '\r\n[Bash exited]\r\n');
   });
-  cmdConnections.set(connId, { pty, connId, logId });
+  cmdConnections.set(connId, entry);
+  if (typeof opts.onEntry === 'function') opts.onEntry(entry);
   return Promise.resolve('connected');
 }
 
 function disconnectCMD(connId) {
+  const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
+  const clientId = arguments.length > 2 ? arguments[2] : undefined;
   const conn = cmdConnections.get(connId);
+  if (expectedEntry !== undefined && conn !== expectedEntry) {
+    if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+    return 'stale';
+  }
   if (conn) {
     try { conn.pty.kill(); } catch (e) {}
     if (conn.logId) closeSessionLog(conn.logId);
     cmdConnections.delete(connId);
   }
-  releaseWebBridgeOwnership(connId);
+  if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+  else releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -2440,12 +2471,12 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
     const resolvedBaud = await resolveSerialBaud(request.port, request.baudRate, opts.notify || null, {
       allowProbe: request.allowProbe === true,
     });
-    const message = await connectSerial(connId, request.port, resolvedBaud);
+    const message = await connectSerial(connId, request.port, resolvedBaud, opts);
     return { port: request.port, portPath: request.port, baudRate: resolvedBaud, transport: 'local', message };
   }
   if (request.transport === 'tcp') {
     const baud = resolveNetworkBaud(request.baudRate);
-    const message = await connectNetSerial(connId, { ...request, baudRate: baud });
+    const message = await connectNetSerial(connId, { ...request, baudRate: baud }, opts);
     return { port: request.displayPort, portPath: request.displayPort, baudRate: baud, transport: 'tcp', message };
   }
   throw new Error('unsupported serial transport: ' + request.transport);
@@ -2456,7 +2487,10 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
  * validation (tailnet-only) happens in normalizeSerialRequest and again in
  * createTcpSerialTransport before any socket is created.
  */
-function connectNetSerial(connId, request) {
+function connectNetSerial(connId, request, opts = {}) {
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   if (!request || request.transport !== 'tcp') return Promise.reject(new Error('invalid network serial request'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
   if (serialConnections.has(connId)) return Promise.reject(new Error('serial connection already exists: ' + connId));
@@ -2481,6 +2515,11 @@ function connectNetSerial(connId, request) {
   const logId = createSessionLog('serial', `${portPath}_${request.baudRate}`, {
     Transport: 'tcp', Host: request.host, TcpPort: String(request.tcpPort), BaudRate: String(request.baudRate),
   });
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    try { transport.close(() => {}); } catch (err) { /* ignore */ }
+    if (logId) closeSessionLog(logId);
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   const hub = createPortHub(portKey, portPath, transport, null, request.baudRate, 'tcp');
   serialPortHubs.set(portKey, hub);
   const info = {
@@ -2488,26 +2527,37 @@ function connectNetSerial(connId, request) {
     transport: 'tcp', shared: false, hub, generation: hub.generation,
   };
   addHubSession(hub, info);
+  if (typeof opts.onEntry === 'function') opts.onEntry(info);
 
   return transport.open().then(() => {
+    if (typeof opts.guard === 'function' && !opts.guard()) {
+      throw new Error('connection ownership lost: ' + connId);
+    }
     if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + portPath + ' at ' + request.baudRate + ']\r\n');
     return 'connected';
   }).catch((e) => {
-    if (hub.sessions) hub.sessions.delete(connId);
-    serialConnections.delete(connId);
+    if (hub.sessions && hub.sessions.get(connId) === info) hub.sessions.delete(connId);
+    if (serialConnections.get(connId) === info) serialConnections.delete(connId);
     hub.closed = true;
     detachPortHub(hub);
-    if (serialPortHubs.get(portKey) === hub) serialPortHubs.delete(portKey);
-    if (serialPortRefCount.get(portKey) === 1 || !hub.sessions || hub.sessions.size === 0) serialPortRefCount.delete(portKey);
+    if (serialPortHubs.get(portKey) === hub) {
+      serialPortHubs.delete(portKey);
+      if (serialPortRefCount.get(portKey) === 1 || !hub.sessions || hub.sessions.size === 0) serialPortRefCount.delete(portKey);
+    }
     if (logId) closeSessionLog(logId);
-    utf8Decoders.delete(connId);
-    clearOutputBuffer(connId);
+    if (serialConnections.get(connId) === undefined) {
+      utf8Decoders.delete(connId);
+      clearOutputBuffer(connId);
+    }
     try { transport.close(() => {}); } catch (err) { /* ignore */ }
     throw e;
   });
 }
 
-function connectSerial(connId, port, baudRate = 115200) {
+function connectSerial(connId, port, baudRate = 115200, opts = {}) {
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
   if (serialConnections.has(connId)) return Promise.reject(new Error('serial connection already exists: ' + connId));
@@ -2515,6 +2565,7 @@ function connectSerial(connId, port, baudRate = 115200) {
   const requestedBaud = parseInt(baudRate, 10) || 115200;
 
   return withSerialPortLock(portKey, async () => {
+    if (typeof opts.guard === 'function' && !opts.guard()) throw new Error('connection ownership lost: ' + connId);
     if (serialConnections.has(connId)) throw new Error('serial connection already exists: ' + connId);
     if (serialConnections.size >= MAX_CONNECTIONS.serial) throw new Error('max serial connections reached');
 
@@ -2526,6 +2577,7 @@ function connectSerial(connId, port, baudRate = 115200) {
       if (hubBaud && requestedBaud && hubBaud !== requestedBaud) {
         throw new Error(`serial port ${port} is already open at ${hubBaud} baud (requested ${requestedBaud})`);
       }
+      if (typeof opts.guard === 'function' && !opts.guard()) throw new Error('connection ownership lost: ' + connId);
       const acq = serialArbiter.acquire(port, {
         owner: connId, kind: 'serial', baudRate: hubBaud || requestedBaud, share: true,
       });
@@ -2539,6 +2591,7 @@ function connectSerial(connId, port, baudRate = 115200) {
         logId, shared: true, transport: 'local', hub: existingHub, generation: existingHub.generation,
       };
       addHubSession(existingHub, info);
+      if (typeof opts.onEntry === 'function') opts.onEntry(info);
       if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, `[Connected to ${port} at ${sharedBaud} (shared)]\r\n`);
       return 'connected';
     }
@@ -2560,9 +2613,14 @@ function connectSerial(connId, port, baudRate = 115200) {
       Port: port, BaudRate: String(requestedBaud),
     });
     let leaseHeld = true;
+    let lastInfo = null;
     const releaseLease = () => {
       if (!leaseHeld) return;
       leaseHeld = false;
+      const cur = serialConnections.get(connId);
+      // R5: if a newer owner on the same connId/port already took over, do
+      // not release its arbiter lease by owner string.
+      if (cur && cur.portKey === portKey && cur !== lastInfo) return;
       serialArbiter.release(port, connId);
     };
 
@@ -2595,13 +2653,19 @@ function connectSerial(connId, port, baudRate = 115200) {
         trackSerialPort(port, rawSp);
         lastSerialPortByPath.set(portKey, rawSp);
 
+        if (typeof opts.guard === 'function' && !opts.guard()) {
+          try { transport.close(() => {}); } catch (err) { /* ignore */ }
+          throw new Error('connection ownership lost: ' + connId);
+        }
         const hub = createPortHub(portKey, port, transport, rawSp, requestedBaud, 'local');
         serialPortHubs.set(portKey, hub);
         const info = {
           port: transport, portPath: port, portKey, connId, baudRate: requestedBaud,
           logId, shared: false, transport: 'local', hub, generation: hub.generation,
         };
+        lastInfo = info;
         addHubSession(hub, info);
+        if (typeof opts.onEntry === 'function') opts.onEntry(info);
 
         try {
           await new Promise((resolve, reject) => {
@@ -2624,15 +2688,20 @@ function connectSerial(connId, port, baudRate = 115200) {
           });
           break;
         } catch (e) {
-          // Roll back this attempt before retrying/failing.
-          if (hub.sessions) hub.sessions.delete(connId);
-          serialConnections.delete(connId);
+          // Roll back this attempt before retrying/failing (entry-aware: never
+          // remove a newer owner's session/hub for the same connId).
+          if (hub.sessions && hub.sessions.get(connId) === info) hub.sessions.delete(connId);
+          if (serialConnections.get(connId) === info) serialConnections.delete(connId);
           hub.closed = true;
           detachPortHub(hub);
-          if (serialPortHubs.get(portKey) === hub) serialPortHubs.delete(portKey);
-          if (serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
-          utf8Decoders.delete(connId);
-          clearOutputBuffer(connId);
+          if (serialPortHubs.get(portKey) === hub) {
+            serialPortHubs.delete(portKey);
+            if (serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
+          }
+          if (serialConnections.get(connId) === undefined) {
+            utf8Decoders.delete(connId);
+            clearOutputBuffer(connId);
+          }
           try { transport.close(() => {}); } catch (err) { /* ignore */ }
 
           const busy = /access denied|busy|in use|占用|cannot lock|lock port|error 5\b|error 16\b|error 32\b/i.test(e.message || '');
@@ -2649,22 +2718,25 @@ function connectSerial(connId, port, baudRate = 115200) {
         }
       }
 
+      if (typeof opts.guard === 'function' && !opts.guard()) throw new Error('connection ownership lost: ' + connId);
       if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + requestedBaud + ']\r\n');
       return 'connected';
     } catch (e) {
       const cur = serialConnections.get(connId);
-      if (cur && cur.hub) {
-        if (cur.hub.sessions) cur.hub.sessions.delete(connId);
+      if (cur && cur === lastInfo && cur.hub) {
+        if (cur.hub.sessions && cur.hub.sessions.get(connId) === cur) cur.hub.sessions.delete(connId);
         serialConnections.delete(connId);
         cur.hub.closed = true;
         detachPortHub(cur.hub);
         if (serialPortHubs.get(portKey) === cur.hub) serialPortHubs.delete(portKey);
         try { cur.port?.close?.(() => {}); } catch (err) { /* ignore */ }
       }
-      if (serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
+      if (serialPortHubs.get(portKey) === undefined && serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
       if (logId) closeSessionLog(logId);
-      utf8Decoders.delete(connId);
-      clearOutputBuffer(connId);
+      if (serialConnections.get(connId) === undefined) {
+        utf8Decoders.delete(connId);
+        clearOutputBuffer(connId);
+      }
       releaseLease();
       throw e;
     }
@@ -2794,8 +2866,15 @@ async function listSerialPortsSafe() {
 }
 
 function disconnectSerialByConnId(connId) {
-  releaseWebBridgeOwnership(connId);
+  const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
+  const clientId = arguments.length > 2 ? arguments[2] : undefined;
   const info = serialConnections.get(connId);
+  if (expectedEntry !== undefined && info !== expectedEntry) {
+    if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+    return 'stale';
+  }
+  if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+  else releaseWebBridgeOwnership(connId);
   if (!info) return 'not found';
   const portPath = info.portPath;
   const portKey = info.portKey || serialKey(portPath);
@@ -2862,7 +2941,10 @@ function isValidWebSocketUrl(url) {
   }
 }
 
-function connectWebSocket(connId, url, existingLogId) {
+function connectWebSocket(connId, url, existingLogId, opts = {}) {
+  if (typeof opts.guard === 'function' && !opts.guard()) {
+    return Promise.reject(new Error('connection ownership lost: ' + connId));
+  }
   if (wsConnections.has(connId)) return Promise.resolve('already connected');
   if (!isValidWebSocketUrl(url)) return Promise.reject(new Error('invalid WebSocket URL'));
   if (wsConnections.size >= MAX_CONNECTIONS.ws) return Promise.reject(new Error('max WebSocket connections reached'));
@@ -2890,9 +2972,19 @@ function connectWebSocket(connId, url, existingLogId) {
       ws.on('open', () => {
         clearTimeout(timeoutId);
         timeoutId = null;
+        // R5: check ownership BEFORE writing the map entry so a stale attempt
+        // cannot overwrite a newer owner's WebSocket entry.
+        if (typeof opts.guard === 'function' && !opts.guard()) {
+          connInfo.manualDisconnect = true;
+          try { ws.close(); } catch (e) { /* ignore */ }
+          if (logId) closeSessionLog(logId);
+          reject(new Error('connection ownership lost: ' + connId));
+          return;
+        }
         opened = true;
         connInfo.reconnectAttempts = 0; // Reset on successful connect
         wsConnections.set(connId, entry);
+        if (typeof opts.onEntry === 'function') opts.onEntry(entry);
         if (mainWindow) mainWindow.webContents.send('ws:data:' + connId, '[Connected to ' + url + ']\n');
         sendToWebBridgeByConnId(connId, 'data', '[Connected to ' + url + ']\n');
         resolve('connected');
@@ -2942,7 +3034,14 @@ function connectWebSocket(connId, url, existingLogId) {
 }
 
 function disconnectWebSocket(connId) {
+  const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
+  const clientId = arguments.length > 2 ? arguments[2] : undefined;
   const conn = wsConnections.get(connId);
+  if (expectedEntry !== undefined && conn !== expectedEntry) {
+    // Stale rollback must not close/delete a newer owner's connection.
+    if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+    return 'stale';
+  }
   if (conn) {
     // Mark as manual disconnect to prevent auto-reconnect
     if (conn.connInfo) conn.connInfo.manualDisconnect = true;
@@ -2951,7 +3050,8 @@ function disconnectWebSocket(connId) {
     wsConnections.delete(connId);
     clearOutputBuffer(connId);
   }
-  releaseWebBridgeOwnership(connId);
+  if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+  else releaseWebBridgeOwnership(connId);
   return 'disconnected';
 }
 
@@ -3561,6 +3661,12 @@ const webBridgeSessions = new Map(); // sessionId -> { ownerId, type, connId, vi
 // Track which WebBridge client owns which connection: connId -> clientId
 const webBridgeOwnedConnections = new Map(); // connId -> clientId
 
+// R5/R2-05: in-flight WebBridge connect attempts. Each connect gets a unique
+// token so stale async completions/rollbacks can prove they still own the
+// attempt before touching connection maps or ownership.
+let webBridgeConnectTokenSeq = 0;
+const webBridgeConnectAttempts = new Map(); // connId -> { token, clientId, connId, cancelled, cancel }
+
 // Send data to a specific WebBridge client
 function sendToWebBridgeClient(clientId, type, data) {
   const client = webBridgeClients.get(clientId);
@@ -3623,13 +3729,65 @@ function checkWebBridgeConnectionAvailable(connId, clientId) {
   if (!claim.allowed) return claim;
   const client = webBridgeClients.get(clientId);
   if (client && client.connections) client.connections.add(connId);
-  return claim;
+  const attempt = {
+    token: ++webBridgeConnectTokenSeq,
+    clientId,
+    connId,
+    cancelled: false,
+    cancel: null,
+  };
+  webBridgeConnectAttempts.set(connId, attempt);
+  return { allowed: true, error: null, token: attempt.token, attempt };
 }
 
-/** R2-05/R4: after an async connect completes, confirm the reservation is
- *  still held by this client (cleanup/disconnect may have released it). */
-function finalizeWebBridgeConnection(clientId, connId) {
+/** R5: true only while this exact connect attempt still owns the reservation. */
+function isWebBridgeConnectCurrent(clientId, connId, token) {
+  if (token === undefined) return webBridgeOwnedConnections.get(connId) === clientId;
+  const attempt = webBridgeConnectAttempts.get(connId);
+  return !!attempt
+    && attempt.token === token
+    && attempt.clientId === clientId
+    && !attempt.cancelled
+    && webBridgeOwnedConnections.get(connId) === clientId;
+}
+
+/** R2-05/R4/R5: after an async connect completes, confirm this attempt (token,
+ *  not just connId) still owns the reservation; cleanup may have cancelled it
+ *  or another client may have claimed the connId. */
+function finalizeWebBridgeConnection(clientId, connId, token) {
+  if (!isWebBridgeConnectCurrent(clientId, connId, token)) return false;
+  const attempt = webBridgeConnectAttempts.get(connId);
+  if (attempt && attempt.token === token) webBridgeConnectAttempts.delete(connId);
   return webBridgeOwnedConnections.get(connId) === clientId;
+}
+
+/** R5: rollback only if this token still owns the attempt/ownership; a stale
+ *  attempt must never release a newer client's reservation or connection. */
+function releaseWebBridgeConnect(clientId, connId, token) {
+  const result = releaseClaimIfCurrent({
+    connId,
+    clientId,
+    token,
+    ownedByClient: webBridgeOwnedConnections,
+    attempts: webBridgeConnectAttempts,
+  });
+  if (result.released) {
+    const client = webBridgeClients.get(clientId);
+    if (client && client.connections) client.connections.delete(connId);
+  }
+}
+
+/** R5: cancel an in-flight connect attempt for a disconnecting client. */
+function cancelWebBridgeConnectAttempt(clientId, connId) {
+  const attempt = webBridgeConnectAttempts.get(connId);
+  if (!attempt || attempt.clientId !== clientId) return;
+  attempt.cancelled = true;
+  if (typeof attempt.cancel === 'function') {
+    try { attempt.cancel(); } catch (e) { /* ignore */ }
+  }
+  if (webBridgeConnectAttempts.get(connId) === attempt) {
+    webBridgeConnectAttempts.delete(connId);
+  }
 }
 
 /** R2-05: reject a deviceId that another client already owns or that is bound
@@ -3657,30 +3815,38 @@ function cleanupWebBridgeClientConnections(clientId) {
   const count = client.connections.size;
   for (const connId of Array.from(client.connections)) {
     try {
-      if (cmdConnections.has(connId)) {
-        const conn = cmdConnections.get(connId);
-        try { conn.pty.kill(); } catch (e) {}
-        if (conn.logId) closeSessionLog(conn.logId);
-        cmdConnections.delete(connId);
+      // R5: mark/cancel in-flight async connects first so their late
+      // completions/rollbacks cannot touch a newer client's connection.
+      cancelWebBridgeConnectAttempt(clientId, connId);
+      const owner = webBridgeOwnedConnections.get(connId);
+      // Only tear down active maps that are still owned by this client; a
+      // stale client.connections entry must not delete a newer owner's map.
+      if (owner === clientId) {
+        if (cmdConnections.has(connId)) {
+          const conn = cmdConnections.get(connId);
+          try { conn.pty.kill(); } catch (e) {}
+          if (conn.logId) closeSessionLog(conn.logId);
+          cmdConnections.delete(connId);
+        }
+        if (psConnections.has(connId)) {
+          const conn = psConnections.get(connId);
+          try { conn.pty.kill(); } catch (e) {}
+          if (conn.logId) closeSessionLog(conn.logId);
+          psConnections.delete(connId);
+        }
+        if (sshConnections.has(connId)) {
+          const sshConn = sshConnections.get(connId);
+          try { sshConn.client.end(); } catch (e) {}
+          sshConnections.delete(connId);
+        }
+        if (serialConnections.has(connId)) disconnectSerialByConnId(connId, undefined, clientId);
+        if (wsConnections.has(connId)) disconnectWebSocket(connId, undefined, clientId);
+        if (androidConnections.has(connId)) androidConnections.delete(connId);
+        if (ftpOps && ftpOps.sessions && ftpOps.sessions.has(connId)) {
+          try { ftpOps.disconnect(connId); } catch (e) { /* ignore */ }
+        }
       }
-      if (psConnections.has(connId)) {
-        const conn = psConnections.get(connId);
-        try { conn.pty.kill(); } catch (e) {}
-        if (conn.logId) closeSessionLog(conn.logId);
-        psConnections.delete(connId);
-      }
-      if (sshConnections.has(connId)) {
-        const sshConn = sshConnections.get(connId);
-        try { sshConn.client.end(); } catch (e) {}
-        sshConnections.delete(connId);
-      }
-      if (serialConnections.has(connId)) disconnectSerialByConnId(connId);
-      if (wsConnections.has(connId)) disconnectWebSocket(connId);
-      if (androidConnections.has(connId)) androidConnections.delete(connId);
-      if (ftpOps && ftpOps.sessions && ftpOps.sessions.has(connId)) {
-        try { ftpOps.disconnect(connId); } catch (e) { /* ignore */ }
-      }
-      releaseWebBridgeOwnership(connId);
+      releaseWebBridgeOwnership(connId, clientId);
     } catch (e) {
       log('WebBridge: cleanup error for', connId, ':', e.message);
     }
@@ -4038,20 +4204,29 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'cmd:connect': {
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        let cmdEntry = null;
         try {
-          const result = await connectCMD(connId);
+          const result = await connectCMD(connId, {
+            guard: () => isWebBridgeConnectCurrent(clientId, connId, claim.token),
+            onEntry: (e) => { cmdEntry = e; },
+          });
           if (result === 'connected') {
-            if (!finalizeWebBridgeConnection(clientId, connId) || !trackWebBridgeConnection(clientId, connId)) {
-              try { disconnectCMD(connId); } catch (e) {}
-              releaseWebBridgeOwnership(connId, clientId);
+            if (!finalizeWebBridgeConnection(clientId, connId, claim.token) || !trackWebBridgeConnection(clientId, connId)) {
+              if (cmdEntry && cmdConnections.get(connId) === cmdEntry) {
+                try { disconnectCMD(connId, cmdEntry, clientId); } catch (e) {}
+              }
+              releaseWebBridgeConnect(clientId, connId, claim.token);
               return { ok: false, error: 'connection ownership lost: ' + connId };
             }
             return result;
           }
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return result;
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          if (cmdEntry && cmdConnections.get(connId) === cmdEntry) {
+            try { disconnectCMD(connId, cmdEntry, clientId); } catch (e2) {}
+          }
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4083,20 +4258,29 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'ps:connect': {
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        let psEntry = null;
         try {
-          const result = await connectPowerShell(connId);
+          const result = await connectPowerShell(connId, {
+            guard: () => isWebBridgeConnectCurrent(clientId, connId, claim.token),
+            onEntry: (e) => { psEntry = e; },
+          });
           if (result === 'connected') {
-            if (!finalizeWebBridgeConnection(clientId, connId) || !trackWebBridgeConnection(clientId, connId)) {
-              try { disconnectPowerShell(connId); } catch (e) {}
-              releaseWebBridgeOwnership(connId, clientId);
+            if (!finalizeWebBridgeConnection(clientId, connId, claim.token) || !trackWebBridgeConnection(clientId, connId)) {
+              if (psEntry && psConnections.get(connId) === psEntry) {
+                try { disconnectPowerShell(connId, psEntry, clientId); } catch (e) {}
+              }
+              releaseWebBridgeConnect(clientId, connId, claim.token);
               return { ok: false, error: 'connection ownership lost: ' + connId };
             }
             return result;
           }
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return result;
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          if (psEntry && psConnections.get(connId) === psEntry) {
+            try { disconnectPowerShell(connId, psEntry, clientId); } catch (e2) {}
+          }
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4127,22 +4311,22 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         try {
           return await new Promise((resolve) => {
             const pw = resolveSavedConnectionPassword(rest.connectionId || rest.savedConnectionId, rest.password);
-            if (!pw.ok) { releaseWebBridgeOwnership(connId, clientId); resolve({ error: pw.error }); return; }
+            if (!pw.ok) { releaseWebBridgeConnect(clientId, connId, claim.token); resolve({ error: pw.error }); return; }
             const { Client } = require('ssh2');
             const client = new Client();
             let entry = null;
             const fail = (message) => {
               if (entry && sshConnections.get(connId) === entry) sshConnections.delete(connId);
-              releaseWebBridgeOwnership(connId, clientId);
+              releaseWebBridgeConnect(clientId, connId, claim.token);
               resolve({ error: message });
             };
             client.on('ready', () => {
               client.shell((err, stream) => {
                 if (err) { fail(err.message); return; }
-                if (!finalizeWebBridgeConnection(clientId, connId)) {
+                if (!finalizeWebBridgeConnection(clientId, connId, claim.token)) {
                   try { if (typeof stream.close === 'function') stream.close(); } catch (e) {}
                   try { client.end(); } catch (e) {}
-                  releaseWebBridgeOwnership(connId, clientId);
+                  releaseWebBridgeConnect(clientId, connId, claim.token);
                   resolve({ error: 'connection ownership lost: ' + connId });
                   return;
                 }
@@ -4156,7 +4340,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
                 });
                 stream.on('close', () => {
                   if (entry && sshConnections.get(connId) === entry) sshConnections.delete(connId);
-                  releaseWebBridgeOwnership(connId, clientId);
+                  releaseWebBridgeConnect(clientId, connId, claim.token);
                 });
                 entry = { client, stream };
                 sshConnections.set(connId, entry);
@@ -4175,7 +4359,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
             } catch (e) { fail((e && e.message) || String(e)); }
           });
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4209,20 +4393,29 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         if (!request.ok) return { ok: false, error: request.error };
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        let serialEntry = null;
+        const rollbackSerial = () => {
+          if (serialEntry && serialConnections.get(connId) === serialEntry) {
+            try { disconnectSerialByConnId(connId, serialEntry, clientId); } catch (e) {}
+          }
+          releaseWebBridgeConnect(clientId, connId, claim.token);
+        };
         try {
-          const result = await connectSerialFromRequest(connId, request, {});
+          const result = await connectSerialFromRequest(connId, request, {
+            guard: () => isWebBridgeConnectCurrent(clientId, connId, claim.token),
+            onEntry: (e) => { serialEntry = e; },
+          });
           if (result.message === 'connected') {
-            if (!finalizeWebBridgeConnection(clientId, connId) || !trackWebBridgeConnection(clientId, connId)) {
-              try { disconnectSerialByConnId(connId); } catch (e) {}
-              releaseWebBridgeOwnership(connId, clientId);
+            if (!finalizeWebBridgeConnection(clientId, connId, claim.token) || !trackWebBridgeConnection(clientId, connId)) {
+              rollbackSerial();
               return { ok: false, error: 'connection ownership lost: ' + connId };
             }
             return result.message;
           }
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return result.message;
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          rollbackSerial();
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4243,20 +4436,29 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'ws:connect': {
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        let wsEntry = null;
+        const rollbackWs = () => {
+          if (wsEntry && wsConnections.get(connId) === wsEntry) {
+            try { disconnectWebSocket(connId, wsEntry, clientId); } catch (e) {}
+          }
+          releaseWebBridgeConnect(clientId, connId, claim.token);
+        };
         try {
-          const r = await connectWebSocket(connId, rest.url);
+          const r = await connectWebSocket(connId, rest.url, undefined, {
+            guard: () => isWebBridgeConnectCurrent(clientId, connId, claim.token),
+            onEntry: (e) => { wsEntry = e; },
+          });
           if (r === 'connected') {
-            if (!finalizeWebBridgeConnection(clientId, connId) || !trackWebBridgeConnection(clientId, connId)) {
-              try { disconnectWebSocket(connId); } catch (e) {}
-              releaseWebBridgeOwnership(connId, clientId);
+            if (!finalizeWebBridgeConnection(clientId, connId, claim.token) || !trackWebBridgeConnection(clientId, connId)) {
+              rollbackWs();
               return { ok: false, error: 'connection ownership lost: ' + connId };
             }
             return r;
           }
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return r;
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          rollbackWs();
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4284,36 +4486,41 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         if (!deviceClaim.allowed) return { ok: false, error: deviceClaim.error };
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        let androidEntry = null;
+        const rollbackAndroid = () => {
+          if (androidEntry && androidConnections.get(connId) === androidEntry) androidConnections.delete(connId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
+        };
         try {
           // Reuse the Control-API implementation (sanitizes deviceId, verifies
           // get-state, records the connection in androidConnections).
-          const r = await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: requestedDeviceId }] });
+          const r = await handleControlCommand(
+            { cmd: 'android:connect', args: [{ connId, deviceId: requestedDeviceId }] },
+            { onAndroidEntry: (entry) => { androidEntry = entry; } },
+          );
           if (!r || !r.ok) {
-            releaseWebBridgeOwnership(connId, clientId);
+            rollbackAndroid();
             return r || { ok: false, error: 'android connect failed' };
           }
           const boundDeviceId = r.deviceId || requestedDeviceId;
-          if (!finalizeWebBridgeConnection(clientId, connId)) {
-            androidConnections.delete(connId);
-            releaseWebBridgeOwnership(connId, clientId);
+          if (!finalizeWebBridgeConnection(clientId, connId, claim.token)) {
+            rollbackAndroid();
             return { ok: false, error: 'connection ownership lost: ' + connId };
           }
           // Stream actions are addressed by deviceId; bind it to this client too.
           // trackWebBridgeConnection refuses to steal another client's owner.
           if (!trackWebBridgeConnection(clientId, boundDeviceId)) {
-            androidConnections.delete(connId);
-            releaseWebBridgeOwnership(connId, clientId);
+            rollbackAndroid();
             return { ok: false, error: 'device already owned by another client: ' + boundDeviceId };
           }
           if (!trackWebBridgeConnection(clientId, connId)) {
             releaseWebBridgeOwnership(boundDeviceId, clientId);
-            androidConnections.delete(connId);
-            releaseWebBridgeOwnership(connId, clientId);
+            rollbackAndroid();
             return { ok: false, error: 'connection already owned by another client: ' + connId };
           }
           return r;
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          rollbackAndroid();
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -4384,29 +4591,46 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // R2-05: connId was destructured out of `rest`; use the local connId.
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        if (claim.attempt) {
+          // R5: allow a newer owner to connect after this client disconnects
+          // while the old FTP login is still in flight.
+          claim.attempt.cancel = () => {
+            try { ftpOps.cancelPendingConnect(connId, claim.token); } catch (e) { /* ignore */ }
+          };
+        }
         const ftpData = { ...(data || {}), connId };
         if ((ftpData.password === undefined || ftpData.password === '') && ftpData.connectionId) {
           const pw = resolveSavedConnectionPassword(ftpData.connectionId, ftpData.password);
           if (!pw.ok) {
-            releaseWebBridgeOwnership(connId, clientId);
+            releaseWebBridgeConnect(clientId, connId, claim.token);
             return { ok: false, error: pw.error };
           }
           ftpData.password = pw.password;
         }
+        let ftpEntry = null;
+        const rollbackFtp = () => {
+          if (ftpEntry && ftpOps.sessions && ftpOps.sessions.get(connId) === ftpEntry) {
+            try { ftpOps.disconnect(connId, ftpEntry); } catch (e) {}
+          }
+          releaseWebBridgeConnect(clientId, connId, claim.token);
+        };
         try {
-          const r = await ftpOps.connect(connId, ftpData);
+          const r = await ftpOps.connect(connId, ftpData, {
+            token: claim.token,
+            guard: () => isWebBridgeConnectCurrent(clientId, connId, claim.token),
+            onEntry: (e) => { ftpEntry = e; },
+          });
           if (r && r.ok) {
-            if (!finalizeWebBridgeConnection(clientId, connId) || !trackWebBridgeConnection(clientId, connId)) {
-              try { ftpOps.disconnect(connId); } catch (e) {}
-              releaseWebBridgeOwnership(connId, clientId);
+            if (!finalizeWebBridgeConnection(clientId, connId, claim.token) || !trackWebBridgeConnection(clientId, connId)) {
+              rollbackFtp();
               return { ok: false, error: 'connection ownership lost: ' + connId };
             }
             return r;
           }
-          releaseWebBridgeOwnership(connId, clientId);
+          releaseWebBridgeConnect(clientId, connId, claim.token);
           return r || { ok: false, error: 'ftp connect failed' };
         } catch (e) {
-          releaseWebBridgeOwnership(connId, clientId);
+          rollbackFtp();
           return { ok: false, error: (e && e.message) || String(e) };
         }
       }
@@ -8160,7 +8384,9 @@ async function handleControlCommand(req, context = {}) {
         }
 
         // Store connection
-        androidConnections.set(connId, { deviceId, client: null });
+        const entry = { deviceId, client: null };
+        androidConnections.set(connId, entry);
+        if (context && typeof context.onAndroidEntry === 'function') context.onAndroidEntry(entry);
         if (mainWindow) mainWindow.webContents.send('android:data:' + connId, '[Android device connected: ' + deviceId + ']\r\n');
         return { ok: true, connId, deviceId };
       } catch (e) {

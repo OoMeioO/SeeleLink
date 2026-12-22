@@ -251,9 +251,11 @@ const ftpSessions = new Map();   // connId -> { client, webContents }
 // 取消某个下载不会影响文件浏览或其它传输。
 const activeTransfers = new Map();
 
-// R2-05/R4: connIds with an FTP login in flight (reject concurrent duplicate
-// connect attempts instead of letting the second one overwrite the session).
-const connectingFtp = new Set();
+// R2-05/R4/R5: connIds with an FTP login in flight. Entries carry a token so
+// a cancelled/stale attempt can be superseded by a newer owner and its late
+// completion cannot overwrite/delete the newer session.
+const connectingFtp = new Map(); // connId -> { token, cancelled }
+let ftpConnectTokenSeq = 0;
 
 // 已被本次进程预留的本地路径(小写),用于并发下载同名文件时去重。
 const reservedLocalPaths = new Set();
@@ -310,13 +312,26 @@ function sizeStr(n) {
 function createFtpOps(deps) {
   const log = deps.log || ((...a) => console.log('[FTP]', ...a));
 
-  async function connect(connId, params) {
+  async function connect(connId, params, options = {}) {
     if (!connId) throw new FtpError('connId is required', 0);
-    if (connectingFtp.has(connId)) {
+    const existingAttempt = connectingFtp.get(connId);
+    if (existingAttempt && !existingAttempt.cancelled) {
       return { ok: false, error: 'connection already in progress: ' + connId };
     }
-    connectingFtp.add(connId);
+    const token = options && options.token !== undefined ? options.token : (++ftpConnectTokenSeq);
+    const attempt = { token, cancelled: false };
+    connectingFtp.set(connId, attempt);
+    const isCurrent = () => {
+      if (connectingFtp.get(connId) !== attempt || attempt.cancelled) return false;
+      if (options && typeof options.guard === 'function') {
+        try { return options.guard() === true; } catch (e) { return false; }
+      }
+      return true;
+    };
     try {
+      if (options && typeof options.guard === 'function' && !isCurrent()) {
+        return { ok: false, error: 'connection ownership lost: ' + connId };
+      }
       // Reconnect replaces any existing session with the same connId.
       if (ftpSessions.has(connId)) {
         try { ftpSessions.get(connId).client.disconnect(); } catch (e) {}
@@ -328,11 +343,27 @@ function createFtpOps(deps) {
       if (!host) throw new FtpError('host is required', 0);
       await client.connect(host, port);
       await client.login((params && params.username) || '', (params && params.password) || '');
-      ftpSessions.set(connId, { client });
+      if (!isCurrent()) {
+        try { client.disconnect(); } catch (e) { /* ignore */ }
+        return { ok: false, error: 'connection ownership lost: ' + connId };
+      }
+      const entry = { client };
+      ftpSessions.set(connId, entry);
+      if (options && typeof options.onEntry === 'function') options.onEntry(entry);
       return { ok: true, code: client.lastCode, cwd: client.cwd };
     } finally {
-      connectingFtp.delete(connId);
+      if (connectingFtp.get(connId) === attempt) connectingFtp.delete(connId);
     }
+  }
+
+  /** R5: cancel an in-flight connect attempt (used on WebBridge disconnect). */
+  function cancelPendingConnect(connId, token) {
+    const a = connectingFtp.get(connId);
+    if (!a) return false;
+    if (token !== undefined && a.token !== token) return false;
+    a.cancelled = true;
+    connectingFtp.delete(connId);
+    return true;
   }
 
   async function getClient(connId) {
@@ -504,11 +535,16 @@ function createFtpOps(deps) {
   }
 
   function disconnect(connId) {
+    const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
+    const s = ftpSessions.get(connId);
+    // R5: stale rollback must not cancel a newer owner's transfers/session.
+    if (expectedEntry !== undefined && s !== expectedEntry) {
+      return { ok: false, stale: true, error: 'stale connection' };
+    }
     // 关标签/断开连接时,把该会话下正在下载的任务一并取消
     for (const [tid, t] of activeTransfers) {
       if (t.connId === connId) cancel(tid);
     }
-    const s = ftpSessions.get(connId);
     if (s) { try { s.client.disconnect(); } catch (e) {} ftpSessions.delete(connId); }
     return { ok: true };
   }
@@ -541,6 +577,7 @@ function cleanupAll() {
 
   return {
     connect, list, pwd, cwd, mkdir, del, upload, download, cancel, disconnect,
+    cancelPendingConnect,
     emitProgress, cleanupAll, sessions: ftpSessions, getClient,
     activeTransfers,
   };

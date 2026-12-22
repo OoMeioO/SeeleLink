@@ -328,6 +328,27 @@ function claimConnection({ connId, clientId, ownedByClient, activeConnections, a
   return { allowed: true, error: null };
 }
 
+/**
+ * R5: release a claimed connId only if this exact attempt token still owns it.
+ * A stale async connect/rollback (old token or different owner) is a no-op, so
+ * it cannot clear a newer client's ownership or attempt reservation.
+ */
+function releaseClaimIfCurrent({ connId, clientId, token, ownedByClient, attempts } = {}) {
+  if (!connId || !ownedByClient
+      || typeof ownedByClient.get !== 'function'
+      || typeof ownedByClient.delete !== 'function') {
+    return { released: false, reason: 'invalid' };
+  }
+  const attempt = attempts && typeof attempts.get === 'function' ? attempts.get(connId) : undefined;
+  const ownsAttempt = !!attempt && attempt.token === token && attempt.clientId === clientId;
+  if (ownsAttempt && attempts && typeof attempts.delete === 'function') attempts.delete(connId);
+  const owner = ownedByClient.get(connId);
+  if (owner !== clientId) return { released: false, reason: 'owner-changed' };
+  if (attempt && !ownsAttempt) return { released: false, reason: 'stale-token' };
+  ownedByClient.delete(connId);
+  return { released: true, reason: null };
+}
+
 function authorizeWebBridgeInvoke({ action, cmd, data, clientId, ownedByClient } = {}) {
   const act = String(action || '');
   const legacyCmd = cmd === undefined || cmd === null ? '' : String(cmd);
@@ -396,6 +417,7 @@ module.exports = {
   extractConnId,
   canClaimConnection,
   claimConnection,
+  releaseClaimIfCurrent,
   authorizeWebBridgeInvoke,
   authorizeControlAction,
 };
