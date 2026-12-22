@@ -862,6 +862,69 @@ class ServerIntegrationTests(unittest.TestCase):
             for s in idle:
                 s.close()
 
+    def test_websocket_hello_precedes_broadcast(self):
+        server, _ = self._start()
+        orig_add = server.add_client
+
+        def add_and_broadcast(ws):
+            ok = orig_add(ws)
+            if ok:
+                server.broadcast(
+                    {"type": "serial:data", "dev": "/dev/ttyUSB0", "data": "AA=="}
+                )
+            return ok
+
+        server.add_client = add_and_broadcast
+        sock = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
+        self.addCleanup(sock.close)
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nAuthorization: Bearer %s\r\n"
+            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            % (SENTINEL, key)
+        )
+        sock.sendall(request.encode())
+        conn = WSConn(sock)
+        response = conn.read_http_head()
+        self.assertIn(b" 101 ", response.split(b"\r\n", 1)[0])
+        sock.settimeout(3)
+        opcode, payload = conn.read_frame()
+        self.assertEqual(opcode, 0x1)
+        self.assertEqual(json.loads(payload)["type"], "hello")
+        opcode, payload = conn.read_frame()
+        self.assertEqual(opcode, 0x1)
+        self.assertEqual(json.loads(payload)["type"], "serial:data")
+
+    def test_websocket_slow_client_queue_is_bounded(self):
+        server, _ = self._start(ws_send_queue_max=1, ws_send_queue_max_bytes=128)
+        sock = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
+        self.addCleanup(sock.close)
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nAuthorization: Bearer %s\r\n"
+            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            % (SENTINEL, key)
+        )
+        sock.sendall(request.encode())
+        conn = WSConn(sock)
+        response = conn.read_http_head()
+        self.assertIn(b" 101 ", response.split(b"\r\n", 1)[0])
+        sock.settimeout(3)
+        conn.read_frame()  # hello
+        time.sleep(0.1)
+        started = time.monotonic()
+        server.broadcast(
+            {"type": "serial:data", "dev": "/dev/ttyUSB0", "data": "A" * 500}
+        )
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5, "broadcast blocked on slow client")
+        deadline = time.monotonic() + 2.0
+        while server.clients and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(len(server.clients), 0)
+
     def test_rate_limit(self):
         server, _ = self._start(rate_limit_per_second=0.0001, rate_limit_burst=2)
         headers = {"Authorization": "Bearer " + SENTINEL}

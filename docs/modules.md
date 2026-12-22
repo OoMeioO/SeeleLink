@@ -22,7 +22,7 @@
 | Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` + IPv6 ULA `fd7a:115c:a1e0::/48` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单；`resolveTailnetTarget` 解析一次并校验所有解析地址后固定 IP 连接（防 DNS 重绑定，peer 需 `ip`/`addresses` 固定）；默认 `requirePaired:true` |
 | LAN Device 策略 | `electron/lan-policy.cjs`：既有 LAN DevicePage 需 `device.allowLocalNetwork:true` + `device.lanAllowlist` 显式信任；仅私网 LAN IPv4，拒绝 loopback/link-local/云元数据/公网；主机名解析后固定 IP |
 | 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket / agent Device Agent）+ `serial:connect` payload 规范化（旧 payload 默认 local）；本地 `lock:true` 申请 OS 独占；网络 transport 支持状态机与指数退避重连 |
-| Device Agent 串口传输 | `electron/net-serial.cjs`：HTTP/WS 9400 客户端（`Authorization: Bearer` header、ping/pong 心跳、超时、指数退避+抖动重连、二进制帧、帧/写/背压上限、结构化状态/错误与脱敏）；不把 token 写入 URL/日志/错误/状态 |
+| Device Agent 串口传输 | `electron/net-serial.cjs`：HTTP/WS 9400 客户端（`Authorization: Bearer` header、ping/pong 心跳、超时、指数退避+抖动重连、二进制帧、帧/写/背压上限、结构化状态/错误与脱敏、`writeAsync` 写确认、按 Agent 返回 realpath 过滤 RX 并处理 `serial:closed` 自动重开）；不把 token 写入 URL/日志/错误/状态 |
 | Tailnet 配对/发现 | `electron/net-serial-peers.cjs`（显式配对/解绑 tailnet IP 或 MagicDNS，解析一次并固定 IP）、`electron/tailnet-discovery.cjs`（只读本机 `tailscale status --json` 解析，失败回退手动输入；不扫描/不自动连接） |
 | 串口仲裁/共享 | `electron/serial-arbiter.cjs`（端口别名规范化、Serial/IR/probe 租约、不同波特率拒绝）、`electron/serial-hub.cjs`（每端口单套监听器按活跃 connId 分发 + generation 防迟到事件） |
 | Android 网络辅助 | `electron/android-network.cjs`：`findLocalIpForTarget` 纯函数（IPC/Control API 共用） |

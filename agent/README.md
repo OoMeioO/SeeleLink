@@ -99,6 +99,7 @@ systemctl status seelelink-agent
 | `ws_max_duration` | 3600 | 单 WebSocket 连接最长时长（秒） |
 | `max_connection_seconds` | 3600 | 单 HTTP 连接最长时长（秒） |
 | `ws_max_frame_bytes` | 1 MiB | WebSocket 单帧上限，超限以 1009 关闭且不分配载荷 |
+| `ws_send_queue_max` / `ws_send_queue_max_bytes` | 256 / 1 MiB | 每 WS 客户端有界发送队列；队列满断开慢客户端，串口读线程不阻塞在 sendall |
 | `http_max_body` | 32 MiB | HTTP 请求体上限，超限返回 413 |
 | `rate_limit_per_second` / `rate_limit_burst` | 20 / 60 | 每客户端 HTTP/WS 握手令牌桶 |
 | `ws_rate_limit_per_second` / `ws_rate_limit_burst` | 50 / 100 | 每客户端 WebSocket 消息速率 |
@@ -113,6 +114,7 @@ systemctl status seelelink-agent
 - 同一时间只允许一个串口会话：同一设备重复打开只增加 `refs` 引用计数（默认上限 `serial_max_refs: 16`），
   不同设备并发打开会被拒绝；打开时设置 `TIOCEXCL`。
 - 关闭时 join 读线程并关闭 fd，使用 generation 标记防止旧读线程复活或发布旧数据；写入在生命周期锁内完成。
+- 空闲/TTL 到期、热拔（EOF/EIO）、读线程 `select`/`read` 异常统一清理 session + 关闭 fd 并发布 `serial:closed`（带 `dev` 与 `reason`）；WebSocket 连接先入队 `hello` 再加入广播集合。
 - 旧的 `serial:data` 广播语义保留（事件带 `dev`），桌面端仍通过 `device:serial:*` 使用。
 
 ---
@@ -178,8 +180,9 @@ device:ftp:remove         {"path":"/file"}
 ### WebSocket 事件
 
 ```json
-{"type":"hello",       "result": {...status...}}
-{"type":"serial:data", "dev":"/dev/ttyUSB0", "data":"<base64>"}
+{"type":"hello",         "result": {...status...}}
+{"type":"serial:data",   "dev":"/dev/ttyUSB0", "data":"<base64>"}
+{"type":"serial:closed", "dev":"/dev/ttyUSB0", "reason":"idle timeout"}
 ```
 
 ---

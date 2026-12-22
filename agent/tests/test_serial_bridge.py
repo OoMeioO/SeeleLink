@@ -412,6 +412,106 @@ class SerialSessionTests(unittest.TestCase):
         self.assertIsNone(backend.status()["open"])
         self.assertFalse(session.thread.is_alive())
 
+    def test_idle_expiry_publishes_serial_closed_event(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 10.0,
+             "serial_idle_timeout": 0.3}
+        )
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        event = self._wait_event(lambda e: e.get("type") == "serial:closed", timeout=2.0)
+        self.assertIsNotNone(event)
+        self.assertEqual(event["dev"], os.path.realpath(self.path))
+        self.assertEqual(event["reason"], "idle timeout")
+        self.assertIsNone(backend.status()["open"])
+
+    def test_session_ttl_expiry_publishes_serial_closed_event(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 0.3,
+             "serial_idle_timeout": 10.0}
+        )
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        event = self._wait_event(lambda e: e.get("type") == "serial:closed", timeout=2.0)
+        self.assertIsNotNone(event)
+        self.assertEqual(event["dev"], os.path.realpath(self.path))
+        self.assertEqual(event["reason"], "session TTL exceeded")
+        self.assertIsNone(backend.status()["open"])
+
+    def test_hot_unplug_clears_session_and_publishes_serial_closed(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 60.0,
+             "serial_idle_timeout": 60.0}
+        )
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        session = backend._session
+        self.assertIsNotNone(session)
+        # Close the PTY master: slave reads hit EOF/EIO (device unplugged).
+        os.close(self.master)
+        self.master = -1
+        event = self._wait_event(lambda e: e.get("type") == "serial:closed", timeout=3.0)
+        self.assertIsNotNone(event)
+        self.assertEqual(event["dev"], os.path.realpath(self.path))
+        self.assertIsNone(backend.status()["open"])
+        deadline = time.monotonic() + 2.0
+        while session.thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(session.thread.is_alive())
+        self.assertEqual(session.fd, -1)
+
+    def test_read_error_clears_session_and_publishes_serial_closed(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        session = backend._session
+        self.assertIsNotNone(session)
+        with mock.patch.object(
+            tty_bridge.os, "read", side_effect=OSError(errno.EIO, "I/O error")
+        ):
+            os.write(self.master, b"trigger")
+            event = self._wait_event(lambda e: e.get("type") == "serial:closed", timeout=2.0)
+        self.assertIsNotNone(event)
+        self.assertIn("read error", event["reason"])
+        self.assertIsNone(backend.status()["open"])
+        self.assertEqual(session.fd, -1)
+
+    def test_select_error_clears_session_and_publishes_serial_closed(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        session = backend._session
+        self.assertIsNotNone(session)
+        with mock.patch.object(
+            tty_bridge.select, "select", side_effect=OSError(errno.EBADF, "bad fd")
+        ):
+            event = self._wait_event(lambda e: e.get("type") == "serial:closed", timeout=2.0)
+        self.assertIsNotNone(event)
+        self.assertIn("select error", event["reason"])
+        self.assertIsNone(backend.status()["open"])
+        self.assertEqual(session.fd, -1)
+
+    def test_close_and_release_publish_serial_closed_once(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        backend.publish = self.events.append
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        backend.open_port(self.path, 115200, client_id="ws:2")
+        backend.close_port(client_id="ws:2")
+        # refs remain -> no close event yet
+        self.assertEqual([e for e in self.events if e.get("type") == "serial:closed"], [])
+        backend.release_client("ws:1")
+        closed_events = [e for e in self.events if e.get("type") == "serial:closed"]
+        self.assertEqual(len(closed_events), 1)
+        self.assertEqual(closed_events[0]["reason"], "client disconnected")
+        backend.close_port(force=True)
+        self.assertEqual(len([e for e in self.events if e.get("type") == "serial:closed"]), 1)
+
     def test_concurrent_open_close_stress_no_ebadf(self):
         backend = SerialBridgeBackend({"serial_allow": [self.path]})
         self.addCleanup(backend.stop)

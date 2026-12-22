@@ -26,6 +26,8 @@ function makeMockDeviceAgent(options = {}) {
     serialOpenError: options.serialOpenError || null,
     requireToken: options.requireToken === true,
     backendMissing: !!options.backendMissing,
+    deviceAliases: options.deviceAliases && typeof options.deviceAliases === 'object' ? { ...options.deviceAliases } : {},
+    earlyDataOnOpen: typeof options.earlyDataOnOpen === 'string' ? options.earlyDataOnOpen : null,
   };
   const counts = {
     httpStatus: 0,
@@ -144,8 +146,18 @@ function makeMockDeviceAgent(options = {}) {
           return;
         }
         const args = msg.args || {};
-        sessions.set(ws, { device: args.device, baud: args.baud });
-        reply({ ok: true, device: args.device, baud: args.baud, refs: 1 });
+        const requested = args.device;
+        const reported = state.deviceAliases[requested] || requested;
+        sessions.set(ws, { device: reported, baud: args.baud });
+        if (state.earlyDataOnOpen) {
+          // Simulate serial:data racing ahead of the open reply.
+          ws.send(JSON.stringify({
+            type: 'serial:data',
+            dev: reported,
+            data: Buffer.from(state.earlyDataOnOpen).toString('base64'),
+          }));
+        }
+        reply({ ok: true, device: reported, baud: args.baud, refs: 1 });
         return;
       }
       if (msg.cmd === 'device:serial:write') {
@@ -196,6 +208,13 @@ function makeMockDeviceAgent(options = {}) {
     }
   }
 
+  function sendSerialClosed(dev, reason) {
+    const frame = JSON.stringify({ type: 'serial:closed', dev: dev || state.ports[0], reason: reason || 'idle timeout' });
+    for (const ws of clients) {
+      if (ws.readyState === 1) ws.send(frame);
+    }
+  }
+
   function sendBinary(buf) {
     for (const ws of clients) {
       if (ws.readyState === 1) ws.send(Buffer.from(buf), { binary: true });
@@ -232,6 +251,7 @@ function makeMockDeviceAgent(options = {}) {
     },
     get port() { return server.address() ? server.address().port : 0; },
     sendSerialData,
+    sendSerialClosed,
     sendBinary,
     sendRaw,
     dropAllClients,

@@ -183,6 +183,7 @@ class _Session:
         self.last_activity = opened_at
         self.stop = threading.Event()
         self.thread = None
+        self.closed_event_sent = False
 
 
 def _normalise_client(client_id):
@@ -361,7 +362,23 @@ class SerialBridgeBackend(Backend):
                 self._session = None
                 session.stop.set()
             self._finish_close(session)
+            self._publish_closed(session, "closed by client")
             return {"ok": True}
+
+    def _publish_closed(self, session, reason):
+        """Publish a single structured serial:closed event for a session."""
+        with self._state_lock:
+            if session.closed_event_sent:
+                return
+            session.closed_event_sent = True
+        try:
+            self.publish({
+                "type": "serial:closed",
+                "dev": session.dev,
+                "reason": str(reason or "closed"),
+            })
+        except Exception:
+            LOG.exception("failed to publish serial:closed")
 
     def release_client(self, client_id):
         """Drop all serial references owned by a disconnected client."""
@@ -380,6 +397,7 @@ class SerialBridgeBackend(Backend):
                 self._session = None
                 session.stop.set()
             self._finish_close(session)
+            self._publish_closed(session, "client disconnected")
             return {"ok": True}
 
     def _expiry_reason(self, session, now):
@@ -403,12 +421,33 @@ class SerialBridgeBackend(Backend):
                 self._session = None
                 session.stop.set()
             self._finish_close(session, reason=reason)
+            self._publish_closed(session, reason)
             return True
         finally:
             self._op_lock.release()
 
+    def _close_from_reader(self, session, reason):
+        """Reader-thread fatal path: clear session, close fd, publish serial:closed."""
+        while not session.stop.is_set():
+            if self._op_lock.acquire(blocking=False):
+                try:
+                    with self._state_lock:
+                        if self._session is not session:
+                            return False
+                        self._session = None
+                        session.stop.set()
+                    self._finish_close(session, reason=reason)
+                    self._publish_closed(session, reason)
+                    return True
+                finally:
+                    self._op_lock.release()
+            if session.stop.wait(0.05):
+                return False
+        return False
+
     # -- io ----------------------------------------------------------------
     def _read_loop(self, session):
+        close_reason = None
         while not session.stop.is_set():
             reason = self._expiry_reason(session, time.monotonic())
             if reason:
@@ -425,7 +464,8 @@ class SerialBridgeBackend(Backend):
                 break
             try:
                 ready, _, _ = select.select([fd], [], [], 0.1)
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                close_reason = "select error: %s" % (exc,)
                 break
             if session.stop.is_set():
                 break
@@ -436,9 +476,11 @@ class SerialBridgeBackend(Backend):
             except OSError as exc:
                 if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
                     continue
+                close_reason = "read error: %s" % (exc.strerror or exc)
                 break
             if not data:
-                continue
+                close_reason = "device disconnected (EOF)"
+                break
             with self._state_lock:
                 active = (
                     self._session is session
@@ -454,6 +496,8 @@ class SerialBridgeBackend(Backend):
                 "dev": session.dev,
                 "data": base64.b64encode(data).decode("ascii"),
             })
+        if close_reason and not session.stop.is_set():
+            self._close_from_reader(session, close_reason)
 
     def write_port(self, data_b64, client_id=None):
         if not isinstance(data_b64, str):

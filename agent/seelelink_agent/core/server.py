@@ -156,6 +156,8 @@ class AgentServer:
         self.ws_max_duration = float(config.get("ws_max_duration", 3600.0))
         self.max_connection_seconds = float(config.get("max_connection_seconds", 3600.0))
         self.ws_max_frame_bytes = int(config.get("ws_max_frame_bytes", 1024 * 1024))
+        self.ws_send_queue_max = int(config.get("ws_send_queue_max", 256))
+        self.ws_send_queue_max_bytes = int(config.get("ws_send_queue_max_bytes", 1024 * 1024))
         self.http_max_body = int(config.get("http_max_body", MAX_BODY))
         self.max_ws_clients = int(config.get("max_ws_clients", 8))
         self.max_connections = int(config.get("max_connections", 32))
@@ -244,6 +246,10 @@ class AgentServer:
             return "%s:%d" % (prefix, self._client_seq)
 
     # -- websocket fan-out -------------------------------------------------
+    def has_capacity(self):
+        with self._clients_lock:
+            return len(self.clients) < self.max_ws_clients
+
     def add_client(self, ws):
         with self._clients_lock:
             if len(self.clients) >= self.max_ws_clients:
@@ -441,7 +447,19 @@ def _make_handler(agent_server):
             if not WebSocket.handshake(self.connection, self.headers):
                 return self._send_json({"ok": False, "error": "bad handshake"}, 400)
 
-            ws = WebSocket(self.connection, max_frame_size=agent_server.ws_max_frame_bytes)
+            ws = WebSocket(
+                self.connection,
+                max_frame_size=agent_server.ws_max_frame_bytes,
+                max_queue_messages=agent_server.ws_send_queue_max,
+                max_queue_bytes=agent_server.ws_send_queue_max_bytes,
+            )
+            if not agent_server.has_capacity():
+                ws.close(1013, "too many websocket clients")
+                return
+            # P2-MED-01: enqueue hello before joining the broadcast set. The
+            # per-client queue preserves order, so serial:data can never be
+            # delivered ahead of hello.
+            ws.send_text(json.dumps({"type": "hello", "result": agent_server.agent.status()}))
             if not agent_server.add_client(ws):
                 ws.close(1013, "too many websocket clients")
                 return
@@ -449,7 +467,6 @@ def _make_handler(agent_server):
             LOG.info("websocket client connected: %s", self._client_ip())
             deadline = time.monotonic() + agent_server.ws_max_duration
             try:
-                ws.send_text(json.dumps({"type": "hello", "result": agent_server.agent.status()}))
                 while True:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:

@@ -24,8 +24,8 @@ const STATUS_FIXTURE = {
   BackendState: 'Running',
   MagicDNSSuffix: 'tailf91629.ts.net',
   Self: {
-    HostName: 'mac-studio',
-    DNSName: 'mac-studio.tailf91629.ts.net.',
+    HostName: 'studio-host',
+    DNSName: 'studio-host.tailf91629.ts.net.',
     TailscaleIPs: [HOST_A],
     Online: true,
     OS: 'macOS',
@@ -62,7 +62,7 @@ describe('tailnet discovery (manual + local tailscale status --json)', () => {
     expect(r.backendState).toBe('Running');
     expect(r.running).toBe(true);
     expect(r.magicDnsSuffix).toBe('tailf91629.ts.net');
-    expect(r.self.hostname).toBe('mac-studio');
+    expect(r.self.hostname).toBe('studio-host');
     expect(r.peers.length).toBe(2); // invalid "evil" peer dropped
     expect(r.peers[0]).toMatchObject({
       hostname: 'tower',
@@ -253,6 +253,14 @@ describe('control-plane wiring and local-only trust ops', () => {
     expect(MAIN).toContain("enum: ['local', 'tcp', 'agent']");
     expect(MAIN).toContain("name: 'serial_status'");
     expect(MAIN).toContain("case 'serial_status':");
+    // P2-MED-04: all serial write entry points go through the awaitable helper
+    // so network transport write failures reach IPC/Control/WebBridge/MCP.
+    expect(MAIN).toContain('async function writeSerialData');
+    expect(MAIN).toContain('info.port.writeAsync(payload)');
+    expect((MAIN.match(/writeSerialData\(/g) || []).length).toBeGreaterThanOrEqual(5);
+    expect(MAIN).not.toMatch(/port\.write\(encodeSerialOutbound/);
+    // P2-BLK-01: status exposes both requested alias and Agent-reported device.
+    expect(MAIN).toContain('requestedDevice: fields.requestedDevice || info.requestedDevice || null');
   });
 
   it('preload and webAPI expose status/state/pairing APIs (no UI component edits required)', () => {

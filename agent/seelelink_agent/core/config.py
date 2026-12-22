@@ -42,6 +42,8 @@ DEFAULT_CONFIG = {
     "ws_max_duration": 3600.0,
     "max_connection_seconds": 3600.0,
     "ws_max_frame_bytes": 1024 * 1024,
+    "ws_send_queue_max": 256,
+    "ws_send_queue_max_bytes": 1024 * 1024,
     "http_max_body": 32 * 1024 * 1024,
     "rate_limit_per_second": 20.0,
     "rate_limit_burst": 60.0,
@@ -79,7 +81,7 @@ DEFAULT_CONFIG = {
 
 _INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height", "ftp_port",
              "usb_net_prefix", "max_connections", "max_ws_clients", "ws_max_frame_bytes",
-             "http_max_body", "serial_max_refs"}
+             "ws_send_queue_max", "ws_send_queue_max_bytes", "http_max_body", "serial_max_refs"}
 _FLOAT_KEYS = {"discovery_interval", "http_read_timeout", "ws_idle_timeout", "ws_max_duration",
                "max_connection_seconds", "rate_limit_per_second", "rate_limit_burst",
                "ws_rate_limit_per_second", "ws_rate_limit_burst", "tls_handshake_timeout",
