@@ -37,7 +37,7 @@
 
 ```bash
 cd agent
-sudo ./install.sh --name my-device --token <token>
+sudo ./install.sh --name my-device   # token 自动生成到 /etc/seelelink-agent/config.json (0600)
 ```
 
 详见 [agent/README.md](agent/README.md)。

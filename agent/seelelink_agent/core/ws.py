@@ -3,6 +3,10 @@
 Only what the agent needs: handshake, text/binary frames, ping/pong and
 close.  No extensions, no fragmentation reassembly beyond what browsers and
 the SeeleLink client send (single-frame messages).
+
+Frames larger than ``max_frame_size`` are rejected before any payload is
+allocated, so a hostile client cannot exhaust agent memory with an oversized
+length header.
 """
 
 import base64
@@ -20,6 +24,8 @@ OP_CLOSE = 0x8
 OP_PING = 0x9
 OP_PONG = 0xA
 
+DEFAULT_MAX_FRAME_SIZE = 1024 * 1024
+
 
 def accept_key(key):
     digest = hashlib.sha1((key + GUID).encode("ascii")).digest()
@@ -27,8 +33,9 @@ def accept_key(key):
 
 
 class WebSocket:
-    def __init__(self, sock):
+    def __init__(self, sock, max_frame_size=DEFAULT_MAX_FRAME_SIZE):
         self.sock = sock
+        self.max_frame_size = int(max_frame_size)
         self._send_lock = threading.Lock()
         self.closed = False
 
@@ -58,7 +65,7 @@ class WebSocket:
         return bytes(buf)
 
     def recv(self):
-        """Return (opcode, payload) or None when the peer is gone."""
+        """Return (opcode, payload) or None when the peer is gone/closed."""
         if self.closed:
             return None
         header = self._recv_exact(2)
@@ -78,6 +85,14 @@ class WebSocket:
             if ext is None:
                 return None
             length = struct.unpack(">Q", ext)[0]
+
+        is_control = opcode >= 0x8
+        if is_control and length > 125:
+            self.close(1002, "control frame too large")
+            return None
+        if length > self.max_frame_size:
+            self.close(1009, "frame too large")
+            return None
 
         mask = self._recv_exact(4) if masked else b"\x00\x00\x00\x00"
         if mask is None:
@@ -120,14 +135,16 @@ class WebSocket:
     def send_binary(self, data):
         self.send(data, OP_BINARY)
 
-    def close(self):
+    def close(self, code=1000, reason=""):
         if self.closed:
             return
+        self.closed = True
+        payload = struct.pack(">H", int(code)) + reason.encode("utf-8")[:123]
         try:
-            self.sock.sendall(self._frame(b"", OP_CLOSE))
+            with self._send_lock:
+                self.sock.sendall(self._frame(payload, OP_CLOSE))
         except OSError:
             pass
-        self.closed = True
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:

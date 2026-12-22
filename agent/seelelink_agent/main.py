@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import socket
+import stat
 import sys
 import time
 
@@ -14,6 +15,7 @@ from .core.auth import Auth
 from .core.config import load_config, setup_logging
 from .core.discovery import DiscoveryBeacon
 from .core.registry import Registry
+from .core.security import ConfigError, ensure_not_root, validate_security
 from .core.server import AgentServer
 
 from .backends.display.x3_fb import X3FbDisplay
@@ -38,10 +40,11 @@ BACKEND_CLASSES = [
 class Agent:
     def __init__(self, config):
         self.config = config
+        validate_security(config)
         self.started_at = time.time()
         self.auth = Auth(
             token=config.get("token"),
-            allow_remote_without_token=bool(config.get("allow_remote_without_token", True)),
+            allow_remote_without_token=bool(config.get("allow_remote_without_token", False)),
         )
         self.registry = Registry(config, BACKEND_CLASSES, publisher=self.broadcast)
         self.server = AgentServer(self, config, self.auth)
@@ -111,15 +114,40 @@ class Agent:
         LOG.debug("binary frame from %s: %d bytes", ws, len(payload))
 
 
+def load_token_file(path):
+    """Read a shared secret from a 0600/0400 file without echoing it."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        raise ConfigError("token file not found: %s" % path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ConfigError("token file is not a regular file: %s" % path)
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        raise ConfigError("token file %s is accessible by group/others; chmod 600 it" % path)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            token = handle.read().strip()
+    except OSError:
+        raise ConfigError("cannot read token file: %s" % path)
+    if not token:
+        raise ConfigError("token file is empty: %s" % path)
+    return token
+
+
 def parse_args(argv):
-    parser = argparse.ArgumentParser(prog="seelelink-agent", description="SeeleLink device agent")
+    parser = argparse.ArgumentParser(
+        prog="seelelink-agent", description="SeeleLink device agent", allow_abbrev=False
+    )
     parser.add_argument("--config", help="path to config.json")
     parser.add_argument("--name", help="device name advertised on the LAN")
     parser.add_argument("--bind", help="HTTP bind address")
     parser.add_argument("--port", type=int, help="HTTP/WebSocket port")
-    parser.add_argument("--token", help="shared secret for the HTTP API")
+    parser.add_argument("--token-file",
+                        help="read the API token from a 0600 file (preferred over CLI/env)")
     parser.add_argument("--no-discovery", action="store_true", help="disable UDP beacon")
     parser.add_argument("--log-level", help="DEBUG / INFO / WARNING / ERROR")
+    parser.add_argument("--allow-root", action="store_true",
+                        help="explicitly allow running as root (not recommended)")
     parser.add_argument("--print-caps", action="store_true", help="print capabilities and exit")
     parser.add_argument("--version", action="version", version="seelelink-agent " + __version__)
     return parser.parse_args(argv)
@@ -127,18 +155,28 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(argv or sys.argv[1:])
+    try:
+        token = load_token_file(args.token_file) if args.token_file else None
+    except ConfigError as exc:
+        print("seelelink-agent: %s" % exc, file=sys.stderr)
+        return 2
     overrides = {
         "name": args.name,
         "bind": args.bind,
         "port": args.port,
-        "token": args.token,
+        "token": token,
         "log_level": args.log_level,
     }
     if args.no_discovery:
         overrides["discovery"] = False
+    if args.allow_root:
+        overrides["allow_root"] = True
 
     config = load_config(args.config, overrides)
-    setup_logging(config.get("log_level", "INFO"))
+    setup_logging(
+        config.get("log_level", "INFO"),
+        secrets=[config.get("token"), config.get("ftp_password")],
+    )
 
     if args.print_caps:
         registry = Registry(config, BACKEND_CLASSES)
@@ -146,7 +184,13 @@ def main(argv=None):
         registry.stop()
         return 0
 
-    agent = Agent(config)
+    try:
+        ensure_not_root(config)
+        validate_security(config)
+        agent = Agent(config)
+    except ConfigError as exc:
+        LOG.error("startup refused: %s", exc)
+        return 2
 
     def _shutdown(signum, _frame):
         LOG.info("signal %s received", signum)

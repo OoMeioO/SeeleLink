@@ -12,16 +12,39 @@ import logging
 import os
 import sys
 
+from .redact import RedactFilter
+
 LOG = logging.getLogger("seelelink_agent")
 
 DEFAULT_CONFIG = {
     "name": None,                 # advertised device name (default: hostname)
-    "bind": "0.0.0.0",            # HTTP bind address
+    "bind": "127.0.0.1",          # loopback by default; use a tailnet IP or TLS for remote
     "port": 9400,                 # HTTP / WebSocket port
     "discovery": True,            # enable UDP discovery broadcast
     "discovery_port": 9399,
     "discovery_interval": 3.0,    # seconds
-    "token": "",                  # optional shared secret
+    "token": "",                  # shared secret (Authorization: Bearer header only)
+    # Security policy (see core/security.py)
+    "allow_remote_without_token": False,
+    "allow_insecure_plaintext": False,  # explicit opt-in; tailnet bind only
+    "tls_enabled": False,
+    "tls_cert": None,
+    "tls_key": None,
+    "tls_client_ca": None,        # optional: require client certificates signed by this CA
+    "allow_root": False,
+    # Resource limits
+    "max_connections": 32,
+    "max_ws_clients": 8,
+    "http_read_timeout": 15.0,
+    "ws_idle_timeout": 60.0,
+    "ws_max_duration": 3600.0,
+    "max_connection_seconds": 3600.0,
+    "ws_max_frame_bytes": 1024 * 1024,
+    "http_max_body": 32 * 1024 * 1024,
+    "rate_limit_per_second": 20.0,
+    "rate_limit_burst": 60.0,
+    "ws_rate_limit_per_second": 50.0,
+    "ws_rate_limit_burst": 100.0,
     "log_level": "INFO",
     "state_dir": "/var/lib/seelelink-agent",
     # display
@@ -47,9 +70,13 @@ DEFAULT_CONFIG = {
 }
 
 _INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height", "ftp_port",
-             "usb_net_prefix"}
-_FLOAT_KEYS = {"discovery_interval"}
-_BOOL_KEYS = {"discovery", "ftp_enabled", "usb_net"}
+             "usb_net_prefix", "max_connections", "max_ws_clients", "ws_max_frame_bytes",
+             "http_max_body", "serial_max_refs"}
+_FLOAT_KEYS = {"discovery_interval", "http_read_timeout", "ws_idle_timeout", "ws_max_duration",
+               "max_connection_seconds", "rate_limit_per_second", "rate_limit_burst",
+               "ws_rate_limit_per_second", "ws_rate_limit_burst"}
+_BOOL_KEYS = {"discovery", "ftp_enabled", "usb_net", "allow_remote_without_token",
+              "allow_insecure_plaintext", "tls_enabled", "allow_root"}
 
 
 def _coerce(key, value):
@@ -90,9 +117,17 @@ def load_config(path=None, overrides=None):
     return cfg
 
 
-def setup_logging(level="INFO"):
+def setup_logging(level="INFO", secrets=None):
     logging.basicConfig(
         level=getattr(logging, str(level).upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         stream=sys.stdout,
     )
+    redact_filter = RedactFilter(secrets or ())
+    root = logging.getLogger()
+    for handler in root.handlers:
+        handler.filters = [f for f in handler.filters if not isinstance(f, RedactFilter)]
+        handler.addFilter(redact_filter)
+    agent_logger = logging.getLogger("seelelink_agent")
+    agent_logger.filters = [f for f in agent_logger.filters if not isinstance(f, RedactFilter)]
+    agent_logger.addFilter(redact_filter)

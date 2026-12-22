@@ -9,19 +9,102 @@ GET  /ws                   WebSocket: commands in, events out
 
 All commands use the same ``device:<namespace>:<action>`` shape as the
 desktop Control API so the PC side can reuse its dispatcher.
+
+Authentication is ``Authorization: Bearer <token>`` only; query-string tokens
+are rejected.  The server enforces connection/thread caps, read/idle/duration
+timeouts, WebSocket frame size limits, request body limits and per-client
+rate limits.
 """
 
 import json
 import logging
+import socket
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .redact import sanitize_log_line
+from .security import build_ssl_context, validate_security
 from .ws import WebSocket, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT
 
 LOG = logging.getLogger("seelelink_agent.server")
 
-MAX_BODY = 32 * 1024 * 1024  # image uploads over HTTP
+MAX_BODY = 32 * 1024 * 1024  # default image upload limit; override with http_max_body
+
+
+class _BodyError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+class RateLimiter:
+    """Per-client token bucket."""
+
+    def __init__(self, rate, burst):
+        self.rate = max(float(rate), 0.0)
+        self.burst = max(float(burst), 1.0)
+        self._buckets = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key, now=None):
+        if self.rate <= 0:
+            return True
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            tokens, last = self._buckets.get(key, (self.burst, now))
+            tokens = min(self.burst, tokens + max(0.0, now - last) * self.rate)
+            if tokens >= 1.0:
+                self._buckets[key] = (tokens - 1.0, now)
+                if len(self._buckets) > 4096:
+                    cutoff = now - 300.0
+                    self._buckets = {k: v for k, v in self._buckets.items() if v[1] >= cutoff}
+                return True
+            self._buckets[key] = (tokens, now)
+            return False
+
+
+class AgentHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address, handler, max_connections=32):
+        self._slots = threading.BoundedSemaphore(max(1, int(max_connections)))
+        super().__init__(server_address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
+            try:
+                self.close_request(request)
+            except OSError:
+                pass
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            try:
+                self.close_request(request)
+            except OSError:
+                pass
+            raise
+
+    def shutdown_request(self, request):
+        try:
+            super().shutdown_request(request)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request, client_address):
+        LOG.debug("connection error from %s", client_address[0], exc_info=True)
 
 
 class AgentServer:
@@ -29,24 +112,86 @@ class AgentServer:
         self.agent = agent
         self.config = config
         self.auth = auth
+        validate_security(config)
+
+        self.bind = str(config.get("bind") or "127.0.0.1")
+        self.port = int(config.get("port", 9400))
+        self.read_timeout = float(config.get("http_read_timeout", 15.0))
+        self.ws_idle_timeout = float(config.get("ws_idle_timeout", 60.0))
+        self.ws_max_duration = float(config.get("ws_max_duration", 3600.0))
+        self.max_connection_seconds = float(config.get("max_connection_seconds", 3600.0))
+        self.ws_max_frame_bytes = int(config.get("ws_max_frame_bytes", 1024 * 1024))
+        self.http_max_body = int(config.get("http_max_body", MAX_BODY))
+        self.max_ws_clients = int(config.get("max_ws_clients", 8))
+        self.max_connections = int(config.get("max_connections", 32))
+        self.secrets = tuple(
+            str(s) for s in (config.get("token"), config.get("ftp_password")) if s
+        )
+
+        self.rate_limiter = RateLimiter(
+            config.get("rate_limit_per_second", 20.0),
+            config.get("rate_limit_burst", 60.0),
+        )
+        self.ws_limiter = RateLimiter(
+            config.get("ws_rate_limit_per_second", 50.0),
+            config.get("ws_rate_limit_burst", 100.0),
+        )
+
         self.clients = set()
         self._clients_lock = threading.Lock()
-        self._httpd = ThreadingHTTPServer(
-            (config.get("bind", "0.0.0.0"), int(config.get("port", 9400))),
+
+        server_cls = AgentHTTPServer
+        if ":" in self.bind:
+            server_cls = type(
+                "AgentHTTPServerV6",
+                (AgentHTTPServer,),
+                {"address_family": socket.AF_INET6},
+            )
+        self._httpd = server_cls(
+            (self.bind, self.port),
             _make_handler(self),
+            max_connections=self.max_connections,
         )
-        self._httpd.daemon_threads = True
+        self._tls_context = build_ssl_context(config) if config.get("tls_enabled") else None
+        if self._tls_context is not None:
+            self._httpd.socket = self._tls_context.wrap_socket(
+                self._httpd.socket, server_side=True
+            )
         self._thread = None
+
+    @property
+    def address(self):
+        return self._httpd.server_address
+
+    @property
+    def bound_port(self):
+        return self._httpd.server_address[1]
 
     # -- lifecycle ---------------------------------------------------------
     def start(self):
-        self._thread = threading.Thread(target=self._httpd.serve_forever, name="http", daemon=True)
+        self._thread = threading.Thread(
+            target=self._httpd.serve_forever,
+            kwargs={"poll_interval": 0.2},
+            name="http",
+            daemon=True,
+        )
         self._thread.start()
-        LOG.info("agent listening on %s:%s", self.config.get("bind"), self.config.get("port"))
+        LOG.info(
+            "agent listening on %s:%s%s",
+            self.bind,
+            self.bound_port,
+            " (TLS)" if self._tls_context is not None else "",
+        )
 
     def stop(self):
+        if self._thread is not None and self._thread.is_alive():
+            try:
+                self._httpd.shutdown()
+            except Exception:
+                pass
+            self._thread.join(timeout=2.0)
         try:
-            self._httpd.shutdown()
+            self._httpd.server_close()
         except Exception:
             pass
         with self._clients_lock:
@@ -57,7 +202,10 @@ class AgentServer:
     # -- websocket fan-out -------------------------------------------------
     def add_client(self, ws):
         with self._clients_lock:
+            if len(self.clients) >= self.max_ws_clients:
+                return False
             self.clients.add(ws)
+            return True
 
     def remove_client(self, ws):
         with self._clients_lock:
@@ -69,7 +217,8 @@ class AgentServer:
         with self._clients_lock:
             targets = list(self.clients)
         for ws in targets:
-            ws.send_text(message)
+            if not ws.closed:
+                ws.send_text(message)
 
 
 def _make_handler(agent_server):
@@ -77,39 +226,99 @@ def _make_handler(agent_server):
         server_version = "SeeleLinkAgent/0.1"
         protocol_version = "HTTP/1.1"
 
+        # -- lifecycle -----------------------------------------------------
+        def setup(self):
+            try:
+                self.request.settimeout(agent_server.read_timeout)
+            except OSError:
+                pass
+            super().setup()
+            self._conn_started = time.monotonic()
+
         # keep the journal clean, structured logging happens in the agent
         def log_message(self, fmt, *args):
-            LOG.debug("%s - %s", self.client_address[0], fmt % args)
+            try:
+                message = fmt % args
+            except Exception:
+                message = str(fmt)
+            message = sanitize_log_line(message, agent_server.secrets)
+            LOG.debug("%s - %s", self.client_address[0], message)
 
         # -- helpers -------------------------------------------------------
         def _client_ip(self):
             return self.client_address[0]
 
-        def _authorised(self, query):
-            return agent_server.auth.check(self.headers, query, self._client_ip())
+        def _authorised(self, query=None):
+            return agent_server.auth.check(self.headers, self._client_ip(), query)
 
-        def _send_json(self, payload, code=200):
+        def _prepare(self, query):
+            if time.monotonic() - self._conn_started > agent_server.max_connection_seconds:
+                self.close_connection = True
+                self._send_json({"ok": False, "error": "connection duration exceeded"}, 408)
+                return False
+            if not agent_server.rate_limiter.allow(self._client_ip()):
+                self._send_json(
+                    {"ok": False, "error": "rate limit exceeded"},
+                    429,
+                    {"Retry-After": "1"},
+                )
+                return False
+            if "token" in query:
+                self._send_json(
+                    {"ok": False, "error": "query token is not allowed; use Authorization header"},
+                    400,
+                )
+                return False
+            return True
+
+        def _send_json(self, payload, code=200, extra_headers=None):
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                for key, value in (extra_headers or {}).items():
+                    self.send_header(key, value)
+                self.end_headers()
+                self.wfile.write(body)
+            except OSError:
+                self.close_connection = True
 
         def _read_json(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            if length <= 0:
+            if self.headers.get("Transfer-Encoding"):
+                raise _BodyError("chunked request bodies are not supported", 400)
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length or 0)
+            except (TypeError, ValueError):
+                raise _BodyError("invalid Content-Length", 400)
+            if length < 0:
+                raise _BodyError("invalid Content-Length", 400)
+            if length == 0:
                 return {}
-            if length > MAX_BODY:
-                raise ValueError("body too large")
-            raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+            if length > agent_server.http_max_body:
+                raise _BodyError("body too large", 413)
+            chunks = bytearray()
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65536))
+                if not chunk:
+                    raise _BodyError("incomplete body", 400)
+                chunks.extend(chunk)
+                remaining -= len(chunk)
+            try:
+                return json.loads(bytes(chunks).decode("utf-8"))
+            except Exception:
+                raise _BodyError("invalid json", 400)
 
         # -- routing -------------------------------------------------------
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
-            query = urllib.parse.parse_qs(parsed.query)
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if not self._prepare(query):
+                return
             if parsed.path == "/ws":
                 return self._handle_ws(query)
             if parsed.path in ("/api/status", "/api/caps", "/"):
@@ -124,18 +333,33 @@ def _make_handler(agent_server):
 
         def do_POST(self):
             parsed = urllib.parse.urlparse(self.path)
-            query = urllib.parse.parse_qs(parsed.query)
+            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if not self._prepare(query):
+                return
             if not self._authorised(query):
                 return self._send_json({"ok": False, "error": "unauthorized"}, 401)
             if parsed.path != "/api/command":
                 return self._send_json({"ok": False, "error": "not found"}, 404)
             try:
                 body = self._read_json()
-            except Exception as exc:
-                return self._send_json({"ok": False, "error": "bad request: %s" % exc}, 400)
+            except _BodyError as exc:
+                if exc.status == 413:
+                    self.close_connection = True
+                return self._send_json({"ok": False, "error": str(exc)}, exc.status)
+            except Exception:
+                LOG.debug("request body read failed", exc_info=True)
+                return self._send_json({"ok": False, "error": "bad request"}, 400)
+            if not isinstance(body, dict):
+                return self._send_json({"ok": False, "error": "bad request"}, 400)
             cmd = body.get("cmd") or ""
             args = body.get("args") or {}
-            result = agent_server.agent.dispatch(cmd, args)
+            try:
+                result = agent_server.agent.dispatch(cmd, args)
+            except Exception:
+                LOG.exception("command dispatch failed")
+                return self._send_json({"ok": False, "error": "internal error"}, 500)
+            if not isinstance(result, dict):
+                result = {"ok": True, "result": result}
             return self._send_json(result)
 
         # -- websocket -----------------------------------------------------
@@ -147,13 +371,32 @@ def _make_handler(agent_server):
             if not WebSocket.handshake(self.connection, self.headers):
                 return self._send_json({"ok": False, "error": "bad handshake"}, 400)
 
-            ws = WebSocket(self.connection)
-            agent_server.add_client(ws)
+            ws = WebSocket(self.connection, max_frame_size=agent_server.ws_max_frame_bytes)
+            if not agent_server.add_client(ws):
+                ws.close(1013, "too many websocket clients")
+                return
             LOG.info("websocket client connected: %s", self._client_ip())
+            deadline = time.monotonic() + agent_server.ws_max_duration
             try:
                 ws.send_text(json.dumps({"type": "hello", "result": agent_server.agent.status()}))
                 while True:
-                    frame = ws.recv()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        ws.close(1001, "session duration limit")
+                        break
+                    try:
+                        self.connection.settimeout(
+                            max(0.05, min(agent_server.ws_idle_timeout, remaining))
+                        )
+                    except OSError:
+                        break
+                    try:
+                        frame = ws.recv()
+                    except socket.timeout:
+                        ws.close(1001, "idle timeout")
+                        break
+                    except OSError:
+                        break
                     if frame is None:
                         break
                     opcode, payload = frame
@@ -162,15 +405,30 @@ def _make_handler(agent_server):
                     if opcode == OP_PING:
                         ws.send(payload, OP_PONG)
                         continue
+                    if opcode == OP_PONG:
+                        continue
                     if opcode == OP_TEXT:
+                        if not agent_server.ws_limiter.allow(self._client_ip()):
+                            ws.send_text(json.dumps({"ok": False, "error": "rate limit exceeded"}))
+                            ws.close(1008, "rate limit exceeded")
+                            break
                         try:
                             msg = json.loads(payload.decode("utf-8"))
                         except Exception:
                             ws.send_text(json.dumps({"ok": False, "error": "bad json"}))
                             continue
+                        if not isinstance(msg, dict):
+                            ws.send_text(json.dumps({"ok": False, "error": "bad json"}))
+                            continue
                         cmd = msg.get("cmd") or ""
                         args = msg.get("args") or {}
-                        reply = agent_server.agent.dispatch(cmd, args)
+                        try:
+                            reply = agent_server.agent.dispatch(cmd, args)
+                        except Exception:
+                            LOG.exception("command dispatch failed")
+                            reply = {"ok": False, "error": "internal error"}
+                        if not isinstance(reply, dict):
+                            reply = {"ok": True, "result": reply}
                         reply.setdefault("id", msg.get("id"))
                         ws.send_text(json.dumps(reply, ensure_ascii=False))
                     else:
