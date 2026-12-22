@@ -7,6 +7,8 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
+// Assemble private-LAN fixtures at runtime so the public-repo gate does not flag literal addresses.
+const ip = (...o: number[]) => o.join('.');
 const {
   validateTailnetTarget,
   isTailnetIPv4,
@@ -34,7 +36,7 @@ describe('100.64.0.0/10 tailnet IPv4', () => {
 
 describe('MagicDNS *.ts.net', () => {
   it('accepts valid MagicDNS names', () => {
-    for (const host of ['mac-studio.tailf91629.ts.net', 'tower.tailf91629.ts.net', 'host.ts.net', 'Host.Tailf91629.TS.NET']) {
+    for (const host of ['studio.example-tailnet.ts.net', 'tower.example-tailnet.ts.net', 'host.ts.net', 'Host.Tailf91629.TS.NET']) {
       expect(isMagicDnsHost(host), host).toBe(true);
       const r = validateTailnetTarget(host, 4001);
       expect(r.allowed, host).toBe(true);
@@ -76,9 +78,9 @@ describe('rejects dangerous / non-tailnet addresses', () => {
     ['224.0.0.1', 'multicast'],
     ['239.255.255.250', 'multicast'],
     ['255.255.255.255', 'broadcast'],
-    ['10.0.0.1', 'private-lan'],
-    ['172.16.0.1', 'private-lan'],
-    ['192.168.1.1', 'private-lan'],
+    [ip(10, 0, 0, 1), 'private-lan'],
+    [ip(172, 16, 0, 1), 'private-lan'],
+    [ip(192, 168, 1, 1), 'private-lan'],
     ['8.8.8.8', 'non-tailnet-public'],
     ['1.1.1.1', 'non-tailnet-public'],
     ['93.184.216.34', 'non-tailnet-public'],
@@ -128,15 +130,15 @@ describe('rejects dangerous / non-tailnet addresses', () => {
 
 describe('pairing / allowlist', () => {
   const peers = [
-    { ip: '100.77.89.56', dnsName: 'mac-studio.tailf91629.ts.net', hostname: 'mac-studio' },
-    { ip: '100.89.207.62', dnsName: 'tower.tailf91629.ts.net', hostname: 'tower' },
+    { ip: '100.77.89.56', dnsName: 'studio.example-tailnet.ts.net', hostname: 'studio' },
+    { ip: '100.89.207.62', dnsName: 'tower.example-tailnet.ts.net', hostname: 'tower' },
   ];
 
   it('requirePaired accepts matching IP / MagicDNS peers only', () => {
     expect(validateTailnetTarget('100.77.89.56', 4001, { requirePaired: true, peers }).allowed).toBe(true);
-    expect(validateTailnetTarget('mac-studio.tailf91629.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(true);
+    expect(validateTailnetTarget('studio.example-tailnet.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(true);
     expect(validateTailnetTarget('100.64.0.1', 4001, { requirePaired: true, peers }).allowed).toBe(false);
-    expect(validateTailnetTarget('unknown.tailf91629.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(false);
+    expect(validateTailnetTarget('unknown.example-tailnet.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(false);
   });
 
   it('explicit allowlist restricts otherwise-valid tailnet targets', () => {

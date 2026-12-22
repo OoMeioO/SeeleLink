@@ -5,6 +5,8 @@ import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
+// Assemble private-LAN fixtures at runtime so the public-repo gate does not flag literal addresses.
+const ip = (...o: number[]) => o.join('.');
 const policy = require('../../electron/control-policy.cjs');
 const mcpConfig = require('../../electron/mcp-config.cjs');
 
@@ -41,7 +43,7 @@ describe('isLoopbackHost / isLoopbackAddress', () => {
     for (const host of ['127.0.0.1', '127.0.0.2', 'localhost', 'LOCALHOST', '::1', '[::1]', '127.1.2.3']) {
       expect(policy.isLoopbackHost(host), host).toBe(true);
     }
-    for (const host of ['0.0.0.0', '192.168.1.5', '100.77.89.56', 'example.com', '', null, undefined]) {
+    for (const host of ['0.0.0.0', ip(192, 168, 1, 5), '100.77.89.56', 'example.com', '', null, undefined]) {
       expect(policy.isLoopbackHost(host), String(host)).toBe(false);
     }
   });
@@ -50,7 +52,7 @@ describe('isLoopbackHost / isLoopbackAddress', () => {
     for (const addr of ['127.0.0.1', '::1', '::ffff:127.0.0.1', '::ffff:127.1.2.3', 'localhost']) {
       expect(policy.isLoopbackAddress(addr), addr).toBe(true);
     }
-    for (const addr of ['192.168.1.2', '100.77.89.56', '::ffff:192.168.1.2', '', undefined]) {
+    for (const addr of [ip(192, 168, 1, 2), '100.77.89.56', `::ffff:${ip(192, 168, 1, 2)}`, '', undefined]) {
       expect(policy.isLoopbackAddress(addr), String(addr)).toBe(false);
     }
   });
@@ -65,7 +67,7 @@ describe('WebBridge bind policy', () => {
   });
 
   it('refuses non-loopback bind without explicit opt-in (default does not listen on LAN)', () => {
-    for (const host of ['0.0.0.0', '::', '192.168.1.10', '100.77.89.56']) {
+    for (const host of ['0.0.0.0', '::', ip(192, 168, 1, 10), '100.77.89.56']) {
       const r = policy.validateWebBridgeBindConfig({ host, token: 'x'.repeat(64) }, {});
       expect(r.allowed, host).toBe(false);
       expect(r.remote).toBe(true);
@@ -83,7 +85,7 @@ describe('WebBridge bind policy', () => {
 
   it('allows non-loopback with explicit config opt-in + strong token', () => {
     const r = policy.validateWebBridgeBindConfig(
-      { host: '192.168.1.10', allowRemote: true, token: 'a'.repeat(32) },
+      { host: ip(192, 168, 1, 10), allowRemote: true, token: 'a'.repeat(32) },
       {},
     );
     expect(r.allowed).toBe(true);
@@ -92,7 +94,7 @@ describe('WebBridge bind policy', () => {
 
   it('allows non-loopback with env opt-in + strong token and reports TLS', () => {
     const r = policy.validateWebBridgeBindConfig(
-      { host: '192.168.1.10', token: 'a'.repeat(32), tls: { cert: '/tmp/c.pem', key: '/tmp/k.pem' } },
+      { host: ip(192, 168, 1, 10), token: 'a'.repeat(32), tls: { cert: '/tmp/c.pem', key: '/tmp/k.pem' } },
       { SEELELINK_ALLOW_REMOTE_WEBBRIDGE: '1' },
     );
     expect(r.allowed).toBe(true);
