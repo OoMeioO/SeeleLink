@@ -126,6 +126,48 @@ describe('redactText (D-01 sink redaction)', () => {
     expect(redactText(JSON.stringify({ a: JSON.stringify([{ data: SENTINEL }]) }))).not.toContain(SENTINEL);
   });
 
+  it('redacts R4 non-JSON literals, trailing commas and 17+ stringify layers', () => {
+    let deep17: unknown = { data: SENTINEL };
+    for (let i = 0; i < 17; i++) deep17 = JSON.stringify(deep17);
+    const cases = [
+      `log: {'data':{'nested':'${SENTINEL}'}}`,
+      `log: {data:{nested:'${SENTINEL}'}}`,
+      `log: {"data":{"nested":"${SENTINEL}"},}`,
+      `log: [{'data':'${SENTINEL}'},]`,
+      `log: ${deep17}`,
+    ];
+    for (const s of cases) {
+      expect(redactText(s), s).not.toContain(SENTINEL);
+    }
+    expect(formatMcpToolCall('x', { foo: deep17 })).not.toContain(SENTINEL);
+    // Plain bracket log text is not mistaken for JSON.
+    expect(redactText('[exec:adb] args:')).toBe('[exec:adb] args:');
+  });
+
+  it('never throws or goes quadratic on unmatched brackets / deep arrays (R4-NEW-01)', () => {
+    const brackets = '{'.repeat(32000);
+    const t0 = performance.now();
+    const out = redactText(brackets);
+    const elapsed = performance.now() - t0;
+    expect(typeof out).toBe('string');
+    expect(elapsed).toBeLessThan(1000);
+    expect(() => formatMcpToolCall('x', { foo: brackets })).not.toThrow();
+
+    const deepArr = '['.repeat(2000) + '"x"' + ']'.repeat(2000);
+    expect(() => redactText(deepArr)).not.toThrow();
+    expect(() => formatLogArgs(['[exec:adb] args:', deepArr])).not.toThrow();
+    const deepSecret = '['.repeat(2000) + JSON.stringify({ data: SENTINEL }) + ']'.repeat(2000);
+    const red = redactText(deepSecret);
+    expect(red).not.toContain(SENTINEL);
+    expect(formatLogArgs(['[exec:adb] args:', deepSecret])).not.toContain(SENTINEL);
+
+    // Pathological matched-but-malformed nesting also terminates quickly.
+    const malformed = '{'.repeat(32000) + '}'.repeat(32000);
+    const t1 = performance.now();
+    expect(typeof redactText(malformed)).toBe('string');
+    expect(performance.now() - t1).toBeLessThan(1000);
+  });
+
   it('redacts PEM private key blocks', () => {
     const pem = `-----BEGIN RSA PRIVATE KEY-----\n${SENTINEL}\n-----END RSA PRIVATE KEY-----`;
     const out = redactText(`key: ${pem}`);

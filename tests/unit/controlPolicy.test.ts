@@ -204,6 +204,31 @@ describe('WebBridge per-action policy', () => {
     expect(policy.canClaimConnection({ connId: '', clientId: 1, ownedByClient: owned }).allowed).toBe(false);
   });
 
+  it('claimConnection atomically reserves connId and rejects concurrent claims (R2-05/R4)', () => {
+    const owned = new Map<string, number>();
+    const active = new Set<string>();
+    const first = policy.claimConnection({ connId: 'c1', clientId: 1, ownedByClient: owned, activeConnections: active });
+    expect(first.allowed).toBe(true);
+    expect(owned.get('c1')).toBe(1);
+    const other = policy.claimConnection({ connId: 'c1', clientId: 2, ownedByClient: owned, activeConnections: active });
+    expect(other.allowed).toBe(false);
+    expect(other.error).toMatch(/owned by another client/i);
+    expect(owned.get('c1')).toBe(1);
+    const duplicateSameClient = policy.claimConnection({ connId: 'c1', clientId: 1, ownedByClient: owned, activeConnections: active });
+    expect(duplicateSameClient.allowed).toBe(false);
+    expect(duplicateSameClient.error).toMatch(/already claimed/i);
+    // Rollback after a failed connect allows another client to claim.
+    owned.delete('c1');
+    const retry = policy.claimConnection({ connId: 'c1', clientId: 2, ownedByClient: owned, activeConnections: active });
+    expect(retry.allowed).toBe(true);
+    expect(owned.get('c1')).toBe(2);
+    // Active connection map conflict is rejected without reserving.
+    const activeSet = new Set(['c2']);
+    const activeConflict = policy.claimConnection({ connId: 'c2', clientId: 1, ownedByClient: owned, activeConnections: activeSet });
+    expect(activeConflict.allowed).toBe(false);
+    expect(owned.has('c2')).toBe(false);
+  });
+
   it('denies serial:release even when the legacy data.cmd carries it', () => {
     const r = policy.authorizeWebBridgeInvoke({ action: 'serial:list', cmd: 'serial:release', data: {} });
     expect(r.allowed).toBe(false);
