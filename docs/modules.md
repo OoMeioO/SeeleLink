@@ -19,7 +19,8 @@
 | MCP Server | HTTP+SSE 服务器（端口 9381，162 个工具） |
 | 设备 Agent 客户端 | `electron/device-ipc.cjs`：UDP 9399 发现、HTTP 9400 命令、WebSocket 事件 |
 | 控制面暴露/权限策略 | `electron/control-policy.cjs`：WebBridge/Control API 默认回环、远程 opt-in+强 token、per-action 拒绝表与 WebBridge 连接所有权、`serial:release` 仅本地 |
-| Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单；`resolveTailnetTarget` 解析一次并校验所有解析地址后固定 IP 连接（防 DNS 重绑定）；默认 `requirePaired:true` |
+| Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` + IPv6 ULA `fd7a:115c:a1e0::/48` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单；`resolveTailnetTarget` 解析一次并校验所有解析地址后固定 IP 连接（防 DNS 重绑定，peer 需 `ip`/`addresses` 固定）；默认 `requirePaired:true` |
+| LAN Device 策略 | `electron/lan-policy.cjs`：既有 LAN DevicePage 需 `device.allowLocalNetwork:true` + `device.lanAllowlist` 显式信任；仅私网 LAN IPv4，拒绝 loopback/link-local/云元数据/公网；主机名解析后固定 IP |
 | 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket）+ `serial:connect` payload 规范化（旧 payload 默认 local）；本地 `lock:true` 申请 OS 独占 |
 | 串口仲裁/共享 | `electron/serial-arbiter.cjs`（端口别名规范化、Serial/IR/probe 租约、不同波特率拒绝）、`electron/serial-hub.cjs`（每端口单套监听器按活跃 connId 分发 + generation 防迟到事件） |
 | Android 网络辅助 | `electron/android-network.cjs`：`findLocalIpForTarget` 纯函数（IPC/Control API 共用） |

@@ -40,6 +40,8 @@ type DeviceContextValue = {
   refreshStatus: () => Promise<void>;
   refreshDiscovery: () => Promise<void>;
   notify: (ok: boolean, text: string) => void;
+  trustedHosts: string[];
+  pairDevice: (host: string, port?: number) => Promise<any>;
 };
 
 const DeviceContext = createContext<DeviceContextValue | null>(null);
@@ -69,6 +71,7 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
   // once and removed.
   const [token, setToken] = useState('');
   const [hasStoredToken, setHasStoredToken] = useState(false);
+  const [trustedHosts, setTrustedHosts] = useState<string[]>([]);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   const openTabsRef = useRef<Device[]>([]);
@@ -97,6 +100,29 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
     window.setTimeout(() => setToast(null), 3500);
   }, []);
 
+  const pairDevice = useCallback(async (host: string, port?: number) => {
+    const api: any = (window as any).electronAPI;
+    if (!api?.devicePair) {
+      notify(false, '仅桌面端支持添加/信任局域网设备');
+      return { ok: false, error: 'unsupported' };
+    }
+    const r = await api.devicePair({ host, port });
+    if (r?.ok) {
+      setTrustedHosts(r.lanAllowlist || []);
+      const h = String(host || '').trim();
+      const p = Number(port) || 9400;
+      setDevices((prev) => {
+        const key = `${h}:${p}`;
+        if (prev.some((x) => x.key === key)) return prev;
+        return [...prev, { key, host: h, port: p, name: h, caps: [], auth: false, version: '' }];
+      });
+      notify(true, `已信任 ${h}`);
+    } else {
+      notify(false, r?.error || '添加失败');
+    }
+    return r;
+  }, [notify]);
+
   useEffect(() => {
     const api: any = (window as any).electronAPI;
     let legacy = '';
@@ -117,6 +143,10 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
       try {
         const st = await api?.deviceTokenStatus?.();
         if (st?.ok) setHasStoredToken(!!st.hasToken);
+      } catch { /* ignore */ }
+      try {
+        const trusted = await api?.deviceTrustedList?.();
+        if (trusted?.ok) setTrustedHosts(trusted.lanAllowlist || []);
       } catch { /* ignore */ }
     })();
   }, []);
@@ -290,11 +320,13 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
       refreshStatus,
       refreshDiscovery,
       notify,
+      trustedHosts,
+      pairDevice,
     }),
     [
       devices, openTabs, activeKey, selected, token, connectedMap, statusMap,
       statusOf, connectedOf, connect, activateTab, closeTab, refreshStatus,
-      refreshDiscovery, notify,
+      refreshDiscovery, notify, trustedHosts, pairDevice,
     ],
   );
 

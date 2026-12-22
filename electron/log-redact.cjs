@@ -14,22 +14,22 @@ const SENSITIVE_KEY_RE = /^(token|password|passwd|passphrase|secret|authorizatio
 
 const REDACTED = '***';
 
-function redact(value, seen = new WeakSet()) {
+function redact(value, seen = new WeakSet(), depth = 0) {
   if (Array.isArray(value)) {
     if (seen.has(value)) return '[Circular]';
     seen.add(value);
-    return value.map((v) => redact(v, seen));
+    return value.map((v) => redact(v, seen, depth));
   }
   if (value && typeof value === 'object') {
     if (seen.has(value)) return '[Circular]';
     seen.add(value);
     const out = {};
     for (const [key, val] of Object.entries(value)) {
-      out[key] = SENSITIVE_KEY_RE.test(key) ? REDACTED : redact(val, seen);
+      out[key] = SENSITIVE_KEY_RE.test(key) ? REDACTED : redact(val, seen, depth);
     }
     return out;
   }
-  if (typeof value === 'string') return redactText(value);
+  if (typeof value === 'string') return redactText(value, depth + 1);
   return value;
 }
 
@@ -56,9 +56,23 @@ function formatMcpToolCall(name, args) {
  *   - Authorization: Bearer/Basic headers and bare Bearer tokens
  *   - JSON / key=value / key: value pairs for token/password/secret/etc.
  */
-function redactText(input) {
+function redactText(input, depth = 0) {
   if (input === undefined || input === null) return input;
   let s = typeof input === 'string' ? input : String(input);
+
+  // 0) Structured JSON: parse and recursively redact keys/values. This is
+  //    immune to escaped quotes and nested JSON strings (R2-01).
+  if (depth < 8) {
+    const trimmed = s.trim();
+    if (trimmed.length > 1 && ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          return JSON.stringify(redact(parsed, new WeakSet(), depth + 1));
+        }
+      } catch (e) { /* not pure JSON: fall through to text patterns */ }
+    }
+  }
 
   // 1) PEM private key blocks (RSA/EC/OPENSSH/PKCS8/etc.)
   s = s.replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]');
@@ -79,11 +93,21 @@ function redactText(input) {
   s = s.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi, `$1${REDACTED}`);
   s = s.replace(/\b(Basic\s+)[A-Za-z0-9+/=]{4,}/gi, `$1${REDACTED}`);
 
-  // 5) JSON / quoted key-value pairs: "token":"secret" / "command":"..."
-  const sensitiveKey = 'token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|authorization|devicetoken|device[_-]?token|command|cmd|text|script|query|input|stdin|args|body|content|message';
+  // 5) Quoted key-value pairs (JSON-like): escaped quotes are recognized so
+  //    `"command":"echo \"SENTINEL\""` is fully redacted.
+  const sensitiveKey = 'token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|authorization|devicetoken|device[_-]?token|data|payload|transcript|command|cmd|text|script|query|input|stdin|args|body|content|message';
   s = s.replace(
-    new RegExp(`(["']?(?:${sensitiveKey})["']?\\s*[:=]\\s*)(["'])(?!\\*\\*\\*)([\\s\\S]*?)(\\2)`, 'gi'),
-    (_m, prefix, quote) => `${prefix}${quote}${REDACTED}${quote}`,
+    new RegExp(`(["']?(?:${sensitiveKey})["']?\\s*[:=]\\s*)"((?:\\\\.|[^"\\\\])*)"`, 'gi'),
+    `$1"${REDACTED}"`,
+  );
+  s = s.replace(
+    new RegExp(`(["']?(?:${sensitiveKey})["']?\\s*[:=]\\s*)'((?:\\\\.|[^'\\\\])*)'`, 'gi'),
+    `$1'${REDACTED}'`,
+  );
+  // 5a) Escaped-JSON fragments inside a larger string: \"data\":\"secret\"
+  s = s.replace(
+    new RegExp(`(\\\\"(?:${sensitiveKey})\\\\"\\s*[:=]\\s*)\\\\"((?:\\\\.|[^"\\\\])*?)\\\\"`, 'gi'),
+    `$1\\"${REDACTED}\\"`,
   );
   // 5b) Unquoted values after a sensitive key (no whitespace in value)
   s = s.replace(
@@ -93,13 +117,13 @@ function redactText(input) {
 
   // 6) Unquoted key=value / key: value pairs
   s = s.replace(
-    /(\b(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|devicetoken|device[_-]?token|command|cmd|text|script|query|input|stdin|body|content|message)\s*[:=]\s*)(?!\*\*\*)([^\s,;'"&]+)/gi,
+    new RegExp(`(\\b(?:${sensitiveKey})\\s*[:=]\\s*)(?!\\*\\*\\*)([^\\s,;'"&]+)`, 'gi'),
     `$1${REDACTED}`,
   );
-  // 6b) Free-form command/text/script values may contain spaces: redact the
-  // rest of the line (e.g. `command=echo SENTINEL`, `script: cat ...`).
+  // 6b) Free-form payload/command values may contain spaces: redact the rest
+  // of the line (e.g. `command=echo SENTINEL`, `payload: ...`).
   s = s.replace(
-    /(\b(?:command|cmd|text|script)\s*[:=]\s*)[^\r\n]+/gi,
+    /(\b(?:command|cmd|text|script|payload|transcript)\s*[:=]\s*)[^\r\n]+/gi,
     `$1${REDACTED}`,
   );
 

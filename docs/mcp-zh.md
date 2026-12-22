@@ -65,7 +65,7 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 
 > **凭据/日志**：MCP token、WebBridge token、连接密码、设备 token 使用 Electron `safeStorage` 加密存储（`safe:v1:` blob，`config.yaml` `0600`/目录 `0700`）；`mcp_api_get_config`/`web_bridge_get_config` 仅返回 `tokenSet`/`hasToken`，不返回 token；工具调用日志脱敏 token/password/`data`/`payload`/`command`/`cmd`/`text`/`script`/`query`，URL 查询值统一掩码；会话日志默认只记元数据与长度（`log.transcript:false`）。
 >
-> **Device/扫描**：`device_*` 工具走 tailnet/白名单/配对策略（默认 `requirePaired:true`，拒绝 loopback/link-local/云元数据/私网 LAN/公网；MagicDNS 解析后固定已验证 IP）；`android_scan_network` 默认禁止隐式 `/24` 扫描，需 `targetIp` 或 `allowSubnetScan:true`。
+> **Device/扫描**：`device_*` 工具走 tailnet/白名单/配对策略（默认 `requirePaired:true`，支持双栈 IPv4/IPv6 ULA；MagicDNS 解析后固定已验证 IP，peer 仅 `dnsName` 会被拒绝）；既有 LAN Device Agent 需 `settings.device.allowLocalNetwork:true` + `device.lanAllowlist`（仅私网 LAN IPv4，侧栏可手动添加/信任）；Device Agent 客户端支持 TLS（https/wss + 证书校验/自定义 CA）；`android_scan_network` 默认禁止隐式 `/24` 扫描，需 `targetIp` 或 `allowSubnetScan:true`。
 | `serial_send` | `{id,data,newline?}` | string | 向串口发送数据（同样支持 `transport:'tcp'`） |
 | `serial_disconnect` | `{id}` | — | 断开串口 |
 | `serial_list` | — | `string[]` | 列出本机 COM 端口 |

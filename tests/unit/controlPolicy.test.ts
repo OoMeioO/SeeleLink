@@ -169,19 +169,22 @@ describe('WebBridge per-action policy', () => {
     expect(policy.isWebBridgeActionDenied('serial:list')).toBe(false);
   });
 
-  it('denies the whole MCP control plane over WebBridge (F0-02 cross-channel privilege)', () => {
+  it('denies the whole MCP control plane over WebBridge except read-only config queries (F0-02/R2-07)', () => {
     for (const action of [
-      'mcpApi:getConfig',
       'mcpApi:getCopyConfig',
       'mcpApi:setConfig',
       'mcpApi:restart',
-      'mcpApi:findAvailablePort',
       'mcpApi:futureAction',
     ]) {
       expect(policy.isWebBridgeActionDenied(action), action).toBe(true);
       const r = policy.authorizeWebBridgeInvoke({ action, data: {} });
       expect(r.allowed, action).toBe(false);
       expect(r.error, action).toMatch(/denied/i);
+    }
+    // Read-only non-secret config queries remain available for browser settings.
+    for (const action of ['mcpApi:getConfig', 'mcpApi:findAvailablePort']) {
+      expect(policy.isWebBridgeActionDenied(action), action).toBe(false);
+      expect(policy.authorizeWebBridgeInvoke({ action, data: {} }).allowed, action).toBe(true);
     }
     // Legacy data.cmd form is also denied.
     expect(policy.authorizeWebBridgeInvoke({ action: 'ping', cmd: 'mcpApi:getCopyConfig', data: {} }).allowed).toBe(false);
@@ -253,5 +256,31 @@ describe('WebBridge per-action policy', () => {
     expect(policy.extractConnId('serial:send', ['a', 'data'])).toBe('a');
     expect(policy.extractConnId('serial:send', [{ connId: 'b' }])).toBe('b');
     expect(policy.extractConnId('serial:send', 'c')).toBe('c');
+    expect(policy.extractConnId('android:stream:control', { deviceId: 'd1' })).toBe('d1');
+  });
+
+  it('requires ownership for FTP and Android connection-scoped actions (R2-05)', () => {
+    const owned = new Map([['c1', 1], ['d1', 1]]);
+    for (const action of [
+      'ftp:list', 'ftp:pwd', 'ftp:cwd', 'ftp:mkdir', 'ftp:delete', 'ftp:upload', 'ftp:download', 'ftp:disconnect',
+      'android:disconnect', 'android:screenshot', 'android:hierarchy', 'android:pageinfo', 'android:tap',
+      'android:swipe', 'android:text', 'android:key',
+      'android:stream:start', 'android:stream:stop', 'android:stream:status', 'android:stream:bootstrap', 'android:stream:control',
+    ]) {
+      const payload = action.startsWith('android:stream:') ? { deviceId: 'd1' } : { connId: 'c1' };
+      expect(policy.authorizeWebBridgeInvoke({ action, data: payload, clientId: 1, ownedByClient: owned }).allowed, action).toBe(true);
+      expect(policy.authorizeWebBridgeInvoke({ action, data: payload, clientId: 2, ownedByClient: owned }).allowed, action).toBe(false);
+    }
+  });
+
+  it('strict boolean option parsing and constant-time token compare (R2-06/R2-08)', () => {
+    expect(policy.parseBoolOption('true', false)).toBe(true);
+    expect(policy.parseBoolOption(' FALSE ', true)).toBe(false);
+    expect(policy.parseBoolOption(true, false)).toBe(true);
+    expect(policy.parseBoolOption('yes', true)).toBe(true); // invalid -> safe default
+    expect(policy.timingSafeEqualString('abc', 'abc')).toBe(true);
+    expect(policy.timingSafeEqualString('abc', 'abd')).toBe(false);
+    expect(policy.timingSafeEqualString('abc', 'abcd')).toBe(false);
+    expect(policy.timingSafeEqualString(null, 'abc')).toBe(false);
   });
 });

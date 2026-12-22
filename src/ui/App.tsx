@@ -814,6 +814,8 @@ export default function App() {
   };
   const saveMcpCfg = async () => {
     if (!mcpCfg) return;
+    // R2-07: MCP config mutations are local-IPC only; WebBridge denies mcpApi:setConfig.
+    if (!isElectronShell) { showToast('浏览器模式仅可查看 MCP 配置；保存仅支持桌面端本地设置'); return; }
     const payload: { enabled: boolean; host: string; port: number; token?: string | null } = {
       enabled: mcpCfg.enabled,
       host: mcpCfg.host.trim(),
@@ -848,6 +850,7 @@ export default function App() {
     showToast('MCP Server 已保存并重启');
   };
   const restartMcpCfg = async () => {
+    if (!isElectronShell) { showToast('浏览器模式不支持重启 MCP 服务（仅桌面端本地设置）'); return; }
     const r = await window.electronAPI?.mcpApiRestart?.();
     // Refresh persisted/listening/token state even when the restart fails.
     const c = await window.electronAPI?.mcpApiGetConfig?.();
@@ -879,18 +882,21 @@ export default function App() {
     Number(mcpCfg.port) !== mcpSavedCfg.port ||
     mcpCfg.tokenDirty
   ));
-  const mcpCopyAvailability = mcpSavedCfg
-    ? getCopyConfigAvailability({
-        enabled: mcpSavedCfg.enabled,
-        host: mcpSavedCfg.host,
-        port: mcpSavedCfg.port,
-        tokenSet: mcpSavedCfg.tokenSet,
-        listening: mcpSavedCfg.listening,
-        dirty: mcpDirty,
-      })
-    : { enabled: false as const, reason: 'MCP 配置未加载' };
+  const mcpCopyAvailability = !isElectronShell
+    ? { enabled: false as const, reason: 'Copy Config 仅支持桌面端本地设置（避免跨通道读取 token）' }
+    : mcpSavedCfg
+      ? getCopyConfigAvailability({
+          enabled: mcpSavedCfg.enabled,
+          host: mcpSavedCfg.host,
+          port: mcpSavedCfg.port,
+          tokenSet: mcpSavedCfg.tokenSet,
+          listening: mcpSavedCfg.listening,
+          dirty: mcpDirty,
+        })
+      : { enabled: false as const, reason: 'MCP 配置未加载' };
   const copyMcpConfig = async () => {
     if (!mcpCopyAvailability.enabled) return;
+    if (!isElectronShell) { showToast('Copy Config 仅支持桌面端本地设置'); return; }
     try {
       // Dedicated IPC reads the persisted config (including a token that
       // survived a restart) and returns only the ready-to-paste JSON.
@@ -1296,28 +1302,34 @@ export default function App() {
       <SettingsRow icon={<TerminalSquare size={16} style={{ verticalAlign: 'middle' }} />} label="MCP Server" description="Model Context Protocol 服务(默认 127.0.0.1:9381),OpenClaw / Claude 等经此集成">
         {mcpCfg && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+            {!isElectronShell && (
+              <div data-testid="mcp-browser-readonly-note" style={{ fontSize: 10, color: colors.textTertiary }}>
+                浏览器模式仅可查看 MCP 配置；保存、重启、Token 修改与 Copy Config 仅支持桌面端本地设置。
+              </div>
+            )}
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
-              <input data-testid="mcp-enabled" type="checkbox" checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+              <input data-testid="mcp-enabled" type="checkbox" disabled={!isElectronShell} checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
             </label>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
-              <input data-testid="mcp-host" value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
+              <input data-testid="mcp-host" disabled={!isElectronShell} value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
               <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
-              <input data-testid="mcp-port" value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
-              <button data-testid="mcp-save" onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
-              <button data-testid="mcp-restart" onClick={restartMcpCfg} style={cfgBtnGhost}>重启服务</button>
+              <input data-testid="mcp-port" disabled={!isElectronShell} value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
+              <button data-testid="mcp-save" disabled={!isElectronShell} onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
+              <button data-testid="mcp-restart" disabled={!isElectronShell} onClick={restartMcpCfg} style={cfgBtnGhost}>重启服务</button>
             </div>
             <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>
               <input
                 data-testid="mcp-token"
+                disabled={!isElectronShell}
                 value={mcpCfg.token || ''}
                 onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value, tokenDirty: true })}
                 placeholder={mcpCfg.tokenSet && !mcpCfg.tokenDirty ? '已配置 token（留空保持不变）' : '留空 = 不校验'}
                 style={{ ...cfgInput, flex: 1 }}
               />
               {mcpCfg.tokenSet && (
-                <button type="button" onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={cfgBtnGhost}>清除</button>
+                <button type="button" disabled={!isElectronShell} onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={cfgBtnGhost}>清除</button>
               )}
             </div>
             {mcpCfg.tokenSet && !mcpCfg.tokenDirty && (

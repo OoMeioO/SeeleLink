@@ -379,6 +379,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deviceUnsubscribe: (key) => ipcRenderer.invoke('device:unsubscribe', key),
   deviceTokenStatus: () => ipcRenderer.invoke('device:token:status'),
   deviceTokenSet: (token) => ipcRenderer.invoke('device:token:set', token),
+  deviceTrustedList: () => ipcRenderer.invoke('device:trusted:list'),
+  devicePair: (params) => ipcRenderer.invoke('device:pair', params),
+  deviceUnpair: (params) => ipcRenderer.invoke('device:unpair', params),
   onDeviceFound: (callback) => {
     const ch = 'device:found';
     ipcRenderer.removeAllListeners(ch);

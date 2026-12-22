@@ -13,6 +13,7 @@ const {
   validateTailnetTarget,
   resolveTailnetTarget,
   isTailnetIPv4,
+  isTailnetIPv6,
   isMagicDnsHost,
 } = require('../../electron/tailnet-policy.cjs');
 
@@ -166,6 +167,61 @@ describe('DNS resolution pinning (F0-09)', () => {
     });
     expect(r.allowed).toBe(false);
     expect(r.reason).toBe('resolved-address-rejected');
+  });
+
+  it('supports dual-stack MagicDNS (IPv4 100.64/10 + tailnet IPv6 ULA fd7a:115c:a1e0::/48) (R2-06)', async () => {
+    const v6 = 'fd7a:115c:a1e0::1';
+    expect(validateTailnetTarget(v6, 4001).allowed).toBe(true);
+    expect(validateTailnetTarget(`[${v6}]`, 4001).allowed).toBe(true);
+    const dual = await resolveTailnetTarget(magic, 4001, {
+      lookup: async () => [
+        { address: '100.89.207.62', family: 4 },
+        { address: v6, family: 6 },
+      ],
+    });
+    expect(dual.allowed).toBe(true);
+    expect(dual.resolvedAddresses).toEqual(['100.89.207.62', v6]);
+    expect(dual.connectHost).toBe('100.89.207.62');
+
+    const v6only = await resolveTailnetTarget(magic, 4001, {
+      lookup: async () => [{ address: v6, family: 6 }],
+    });
+    expect(v6only.allowed).toBe(true);
+    expect(v6only.connectHost).toBe(v6);
+
+    // Non-tailnet IPv6 / metadata remain rejected.
+    for (const bad of ['2001:db8::1', 'fd00:ec2::254', 'fe80::1', '::1']) {
+      expect(validateTailnetTarget(bad, 4001).allowed, bad).toBe(false);
+    }
+  });
+
+  it('peer with only dnsName cannot pin DNS and is rejected; addresses/ip pin the result (R2-06)', async () => {
+    const dnsOnly = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true,
+      peers: [{ dnsName: magic }],
+      lookup: async () => [{ address: '100.64.0.99', family: 4 }],
+    });
+    expect(dnsOnly.allowed).toBe(false);
+    expect(dnsOnly.reason).toBe('peer-address-missing');
+
+    const withAddresses = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true,
+      peers: [{ dnsName: magic, addresses: ['100.89.207.62', 'fd7a:115c:a1e0::1'] }],
+      lookup: async () => [
+        { address: '100.89.207.62', family: 4 },
+        { address: 'fd7a:115c:a1e0::1', family: 6 },
+      ],
+    });
+    expect(withAddresses.allowed).toBe(true);
+    expect(withAddresses.connectHost).toBe('100.89.207.62');
+
+    const wrong = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true,
+      peers: [{ dnsName: magic, addresses: ['100.89.207.62'] }],
+      lookup: async () => [{ address: '100.64.0.99', family: 4 }],
+    });
+    expect(wrong.allowed).toBe(false);
+    expect(wrong.reason).toBe('peer-ip-mismatch');
   });
 
   it('returns an explicit DNS error when lookup fails or is empty', async () => {

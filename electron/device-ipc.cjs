@@ -5,8 +5,11 @@
 // HTTP (POST /api/command) and events over the agent's WebSocket.
 const dgram = require('dgram');
 const http = require('http');
+const https = require('https');
+const net = require('net');
 const { WebSocket } = require('ws');
 const { resolveTailnetTarget } = require('./tailnet-policy.cjs');
+const { resolveLanDeviceTarget, parseBool: parseBoolOption } = require('./lan-policy.cjs');
 
 const DISCOVERY_PORT = 9399;
 const STALE_MS = 15000;
@@ -32,7 +35,62 @@ function broadcast(channel, payload) {
   }
 }
 
-function httpJson({ host, port, token, path, method, body, timeout }) {
+function formatUrlHost(host) {
+  const h = String(host || '');
+  return h.includes(':') && !h.startsWith('[') ? `[${h}]` : h;
+}
+
+/**
+ * Normalize per-request/global TLS option. Accepts boolean or an options
+ * object ({ ca, cert, key, rejectUnauthorized, servername, minVersion }).
+ */
+function resolveDeviceTlsOption(params, tlsProvider) {
+  if (params && params.tls !== undefined) return params.tls;
+  if (typeof tlsProvider === 'function') {
+    try { return tlsProvider(); } catch { /* ignore */ }
+  }
+  return false;
+}
+
+/**
+ * Build HTTP/HTTPS/WS connection config (R2-04). Certificate verification is
+ * ON by default (`rejectUnauthorized !== false`); when connecting to a pinned
+ * IP the original hostname is used as TLS SNI servername.
+ */
+function buildDeviceConnectionConfig({ tls, host, connectHost, port, path = '/', method = 'GET', headers = {} } = {}) {
+  const tlsOpts = tls === true ? {} : (tls && typeof tls === 'object' ? tls : null);
+  const useTls = !!tlsOpts;
+  const targetHost = connectHost || host;
+  const urlHost = formatUrlHost(targetHost);
+  const protocol = useTls ? 'https:' : 'http:';
+  const url = `${protocol}//${urlHost}:${Number(port)}${path}`;
+  const reqHeaders = { ...headers };
+  const servername = tlsOpts && tlsOpts.servername
+    ? tlsOpts.servername
+    : (host && net.isIP(String(host).replace(/^\[|\]$/g, '')) === 0 ? String(host) : undefined);
+  const requestOptions = {
+    host: targetHost,
+    port: Number(port),
+    path,
+    method,
+    headers: reqHeaders,
+  };
+  const wsOptions = { headers: reqHeaders };
+  if (useTls) {
+    requestOptions.rejectUnauthorized = tlsOpts.rejectUnauthorized !== false;
+    for (const key of ['ca', 'cert', 'key', 'minVersion', 'ciphers', 'pfx', 'passphrase']) {
+      if (tlsOpts[key] !== undefined) requestOptions[key] = tlsOpts[key];
+    }
+    if (servername) requestOptions.servername = servername;
+    wsOptions.rejectUnauthorized = requestOptions.rejectUnauthorized;
+    for (const key of ['ca', 'cert', 'key', 'minVersion', 'ciphers', 'pfx', 'passphrase', 'servername']) {
+      if (requestOptions[key] !== undefined) wsOptions[key] = requestOptions[key];
+    }
+  }
+  return { useTls, protocol, url, requestOptions, wsOptions };
+}
+
+function httpJson({ host, port, tlsHost, token, path, method, body, timeout, tls }) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body);
     const headers = {};
@@ -41,8 +99,18 @@ function httpJson({ host, port, token, path, method, body, timeout }) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = Buffer.byteLength(data);
     }
-    const req = http.request(
-      { host, port, path, method: method || (data ? 'POST' : 'GET'), headers, timeout: timeout || REQUEST_TIMEOUT },
+    const config = buildDeviceConnectionConfig({
+      tls,
+      host: tlsHost || host,
+      connectHost: host,
+      port,
+      path,
+      method: method || (data ? 'POST' : 'GET'),
+      headers,
+    });
+    const lib = config.useTls ? https : http;
+    const req = lib.request(
+      { ...config.requestOptions, timeout: timeout || REQUEST_TIMEOUT },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -63,7 +131,7 @@ function httpJson({ host, port, token, path, method, body, timeout }) {
   });
 }
 
-function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, policyProvider, lookup }) {
+function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, policyProvider, lookup, tlsProvider }) {
   const devices = new Map();      // key -> device record
   const wsClients = new Map();    // key -> WebSocket
   let udp = null;
@@ -72,27 +140,48 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
   const logger = log || (() => {});
 
   /**
-   * F0-06: Device Agent targets go through the same tailnet/allowlist/pairing
-   * policy as network serial: reject loopback/link-local/cloud-metadata/
-   * public/private-LAN arbitrary addresses; MagicDNS is resolved and pinned.
+   * F0-06 / R2-02: Device Agent targets go through the tailnet/allowlist/
+   * pairing policy; legacy LAN DevicePage is allowed only with explicit
+   * device.allowLocalNetwork=true + exact device.lanAllowlist entry (private
+   * LAN IPv4 only, loopback/link-local/metadata/public always rejected).
+   * MagicDNS/LAN hostnames are resolved once and the validated IP is pinned.
    */
   async function validateTarget(host, port) {
     const policy = typeof policyProvider === 'function'
       ? (policyProvider() || {})
-      : { requirePaired: true, peers: [], allowlist: [] };
+      : { requirePaired: true, peers: [], allowlist: [], allowLocalNetwork: false, lanAllowlist: [] };
+    const lookupFn = typeof lookup === 'function' ? lookup : policy.lookup;
     let check;
     try {
       check = await resolveTailnetTarget(host, port, {
-        ...policy,
-        lookup: typeof lookup === 'function' ? lookup : policy.lookup,
+        allowlist: policy.allowlist,
+        requirePaired: policy.requirePaired,
+        peers: policy.peers,
+        lookup: lookupFn,
       });
     } catch (e) {
-      return { ok: false, error: e && e.message ? e.message : 'target validation failed' };
+      check = { allowed: false, error: e && e.message ? e.message : 'target validation failed' };
     }
-    if (!check.allowed) {
-      return { ok: false, error: check.error || 'target not allowed', reason: check.reason };
+    if (check.allowed) {
+      return { ok: true, host: check.host, connectHost: check.connectHost, port: check.port, target: check };
     }
-    return { ok: true, host: check.host, connectHost: check.connectHost, port: check.port, target: check };
+    if (parseBoolOption(policy.allowLocalNetwork, false)) {
+      let lan;
+      try {
+        lan = await resolveLanDeviceTarget(host, port, {
+          allowLocalNetwork: true,
+          lanAllowlist: policy.lanAllowlist,
+          lookup: lookupFn,
+        });
+      } catch (e) {
+        lan = { allowed: false, error: e && e.message ? e.message : 'LAN target validation failed' };
+      }
+      if (lan.allowed) {
+        return { ok: true, host: lan.host, connectHost: lan.connectHost, port: lan.port, target: lan };
+      }
+      return { ok: false, error: lan.error || check.error || 'target not allowed', reason: lan.reason };
+    }
+    return { ok: false, error: check.error || 'target not allowed', reason: check.reason };
   }
 
   /**
@@ -185,7 +274,8 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
   }
 
   // -- websocket events ----------------------------------------------------
-  async function subscribe({ host, port, token }) {
+  async function subscribe(params) {
+    const { host, port, token } = params || {};
     const target = await validateTarget(host, port);
     if (!target.ok) return { ok: false, error: target.error };
     const key = `${target.host}:${target.port}`;
@@ -194,9 +284,15 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
     if (!auth.ok) return { ok: false, error: auth.error };
     // D-02: never put the token in the URL query; use Authorization header.
     // F0-09: connect to the pinned/validated IP, not the raw hostname.
-    const url = `ws://${target.connectHost}:${target.port}/ws`;
-    const options = auth.token ? { headers: { Authorization: `Bearer ${auth.token}` } } : undefined;
-    const ws = options ? new WebSocket(url, options) : new WebSocket(url);
+    // R2-04: support wss:// + certificate verification options.
+    const tls = resolveDeviceTlsOption(params, tlsProvider);
+    const headers = auth.token ? { Authorization: `Bearer ${auth.token}` } : {};
+    const config = buildDeviceConnectionConfig({
+      tls, host: target.host, connectHost: target.connectHost, port: target.port, path: '/ws', headers,
+    });
+    const url = config.url;
+    const options = config.wsOptions;
+    const ws = new WebSocket(url, options);
     ws.on('message', (data) => {
       broadcast('device:event', { key, data: data.toString() });
     });
@@ -235,9 +331,11 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
     if (!target.ok) return { ok: false, error: target.error };
     const auth = resolveAuthToken(token);
     if (!auth.ok) return { ok: false, error: auth.error };
+    const tls = resolveDeviceTlsOption(params, tlsProvider);
     try {
       return await httpJson({
-        host: target.connectHost, port: target.port, token: auth.token, path: '/api/status', method: 'GET',
+        host: target.connectHost, tlsHost: target.host, port: target.port, token: auth.token,
+        path: '/api/status', method: 'GET', tls,
       });
     } catch (err) {
       return { ok: false, error: err.message };
@@ -252,15 +350,18 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
     if (!target.ok) return { ok: false, error: target.error };
     const auth = resolveAuthToken(token);
     if (!auth.ok) return { ok: false, error: auth.error };
+    const tls = resolveDeviceTlsOption(params, tlsProvider);
     try {
       return await httpJson({
         host: target.connectHost,
+        tlsHost: target.host,
         port: target.port,
         token: auth.token,
         path: '/api/command',
         method: 'POST',
         body: { cmd, args: args || {} },
         timeout: cmd === 'device:display:image' ? IMAGE_TIMEOUT : REQUEST_TIMEOUT,
+        tls,
       });
     } catch (err) {
       return { ok: false, error: err.message };
@@ -287,4 +388,9 @@ function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus, 
   return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command, resolveAuthToken, validateTarget };
 }
 
-module.exports = { registerDeviceIpc, DISCOVERY_PORT };
+module.exports = {
+  registerDeviceIpc,
+  DISCOVERY_PORT,
+  resolveDeviceTlsOption,
+  buildDeviceConnectionConfig,
+};
