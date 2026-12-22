@@ -95,46 +95,67 @@ function formatMcpToolCall(name, args) {
 }
 
 /**
- * Precompute matching close positions for every `{`/`[` in one linear pass
- * (R4-NEW-01: avoids rescanning the tail for every unmatched opener).
+ * Precompute matching close positions for `{`/`[` in one linear pass.
+ * R4-NEW-01: no rescanning the tail for unmatched openers.
+ * R5: allocate only when brackets actually exist and store sparse matches
+ * (Map) instead of 8 bytes per input character for every string.
  * `raw` is quote/escape-aware for valid JSON; `simple` ignores quotes so
  * escaped JSON fragments like {\"data\":\"x\"} still get a candidate range.
  */
 function computeJsonMatches(s) {
   const n = s.length;
-  const raw = new Int32Array(n).fill(-1);
-  const simple = new Int32Array(n).fill(-1);
+  let firstOpen = -1;
+  for (let i = 0; i < n; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 123 || c === 91) { firstOpen = i; break; }
+  }
+  if (firstOpen === -1) return null;
+  const raw = new Map();
+  const simple = new Map();
   const wantFor = (ch) => (ch === '{' ? '}' : ']');
 
   let stack = [];
-  for (let i = 0; i < n; i++) {
+  for (let i = firstOpen; i < n; i++) {
     const ch = s[i];
     if (ch === '{' || ch === '[') stack.push(i);
     else if (ch === '}' || ch === ']') {
       if (stack.length && wantFor(s[stack[stack.length - 1]]) === ch) {
         const open = stack.pop();
-        simple[open] = i;
+        simple.set(open, i);
       }
     }
   }
 
   stack = [];
   let inStr = false;
+  let quote = '';
   let escaped = false;
   for (let i = 0; i < n; i++) {
     const ch = s[i];
     if (inStr) {
       if (escaped) { escaped = false; continue; }
       if (ch === '\\') { escaped = true; continue; }
-      if (ch === '"') inStr = false;
+      if (ch === quote) inStr = false;
       continue;
     }
-    if (ch === '"') { inStr = true; continue; }
+    if (ch === '"' || ch === "'") { inStr = true; quote = ch; continue; }
+    // JS literal comments may contain braces; skip them outside strings.
+    if (ch === '/' && s[i + 1] === '/') {
+      i += 2;
+      while (i < n && s[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      i += 2;
+      while (i < n && !(s[i] === '*' && s[i + 1] === '/')) i++;
+      if (i < n) i++;
+      continue;
+    }
     if (ch === '{' || ch === '[') stack.push(i);
     else if (ch === '}' || ch === ']') {
       if (stack.length && wantFor(s[stack[stack.length - 1]]) === ch) {
         const open = stack.pop();
-        raw[open] = i;
+        raw.set(open, i);
       }
     }
   }
@@ -188,17 +209,47 @@ function unescapeJsonStringContent(text) {
 const TOO_DEEP = new Error('json fragment too deep');
 TOO_DEEP.code = 'TOO_DEEP';
 
+const PRIMITIVE_LITERAL_RE = /^(?:true|false|null|undefined|NaN|Infinity|-Infinity|-?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?))(?![\w$])/;
+
 /**
- * Relaxed, depth-bounded parser for JS-object-like fragments: single-quoted
- * keys/strings, unquoted keys and trailing commas (R4 blind spots). Only
- * returns object/array values; throws TOO_DEEP beyond MAX_JSON_DEPTH so the
- * caller can fail closed instead of recursing into a stack overflow.
+ * Relaxed, depth-bounded parser for JS-object-like fragments (R4/R5):
+ * single-quoted strings, unquoted keys, trailing commas, comments, spread,
+ * undefined/NaN/Infinity, hex/binary/octal numbers, arrow/function values and
+ * arbitrary opaque JS expressions. Values under sensitive keys are skipped
+ * and replaced wholesale. Throws TOO_DEEP beyond MAX_JSON_DEPTH; callers also
+ * fail closed when parsing still fails on a fragment with sensitive keys.
  */
 function parseRelaxed(candidate) {
   const n = candidate.length;
   let i = 0;
   const isWs = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
-  function skipWs() { while (i < n && isWs(candidate[i])) i++; }
+  function skipWs() {
+    while (i < n) {
+      const ch = candidate[i];
+      if (isWs(ch)) { i++; continue; }
+      if (ch === '/' && candidate[i + 1] === '/') {
+        i += 2;
+        while (i < n && candidate[i] !== '\n') i++;
+        continue;
+      }
+      if (ch === '/' && candidate[i + 1] === '*') {
+        i += 2;
+        while (i < n && !(candidate[i] === '*' && candidate[i + 1] === '/')) i++;
+        if (i < n) i += 2;
+        continue;
+      }
+      break;
+    }
+  }
+  function skipQuotedRaw(quote) {
+    i++; // opening quote
+    while (i < n) {
+      const ch = candidate[i++];
+      if (ch === '\\') { if (i < n) i++; continue; }
+      if (ch === quote) return;
+    }
+    throw new Error('unterminated string');
+  }
   function parseString() {
     const quote = candidate[i++];
     let out = '';
@@ -222,6 +273,50 @@ function parseRelaxed(candidate) {
     }
     throw new Error('unterminated string');
   }
+  function skipExpression(depth) {
+    if (depth > MAX_JSON_DEPTH) throw TOO_DEEP;
+    const start = i;
+    let paren = 0;
+    let bracket = 0;
+    let brace = 0;
+    let topLevelColon = false;
+    while (i < n) {
+      const ch = candidate[i];
+      if (ch === '"' || ch === "'" || ch === '`') { skipQuotedRaw(ch); continue; }
+      if (ch === '/' && candidate[i + 1] === '/') {
+        i += 2; while (i < n && candidate[i] !== '\n') i++; continue;
+      }
+      if (ch === '/' && candidate[i + 1] === '*') {
+        i += 2; while (i < n && !(candidate[i] === '*' && candidate[i + 1] === '/')) i++; if (i < n) i += 2; continue;
+      }
+      if (ch === '(') { paren++; i++; continue; }
+      if (ch === ')') {
+        if (paren === 0) break;
+        paren--; i++; continue;
+      }
+      if (ch === '[') { bracket++; i++; continue; }
+      if (ch === ']') {
+        if (bracket === 0) break;
+        bracket--; i++; continue;
+      }
+      if (ch === '{') { brace++; i++; continue; }
+      if (ch === '}') {
+        if (brace === 0) break;
+        brace--; i++; continue;
+      }
+      if (paren === 0 && bracket === 0 && brace === 0) {
+        if (ch === ',') break;
+        if (ch === ':') topLevelColon = true;
+      }
+      i++;
+    }
+    const raw = candidate.slice(start, i).trim();
+    if (!raw) throw new Error('empty expression');
+    // Plain log prefixes such as [exec:adb] contain a top-level colon that is
+    // not valid in a JS expression; leave them untouched instead of rewriting.
+    if (topLevelColon) throw new Error('invalid expression');
+    return raw;
+  }
   function parseValue(depth) {
     if (depth > MAX_JSON_DEPTH) throw TOO_DEEP;
     skipWs();
@@ -230,17 +325,21 @@ function parseRelaxed(candidate) {
     if (ch === '{') return parseObject(depth);
     if (ch === '[') return parseArray(depth);
     if (ch === '"' || ch === "'") return parseString();
-    const start = i;
-    while (i < n && !/[\s,}\]]/.test(candidate[i])) i++;
-    const tok = candidate.slice(start, i);
-    if (!tok) throw new Error('empty token');
-    if (tok === 'true') return true;
-    if (tok === 'false') return false;
-    if (tok === 'null') return null;
-    if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(tok)) return Number(tok);
-    // Bare non-literal tokens are not JSON/JS-literal values; fail the relaxed
-    // parse so plain log text like `[exec:adb]` is left untouched.
-    throw new Error('unsupported bare token');
+    const prim = PRIMITIVE_LITERAL_RE.exec(candidate.slice(i, Math.min(n, i + 64)));
+    if (prim) {
+      i += prim[0].length;
+      const tok = prim[0];
+      if (tok === 'true') return true;
+      if (tok === 'false') return false;
+      if (tok === 'null' || tok === 'undefined') return null;
+      if (tok === 'NaN' || tok === 'Infinity' || tok === '-Infinity') return null;
+      const num = Number(tok);
+      return Number.isFinite(num) ? num : tok;
+    }
+    // Opaque JS expression (arrow function, spread target, template literal,
+    // call expression, etc.). Recursively redact any nested objects in it.
+    const raw = skipExpression(depth);
+    return redactText(raw, depth + 1);
   }
   function parseObject(depth) {
     if (depth > MAX_JSON_DEPTH) throw TOO_DEEP;
@@ -248,31 +347,88 @@ function parseRelaxed(candidate) {
     const out = {};
     skipWs();
     if (candidate[i] === '}') { i++; return out; }
-    while (i < n) {
-      skipWs();
-      let key;
-      if (candidate[i] === '"' || candidate[i] === "'") key = parseString();
-      else {
-        const start = i;
-        while (i < n && !/[\s:,}]/.test(candidate[i])) i++;
-        key = candidate.slice(start, i);
-      }
-      if (!key) throw new Error('missing key');
-      skipWs();
-      if (candidate[i] !== ':') throw new Error('missing colon');
-      i++;
-      const val = parseValue(depth + 1);
-      const keyName = key.trim();
-      out[key] = SENSITIVE_KEY_RE.test(keyName) ? REDACTED : val;
+    const consumeAfterMember = () => {
       skipWs();
       if (candidate[i] === ',') {
         i++;
         skipWs();
-        if (candidate[i] === '}') { i++; return out; }
+        if (candidate[i] === '}') { i++; return 'end'; }
+        return 'next';
+      }
+      if (candidate[i] === '}') { i++; return 'end'; }
+      throw new Error('malformed object');
+    };
+    while (i < n) {
+      skipWs();
+      if (i >= n) break;
+      if (candidate.startsWith('...', i)) {
+        i += 3;
+        skipExpression(depth + 1);
+        if (consumeAfterMember() === 'end') return out;
         continue;
       }
-      if (candidate[i] === '}') { i++; return out; }
-      throw new Error('malformed object');
+      // `get data() {}` / `set data(v) {}` / `async foo() {}`
+      const accessor = /^(?:get|set|async)\s+/.exec(candidate.slice(i, Math.min(n, i + 16)));
+      if (accessor) i += accessor[0].length;
+      let key;
+      let computed = false;
+      if (candidate[i] === '"' || candidate[i] === "'") key = parseString();
+      else if (candidate[i] === '[') {
+        const start = i;
+        let bracketDepth = 0;
+        while (i < n) {
+          const ch = candidate[i];
+          if (ch === '"' || ch === "'" || ch === '`') { skipQuotedRaw(ch); continue; }
+          if (ch === '[') { bracketDepth++; i++; continue; }
+          if (ch === ']') {
+            bracketDepth--;
+            i++;
+            if (bracketDepth === 0) break;
+            continue;
+          }
+          i++;
+        }
+        key = candidate.slice(start, i);
+        computed = true;
+      } else {
+        const start = i;
+        while (i < n && !/[\s:,}(]/.test(candidate[i])) i++;
+        key = candidate.slice(start, i);
+      }
+      if (!key) throw new Error('missing key');
+      const keyName = key.trim();
+      const sensitive = SENSITIVE_KEY_RE.test(keyName)
+        || (computed && SENSITIVE_KEY_RE.test(
+          keyName.replace(/^\[|\]$/g, '').trim().replace(/^["']|["']$/g, ''),
+        ));
+      skipWs();
+      if (candidate[i] === ':') {
+        i++;
+        if (sensitive) {
+          skipWs();
+          if (i < n) skipExpression(depth + 1);
+          out[key] = REDACTED;
+        } else {
+          out[key] = parseValue(depth + 1);
+        }
+        if (consumeAfterMember() === 'end') return out;
+        continue;
+      }
+      if (candidate[i] === '(') {
+        // Method shorthand / getter / setter body: consume it; sensitive
+        // method names keep only the redacted marker.
+        skipExpression(depth + 1);
+        if (sensitive) out[key] = REDACTED;
+        if (consumeAfterMember() === 'end') return out;
+        continue;
+      }
+      if (candidate[i] === ',' || candidate[i] === '}') {
+        // Shorthand property: { data, x: 1 }
+        out[key] = sensitive ? REDACTED : key;
+        if (consumeAfterMember() === 'end') return out;
+        continue;
+      }
+      throw new Error('missing colon');
     }
     throw new Error('unterminated object');
   }
@@ -283,7 +439,13 @@ function parseRelaxed(candidate) {
     skipWs();
     if (candidate[i] === ']') { i++; return out; }
     while (i < n) {
-      out.push(parseValue(depth + 1));
+      skipWs();
+      if (candidate.startsWith('...', i)) {
+        i += 3;
+        skipExpression(depth + 1);
+      } else {
+        out.push(parseValue(depth + 1));
+      }
       skipWs();
       if (candidate[i] === ',') {
         i++;
@@ -310,6 +472,16 @@ function tryRelaxedParse(candidate) {
     if (e && e.code === 'TOO_DEEP') throw e;
     return null;
   }
+}
+
+const SENSITIVE_KEY_DETECT_RE = new RegExp(
+  `(?:^|[^A-Za-z0-9_])["']?(?:${SENSITIVE_KEY_ALT})["']?\\s*[:=]`, 'i',
+);
+
+/** True if a raw/escaped fragment contains a sensitive key pattern. */
+function fragmentHasSensitiveKey(candidate) {
+  const flat = candidate.replace(/\\+/g, '');
+  return SENSITIVE_KEY_DETECT_RE.test(flat);
 }
 
 /** True when a `{`/`[` candidate starts with backslash-escaped quotes. */
@@ -352,11 +524,11 @@ function parseJsonCandidate(candidate) {
 
 function tryRedactJsonAt(s, start, depth, matches, budget) {
   if (depth >= MAX_JSON_DEPTH) return null;
-  const rawEnd = matches.raw[start];
-  const simpleEnd = matches.simple[start];
+  const rawEnd = matches.raw.get(start);
+  const simpleEnd = matches.simple.get(start);
   const ends = [];
-  if (rawEnd > start) ends.push(rawEnd);
-  if (simpleEnd > start && simpleEnd !== rawEnd) ends.push(simpleEnd);
+  if (rawEnd !== undefined && rawEnd > start) ends.push(rawEnd);
+  if (simpleEnd !== undefined && simpleEnd > start && simpleEnd !== rawEnd) ends.push(simpleEnd);
   for (const end of ends) {
     const len = end - start + 1;
     if (len > budget.remaining) return { exhausted: true };
@@ -379,6 +551,12 @@ function tryRedactJsonAt(s, start, depth, matches, budget) {
         return { text: REDACTED, end };
       }
     }
+    // R5 fail-closed: an unparseable object/array fragment that mentions a
+    // sensitive key must not fall through to partial regex redaction (JS
+    // literals with undefined/NaN/arrow/spread/comments/hex etc.).
+    if (fragmentHasSensitiveKey(candidate)) {
+      return { text: REDACTED, end };
+    }
   }
   return null;
 }
@@ -387,6 +565,7 @@ function tryRedactJsonAt(s, start, depth, matches, budget) {
 function redactJsonFragments(s, depth) {
   if (depth >= MAX_JSON_DEPTH) return s;
   const matches = computeJsonMatches(s);
+  if (!matches) return s;
   const budget = { remaining: Math.max(MIN_PARSE_BUDGET, s.length * MAX_PARSE_WORK_FACTOR) };
   let out = '';
   let i = 0;

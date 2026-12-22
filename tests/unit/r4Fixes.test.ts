@@ -14,7 +14,8 @@ const REDACT = readFileSync(join(ROOT, 'electron', 'log-redact.cjs'), 'utf8');
 describe('R4-NEW-01 log redactor safety', () => {
   it('uses linear bracket matching and bounded depth, with fail-closed catch', () => {
     expect(REDACT).toContain('function computeJsonMatches(s)');
-    expect(REDACT).toContain('Int32Array(n)');
+    expect(REDACT).toContain('if (firstOpen === -1) return null');
+    expect(REDACT).not.toContain('Int32Array(n)');
     expect(REDACT).not.toContain('function findRawJsonEnd(s, start)');
     expect(REDACT).not.toContain('function findSimpleJsonEnd(s, start)');
     expect(REDACT).toContain('MAX_JSON_DEPTH = 64');
@@ -31,22 +32,23 @@ describe('R4-NEW-01 log redactor safety', () => {
 describe('R2-05 atomic WebBridge connect ownership (R4)', () => {
   it('claims ownership synchronously before async connect and finalizes/rolls back', () => {
     expect(MAIN).toMatch(/function checkWebBridgeConnectionAvailable\(connId, clientId\)[\s\S]{0,900}claimConnection\(\{/);
-    expect(MAIN).toContain('function finalizeWebBridgeConnection(clientId, connId)');
+    expect(MAIN).toMatch(/function finalizeWebBridgeConnection\(clientId, connId, token\)/);
     expect(MAIN).toContain('if (clientId !== undefined && ownerId !== clientId) return;');
-    const finalizeCount = (MAIN.match(/finalizeWebBridgeConnection\(clientId, connId\)/g) || []).length;
+    const finalizeCount = (MAIN.match(/finalizeWebBridgeConnection\(clientId, connId, claim\.token\)/g) || []).length;
     expect(finalizeCount).toBeGreaterThanOrEqual(7);
-    const rollbackCount = (MAIN.match(/releaseWebBridgeOwnership\(connId, clientId\)/g) || []).length;
+    const rollbackCount = (MAIN.match(/releaseWebBridgeConnect\(clientId, connId, claim\.token\)/g) || []).length;
     expect(rollbackCount).toBeGreaterThanOrEqual(7);
     for (const prefix of ['cmd', 'ps', 'ssh', 'serial', 'ws', 'android', 'ftp']) {
-      const re = new RegExp(`case '${prefix}:connect': \\{[\\s\\S]{0,1600}checkWebBridgeConnectionAvailable\\(connId, clientId\\)[\\s\\S]{0,3000}finalizeWebBridgeConnection\\(clientId, connId\\)`);
+      const re = new RegExp(`case '${prefix}:connect': \\{[\\s\\S]{0,1800}checkWebBridgeConnectionAvailable\\(connId, clientId\\)[\\s\\S]{0,3500}finalizeWebBridgeConnection\\(clientId, connId, claim\\.token\\)`);
       expect(MAIN, prefix).toMatch(re);
     }
   });
 
   it('ftp-ipc rejects concurrent duplicate connects for the same connId', () => {
-    expect(FTP_IPC).toContain('const connectingFtp = new Set()');
-    expect(FTP_IPC).toContain("if (connectingFtp.has(connId))");
+    expect(FTP_IPC).toContain('const connectingFtp = new Map()');
+    expect(FTP_IPC).toContain('if (existingAttempt && !existingAttempt.cancelled)');
     expect(FTP_IPC).toContain("connection already in progress");
-    expect(FTP_IPC).toMatch(/finally \{\s*connectingFtp\.delete\(connId\);/);
+    expect(FTP_IPC).toContain('function cancelPendingConnect(connId, token)');
+    expect(FTP_IPC).toMatch(/finally \{\s*if \(connectingFtp\.get\(connId\) === attempt\) connectingFtp\.delete\(connId\);/);
   });
 });
