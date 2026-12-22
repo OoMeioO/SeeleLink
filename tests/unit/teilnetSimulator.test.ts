@@ -63,6 +63,9 @@ function connectTransport(sim: any, deviceIndex = 0, extra: any = {}) {
     host: '100.64.0.10',
     port: 4001,
     timeoutMs: 2000,
+    // Simulator tests assert terminal FIN/RST/refused behavior; production
+    // reconnect defaults to enabled, so opt out here unless overridden.
+    reconnect: false,
     ...extra,
     connect: (opts: any) => {
       connectCalls.push(opts);

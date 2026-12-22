@@ -23,8 +23,9 @@ npm run test:unit
 ```
 
 不需要运行 `test:electron` / `test:ui` / Control API / MCP 服务，也不启动 Electron。
-`tests/unit/teilnetTransportContract.test.ts` 中尚未接线到核心 transport 的用例会
-显示为 skipped（见下文“接口约定与待接线项”）。
+`tests/unit/teilnetTransportContract.test.ts` 中 Device Agent 契约用例已接入生产
+`createAgentSerialTransport` 并运行通过；仅可选 RFC2217 transport 的 2 个用例仍为
+skipped（见下文“接口约定与待接线项”）。
 
 ## 目录
 
@@ -37,7 +38,7 @@ npm run test:unit
 | `tests/unit/teilnetSimulator.test.ts` | 驱动生产 `createTcpSerialTransport` 连真实回环模拟器；RFC2217 用独立裸 socket oracle 断言 |
 | `tests/unit/mockDeviceAgent.test.ts` | mock Device Agent 的认证、帧上限、限流/连接上限、串口桥、心跳与故障测试 |
 | `tests/unit/tailscaleFixtures.test.ts` | fixture 自测 + 生产 `tailnet-policy`（`validateTailnetTarget` / `resolveTailnetTarget`）集成测试 |
-| `tests/unit/teilnetTransportContract.test.ts` | 待接线的 Device Agent / RFC2217 生产 transport 契约测试（工厂存在时自动启用） |
+| `tests/unit/teilnetTransportContract.test.ts` | Device Agent（已接入，运行通过）/ RFC2217（可选，待实现时自动启用）生产 transport 契约测试 |
 
 ## 手动运行模拟器
 
@@ -159,26 +160,28 @@ on/once/off/removeAllListeners('data' | 'error' | 'close')
 - `validateTailnetTarget` / `resolveTailnetTarget`：使用 fixture peers + mock lookup
   覆盖配对/离线、MagicDNS 解析钉扎、DNS 重绑定、回环/公网解析结果拒绝、DNS 错误。
 
-待核心 worker 接线（测试已写好，工厂导出后自动启用；当前 skipped）：
+接线状态（phase 2 integration）：
 
-1. **Device Agent transport**
-   - 期望导出（任一位置）：
-     - `electron/serial-transport.cjs` 的 `createAgentSerialTransport`（或 `createDeviceAgentTransport`）
-     - 或新模块 `electron/device-agent-transport.cjs` / `electron/agent-transport.cjs`
+1. **Device Agent transport（已接线）**
+   - 生产导出：`electron/serial-transport.cjs` 的 `createAgentSerialTransport`
+     （`createDeviceAgentTransport` 别名，实现位于 `electron/net-serial.cjs`）。
    - 选项：`{ host, port, token, device, baudRate, policy, lookup, timeoutMs,
-     httpRequest?, wsFactory? }`
-   - `kind: 'agent'`；打开前必须走 tailnet 目标策略（拒绝 loopback/link-local/
+     timeouts?, httpRequest?, wsFactory? }`（`timeoutMs` 为 connect/request
+     超时简写，显式 `timeouts` 优先）。
+   - `kind: 'agent'`；构造/打开前必须走 tailnet 目标策略（拒绝 loopback/link-local/
      metadata/公网，且不调用任何注入 hook）；token 只放 `Authorization: Bearer`
      header，不进 URL/错误消息；`serial:data` base64 解码为 Buffer 发 `data` 事件。
    - 回环测试注入契约（不削弱生产策略，仅允许测试把已校验的 tailnet 目标路由到
      127.0.0.1 mock）：
-     - `httpRequest({host, port, path, method, headers, body, timeout})`
-       → `Promise<{statusCode, body, json?}>`
-     - `wsFactory({host, port, path, headers})` 或 `(url, options)`
+     - `httpRequest({host, connectHost, port, tls, token, path, method, timeoutMs, ...})`
+       → `Promise<{statusCode, body?, json}>`（token 通过 `token` 字段传入，由 hook
+       放入 `Authorization: Bearer` header）
+     - `wsFactory(url, options)`（`options.headers` 携带 Authorization）
        → `ws` 兼容 WebSocket 实例
-   - 当前状态：未导出，`tests/unit/teilnetTransportContract.test.ts` 中 3 个用例 skipped。
+   - 当前状态：`tests/unit/teilnetTransportContract.test.ts` 中 3 个 Device Agent
+     契约用例运行并通过。
 
-2. **RFC2217 transport（可选）**
+2. **RFC2217 transport（可选，尚未实现）**
    - 期望导出：`createRfc2217SerialTransport`（`electron/serial-transport.cjs` 或
      `electron/rfc2217-transport.cjs` / `electron/telnet-transport.cjs`）。
    - 选项：`{ host, port, policy, lookup, timeoutMs, baudRate, dataBits,
@@ -186,12 +189,15 @@ on/once/off/removeAllListeners('data' | 'error' | 'close')
      flowControl: 'none'|'xonxoff'|'hardware', connect? }`；`connect` 与
      `createTcpSerialTransport` 相同（便于回环测试）。
    - `kind: 'rfc2217'`；`open()` 完成 `COM-PORT-OPTION` 协商并下发全部 UART 参数，
-     `data` 事件为反转义后的 8-bit Buffer。当前 2 个用例 skipped。
+     `data` 事件为反转义后的 8-bit Buffer。工厂未导出时 2 个用例自动 skipped。
 
-3. **tailnet 发现 provider**（未定义生产接口，暂不写断言）
-   - 测试 fixture 已就绪（`FIXTURES`、`createMockLookup`、`createFakeTailscaleExec`），
-     可直接用于后续 `tailscale status --json` 解析、CLI 缺失/未登录/畸形 JSON 回退
-     手动输入、MagicDNS 解析与 peer 选择测试。
+3. **tailnet 发现 provider（已实现并断言）**
+   - 生产模块：`electron/tailnet-discovery.cjs`（`parseTailscaleStatus` /
+     `discoverTailnetPeers`，只读 `tailscale status --json`，CLI 缺失/超时/畸形
+     JSON 回退手动输入）。
+   - `tests/unit/tailscaleFixtures.test.ts` 与 `tests/unit/netSerialDiscovery.test.ts`
+     已用 `FIXTURES`、`createMockLookup`、`createFakeTailscaleExec` 驱动生产 provider
+     与 `pairNetSerialTarget`（配对记录持久化 `port`）。
 
 ## 边界
 

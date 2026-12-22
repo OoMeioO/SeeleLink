@@ -60,6 +60,21 @@ describe('normalizeSerialConnectRequest — legacy local payload compatibility',
     expect(normalizeSerialConnectRequest({ connId: 'c', transport: 'udp', host: '100.77.89.56', tcpPort: 1 }).ok).toBe(false);
     expect(normalizeSerialConnectRequest(null).ok).toBe(false);
   });
+
+  it('returns structured error codes for pre-validation failures', () => {
+    expect(normalizeSerialConnectRequest(null)).toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
+    expect(normalizeSerialConnectRequest({ connId: 'c', port: 'not-a-port' })).toMatchObject({ ok: false, code: 'INVALID_PORT' });
+    expect(normalizeSerialConnectRequest({ connId: 'c', transport: 'udp', host: '100.77.89.56', tcpPort: 1 }))
+      .toMatchObject({ ok: false, code: 'UNSUPPORTED_TRANSPORT' });
+    expect(normalizeSerialConnectRequest({ connId: 'n', transport: 'tcp', host: '127.0.0.1', tcpPort: 4001 }))
+      .toMatchObject({ ok: false, code: 'TAILNET_TARGET_REJECTED', reason: 'loopback' });
+    expect(normalizeSerialConnectRequest({ connId: 'n', transport: 'tcp', host: '100.77.89.56', tcpPort: 70000 }))
+      .toMatchObject({ ok: false, code: 'INVALID_PORT', reason: 'invalid-port' });
+    expect(normalizeSerialConnectRequest({ connId: 'a', transport: 'agent', host: '100.77.89.56', device: '/etc/passwd' }))
+      .toMatchObject({ ok: false, code: 'INVALID_DEVICE' });
+    expect(normalizeSerialConnectRequest({ connId: 'a', transport: 'agent', host: '100.77.89.56', token: 'bad\r\n' }))
+      .toMatchObject({ ok: false, code: 'INVALID_TOKEN' });
+  });
 });
 
 describe('normalizeSerialConnectRequest — tailnet network targets', () => {

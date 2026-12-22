@@ -26,6 +26,7 @@ import {
   isCandidatePaired,
   parseNetSerialPort,
   peerDisplayName,
+  peerPort,
   peerPrimaryHost,
 } from '../netSerialLogic';
 
@@ -39,7 +40,7 @@ export interface NetSerialSidebarSession {
 interface NetSerialSidebarProps {
   sessions: NetSerialSidebarSession[];
   activeKey: string | null;
-  onConnect: (target: { host: string; name?: string }) => void;
+  onConnect: (target: { host: string; name?: string; port?: number }) => void;
   onDisconnect: (connId: string) => void;
   onActivate: (key: string) => void;
 }
@@ -240,12 +241,13 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
           {peers.map((peer, idx) => {
             const host = peerPrimaryHost(peer);
             const name = peerDisplayName(peer);
-            const session = findSessionForPeer(sessions, peer, port, transport);
+            const pPort = peerPort(peer, port);
+            const session = findSessionForPeer(sessions, peer, pPort, transport);
             const status = session ? statuses[session.connId] : null;
             const stateDisplay = describeNetSerialState(status?.state || 'idle');
             const isActive = !!session && session.key === activeKey;
             const busy = busyHost === host;
-            const address = formatNetSerialEndpoint(host, portText);
+            const address = formatNetSerialEndpoint(host, pPort);
             const errText = status?.lastError ? describeNetSerialError(status.lastError, tokens[session?.connId || ''] ? [tokens[session!.connId]] : []) : '';
             return (
               <div
@@ -261,7 +263,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                 <div
                   onClick={() => {
                     if (session) onActivate(session.key);
-                    else onConnect({ host, name });
+                    else onConnect({ host, name, port: pPort });
                   }}
                   title={`${name} · ${address}`}
                   style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
@@ -316,7 +318,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                           onActivate(session.key);
                           void reconnectNetSerialSession(session.connId, session.conn);
                         } else {
-                          onConnect({ host, name });
+                          onConnect({ host, name, port: pPort });
                         }
                       }}
                       title={session ? '用当前参数重新连接' : '打开串口终端并连接'}

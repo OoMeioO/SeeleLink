@@ -3065,6 +3065,30 @@ async function listSerialPortsSafe() {
   });
 }
 
+/** Publish the terminal 'closed' state for a session disconnected by request. */
+function emitSerialStateClosed(connId, info) {
+  const transportStatus = info && info.port && typeof info.port.getStatus === 'function'
+    ? info.port.getStatus()
+    : null;
+  const fields = serialTransportStatusFields({
+    ...(transportStatus && typeof transportStatus === 'object' ? transportStatus : {}),
+    transport: (info && info.transport) || (transportStatus && transportStatus.transport) || 'local',
+    endpoint: (info && info.portPath) || (transportStatus && transportStatus.endpoint) || null,
+    host: (info && info.host) || (transportStatus && transportStatus.host) || null,
+    port: info && info.tcpPort != null ? info.tcpPort : (transportStatus && transportStatus.port),
+    device: (info && info.device) || (transportStatus && transportStatus.device) || null,
+    baudRate: (info && info.baudRate) != null ? info.baudRate : (transportStatus && transportStatus.baudRate),
+    state: 'closed',
+    isOpen: false,
+    attempt: 0,
+    nextRetryMs: null,
+    lastError: null,
+  });
+  const entry = { connId, ...fields };
+  if (mainWindow) mainWindow.webContents.send('serial:state:' + connId, entry);
+  sendToWebBridgeByConnId(connId, 'state', entry);
+}
+
 function disconnectSerialByConnId(connId) {
   const expectedEntry = arguments.length > 1 ? arguments[1] : undefined;
   const clientId = arguments.length > 2 ? arguments[2] : undefined;
@@ -3073,9 +3097,16 @@ function disconnectSerialByConnId(connId) {
     if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
     return 'stale';
   }
+  if (!info) {
+    if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
+    else releaseWebBridgeOwnership(connId);
+    return 'not found';
+  }
+  // Notify before releasing WebBridge ownership so the owning client receives
+  // the terminal state event (the hub listeners are detached on close).
+  emitSerialStateClosed(connId, info);
   if (clientId !== undefined) releaseWebBridgeOwnership(connId, clientId);
   else releaseWebBridgeOwnership(connId);
-  if (!info) return 'not found';
   const portPath = info.portPath;
   const portKey = info.portKey || serialKey(portPath);
   const hub = info.hub;
@@ -4596,7 +4627,14 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return handleControlCommand({ cmd: 'serial:list', args: [] });
       case 'serial:connect': {
         const request = normalizeSerialRequest({ ...rest, connId });
-        if (!request.ok) return { ok: false, error: request.error };
+        if (!request.ok) {
+          return {
+            ok: false,
+            code: request.code || 'INVALID_REQUEST',
+            error: request.error,
+            ...(request.reason ? { reason: request.reason } : {}),
+          };
+        }
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
         let serialEntry = null;
@@ -8574,7 +8612,14 @@ async function handleControlCommand(req, context = {}) {
 
     case 'serial:connect': {
       const request = normalizeSerialRequest(args);
-      if (!request.ok) return { connected: false, error: request.error };
+      if (!request.ok) {
+        return {
+          connected: false,
+          code: request.code || 'INVALID_REQUEST',
+          error: request.error,
+          ...(request.reason ? { reason: request.reason } : {}),
+        };
+      }
       const connId = request.connId || ('serial-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
       try {
         const result = await connectSerialFromRequest(connId, request, {});
@@ -8588,7 +8633,7 @@ async function handleControlCommand(req, context = {}) {
           message: result.message,
         };
       } catch (e) {
-        return { connected: false, error: e.message };
+        return { connected: false, code: e.code || 'CONNECT_FAILED', error: e.message };
       }
     }
 
@@ -9964,9 +10009,18 @@ ipcMain.handle('cmd:disconnect', async (event, connId) => {
 
 // Serial
 ipcMain.handle('serial:connect', async (event, params) => {
-  if (!params || typeof params !== 'object' || !params.connId) return 'error: connId required';
+  if (!params || typeof params !== 'object' || !params.connId) {
+    return { ok: false, code: 'INVALID_REQUEST', error: 'connId required' };
+  }
   const request = normalizeSerialRequest(params);
-  if (!request.ok) return 'error: ' + request.error;
+  if (!request.ok) {
+    return {
+      ok: false,
+      code: request.code || 'INVALID_REQUEST',
+      error: request.error,
+      ...(request.reason ? { reason: request.reason } : {}),
+    };
+  }
   const { connId } = request;
   log('Serial connect requested:', connId, request.displayPort, request.baudRate, 'transport:', request.transport);
   if (request.transport === 'local') {

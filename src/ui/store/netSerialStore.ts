@@ -70,7 +70,7 @@ interface NetSerialState {
   clearToken: (connId: string) => void;
   seedStatus: (connId: string, status: SerialConnectionStatus) => void;
   setStatus: (connId: string, status: SerialConnectionStatus) => void;
-  failConnection: (connId: string, message: string) => void;
+  failConnection: (connId: string, message: string, code?: string) => void;
   appendLog: (connId: string, level: NetSerialLogEntry['level'], text: string) => void;
   clearLogs: (connId: string) => void;
   removeSession: (connId: string) => void;
@@ -320,11 +320,15 @@ export const useNetSerialStore = create<NetSerialState>((set, get) => ({
     };
   }),
 
-  failConnection: (connId, message) => set((s) => {
+  failConnection: (connId, message, code) => set((s) => {
     const prev = s.statuses[connId];
     const token = s.tokens[connId] || '';
     const secrets = token ? [token] : [];
-    const hint = describeNetSerialConnectError(message, secrets);
+    const normalizedCode = code ? String(code).toUpperCase() : '';
+    const codeHint = normalizedCode ? describeNetSerialError({ code: normalizedCode, message: String(message || '') }, secrets) : '';
+    const hint = codeHint && !codeHint.startsWith('连接出错')
+      ? codeHint
+      : describeNetSerialConnectError(message, secrets);
     const raw = String(message || '').replace(/^error:\s*/i, '').trim() || 'connect failed';
     const alreadySame = prev?.lastError && prev.lastError.message === raw && prev.state === 'error';
     const status: SerialConnectionStatus = {
@@ -344,7 +348,7 @@ export const useNetSerialStore = create<NetSerialState>((set, get) => ({
       isOpen: false,
       reconnectAttempt: 0,
       nextRetryMs: null,
-      lastError: prev?.lastError && prev.state === 'error' ? prev.lastError : { code: 'CONNECT_FAILED', message: raw, retryable: false },
+      lastError: prev?.lastError && prev.state === 'error' ? prev.lastError : { code: normalizedCode || 'CONNECT_FAILED', message: raw, retryable: false },
     };
     const logs = alreadySame
       ? s.logs[connId]

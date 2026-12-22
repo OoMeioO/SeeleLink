@@ -11,6 +11,7 @@ import { useNetSerialStore } from './store/netSerialStore';
 import {
   buildSerialConnectConfig,
   describeNetSerialConnectError,
+  describeNetSerialError,
   makeInitialNetSerialStatus,
 } from './netSerialLogic';
 import type { NetSerialConnLike } from './netSerialLogic';
@@ -102,9 +103,18 @@ export async function connectNetSerialSession(
       return { ok: true };
     }
     if (res && typeof res === 'object' && (res as { ok?: boolean }).ok === false) {
-      const raw = String((res as { error?: string }).error || 'connect failed');
-      useNetSerialStore.getState().failConnection(connId, raw);
-      return { ok: false, error: describeNetSerialConnectError(raw, token ? [token] : []) };
+      const obj = res as { error?: string; code?: string };
+      const raw = String(obj.error || 'connect failed');
+      const code = typeof obj.code === 'string' && obj.code ? obj.code : undefined;
+      useNetSerialStore.getState().failConnection(connId, raw, code);
+      const secrets = token ? [token] : [];
+      const hint = code
+        ? (() => {
+          const byCode = describeNetSerialError({ code, message: raw }, secrets);
+          return byCode && !byCode.startsWith('连接出错') ? byCode : describeNetSerialConnectError(raw, secrets);
+        })()
+        : describeNetSerialConnectError(raw, secrets);
+      return { ok: false, error: hint };
     }
     return { ok: true };
   } catch (e) {

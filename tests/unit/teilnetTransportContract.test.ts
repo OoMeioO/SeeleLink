@@ -103,11 +103,15 @@ function makeAgentHooks(agent: any) {
   const httpCalls: any[] = [];
   const wsCalls: any[] = [];
   const httpRequest = (opts: any) => new Promise<any>((resolve, reject) => {
-    httpCalls.push({ ...opts, headers: { ...(opts.headers || {}) } });
+    // Production hook contract (net-serial.cjs): { host, connectHost, port,
+    // tls, token, path, method, timeoutMs, ... } — token is passed as a
+    // separate field and must be placed in the Authorization header here.
+    const headers: any = { ...(opts.headers || {}) };
+    if (opts.token && !headers.Authorization) headers.Authorization = `Bearer ${opts.token}`;
+    httpCalls.push({ ...opts, headers: { ...headers } });
     const body = opts.body === undefined || opts.body === null
       ? null
       : (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body));
-    const headers: any = { ...(opts.headers || {}) };
     if (body !== null) {
       headers['Content-Type'] = 'application/json';
       headers['Content-Length'] = Buffer.byteLength(body);
@@ -118,7 +122,7 @@ function makeAgentHooks(agent: any) {
       path: opts.path,
       method: opts.method || (body !== null ? 'POST' : 'GET'),
       headers,
-      timeout: opts.timeout || 2000,
+      timeout: opts.timeoutMs || opts.timeout || 2000,
     }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
@@ -167,7 +171,7 @@ function makeAgentHooks(agent: any) {
 }
 
 describe.skipIf(!createAgentSerialTransport)(
-  'pending wiring: Device Agent transport contract',
+  'Device Agent transport contract',
   () => {
     it('rejects non-tailnet targets before any HTTP/WS/socket call', async () => {
       let hookCalls = 0;
@@ -246,6 +250,9 @@ describe.skipIf(!createAgentSerialTransport)(
       await transport.close();
       expect(transport.isOpen).toBe(false);
       await waitFor(() => closes.length > 0, 1000, 'agent transport close');
+      // The transport close resolves after initiating the WS close; the mock
+      // agent releases its serial session when the close handshake completes.
+      await waitFor(() => agent.session === null, 1000, 'agent serial session release');
       expect(agent.session).toBe(null);
     });
 
@@ -282,7 +289,7 @@ describe.skipIf(!createAgentSerialTransport)(
 );
 
 describe.skipIf(!createRfc2217SerialTransport)(
-  'pending wiring: RFC2217 transport contract',
+  'RFC2217 transport contract',
   () => {
     it('rejects non-tailnet targets before connecting', async () => {
       let connectCalls = 0;
@@ -343,13 +350,17 @@ describe.skipIf(!createRfc2217SerialTransport)(
   },
 );
 
-describe('pending wiring inventory', () => {
-  it('documents whether the phase-2 network transports are wired yet', () => {
-    // Intentionally non-failing: this is an explicit, visible wiring marker
-    // for the coordinator/core worker. See tests/README.md for the contract.
+describe('phase-2 transport wiring inventory', () => {
+  it('runs the Device Agent contract against the production export', () => {
+    // Device Agent is wired: serial-transport.cjs exports
+    // createAgentSerialTransport (alias of createDeviceAgentTransport).
+    expect(typeof createAgentSerialTransport).toBe('function');
+    const { createDeviceAgentTransport } = require('../../electron/net-serial.cjs');
+    expect(serialTransport.createAgentSerialTransport).toBe(createDeviceAgentTransport);
+    // RFC2217 remains optional; its contract activates automatically once a
+    // factory is exported. See tests/README.md.
     const pending: string[] = [];
-    if (!createAgentSerialTransport) pending.push('agent');
     if (!createRfc2217SerialTransport) pending.push('rfc2217');
-    expect(Array.isArray(pending)).toBe(true);
+    expect(pending).toEqual(createRfc2217SerialTransport ? [] : ['rfc2217']);
   });
 });

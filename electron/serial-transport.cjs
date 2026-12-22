@@ -81,7 +81,7 @@ function normalizeSerialConnectRequest(params, opts = {}) {
   } else if (params && typeof params === 'object') {
     raw = { ...params };
   } else {
-    return { ok: false, error: 'serial connect parameters required' };
+    return { ok: false, code: 'INVALID_REQUEST', error: 'serial connect parameters required' };
   }
 
   const connId = typeof raw.connId === 'string' && raw.connId.trim() ? raw.connId : null;
@@ -90,14 +90,14 @@ function normalizeSerialConnectRequest(params, opts = {}) {
     ? 'local'
     : String(transportRaw).trim().toLowerCase();
   if (!SERIAL_TRANSPORTS.has(transport)) {
-    return { ok: false, error: 'unsupported serial transport: ' + String(transportRaw) };
+    return { ok: false, code: 'UNSUPPORTED_TRANSPORT', error: 'unsupported serial transport: ' + String(transportRaw) };
   }
   const baudRate = raw.baudRate;
   const allowProbe = raw.allowProbe === true;
 
   if (transport === 'local') {
     const port = raw.port;
-    if (!isValidSerialPort(port)) return { ok: false, error: 'invalid serial port' };
+    if (!isValidSerialPort(port)) return { ok: false, code: 'INVALID_PORT', error: 'invalid serial port' };
     return {
       ok: true,
       transport: 'local',
@@ -141,7 +141,14 @@ function normalizeSerialConnectRequest(params, opts = {}) {
   }
   const policy = opts.policy && typeof opts.policy === 'object' ? opts.policy : {};
   const check = validateTailnetTarget(host, tcpPort, policy);
-  if (!check.allowed) return { ok: false, error: check.error || 'target not allowed', reason: check.reason };
+  if (!check.allowed) {
+    return {
+      ok: false,
+      code: check.reason === 'invalid-port' ? 'INVALID_PORT' : 'TAILNET_TARGET_REJECTED',
+      error: check.error || 'target not allowed',
+      reason: check.reason,
+    };
+  }
   if (transport === 'tcp') {
     return {
       ok: true,
@@ -160,8 +167,8 @@ function normalizeSerialConnectRequest(params, opts = {}) {
   }
   // Device Agent transport: remote serial device + optional token/TLS.
   const deviceCheck = normalizeRemoteSerialDevice(device);
-  if (!deviceCheck.ok) return { ok: false, error: deviceCheck.error };
-  if (!isValidTokenString(raw.token)) return { ok: false, error: 'invalid token' };
+  if (!deviceCheck.ok) return { ok: false, code: 'INVALID_DEVICE', error: deviceCheck.error };
+  if (!isValidTokenString(raw.token)) return { ok: false, code: 'INVALID_TOKEN', error: 'invalid token' };
   let tls = false;
   if (raw.tls === true) tls = true;
   else if (raw.tls && typeof raw.tls === 'object') {

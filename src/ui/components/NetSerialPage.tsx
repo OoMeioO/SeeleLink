@@ -33,6 +33,7 @@ import {
   parseNetSerialBaud,
   parseNetSerialPort,
   peerDisplayName,
+  peerPort,
   peerPrimaryHost,
   validateNetSerialTarget,
   validateRemoteDevicePath,
@@ -45,7 +46,7 @@ interface NetSerialPageProps {
   activeKey: string | null;
   /** True while the page is actually shown (keep-alive container stays mounted). */
   visible?: boolean;
-  onConnect: (target: { host: string; name?: string }) => void;
+  onConnect: (target: { host: string; name?: string; port?: number }) => void;
   onDisconnect: (connId: string) => void;
   onActivate: (key: string) => void;
 }
@@ -322,12 +323,13 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
             {peers.map((peer, idx) => {
               const host = peerPrimaryHost(peer);
               const name = peerDisplayName(peer);
-              const session = findSessionForPeer(sessions, peer, activePort, transport);
+              const pPort = peerPort(peer, activePort);
+              const session = findSessionForPeer(sessions, peer, pPort, transport);
               const status = session ? statuses[session.connId] : null;
               const stateDisplay = describeNetSerialState(status?.state || 'idle');
               const isActive = !!session && session.key === activeKey;
               const busy = busyKey === 'unpair:' + host;
-              const address = formatNetSerialEndpoint(host, portText);
+              const address = formatNetSerialEndpoint(host, pPort);
               const errHint = status?.lastError ? describeNetSerialError(status.lastError, tokens[session?.connId || ''] ? [tokens[session!.connId]] : []) : '';
               return (
                 <div
@@ -365,7 +367,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                             onActivate(session.key);
                             void reconnectNetSerialSession(session.connId, session.conn);
                           } else {
-                            onConnect({ host, name });
+                            onConnect({ host, name, port: pPort });
                           }
                         }}
                       >

@@ -21,6 +21,11 @@ const {
   validateTailnetTarget,
   resolveTailnetTarget,
 } = require('../../electron/tailnet-policy.cjs');
+const {
+  parseTailscaleStatus,
+  discoverTailnetPeers,
+} = require('../../electron/tailnet-discovery.cjs');
+const { pairNetSerialTarget } = require('../../electron/net-serial-peers.cjs');
 
 describe('tailscale status --json fixtures', () => {
   it('builds a realistic running status with online/offline peers', () => {
@@ -191,6 +196,126 @@ describe('fake tailscale execFile fixture', () => {
     const ok = await sequence('tailscale', ['status', '--json']);
     expect(JSON.parse(ok.stdout).BackendState).toBe('Running');
     expect(sequence.calls.length).toBe(2);
+  });
+});
+
+describe('tailnet discovery provider (production tailnet-discovery.cjs)', () => {
+  it('parses fixture status JSON into normalized peers and self metadata', () => {
+    const parsed = parseTailscaleStatus(FIXTURES.runningStatusJson());
+    expect(parsed.ok).toBe(true);
+    expect(parsed.source).toBe('tailscale-status');
+    expect(parsed.backendState).toBe('Running');
+    expect(parsed.running).toBe(true);
+    expect(parsed.magicDnsSuffix).toBe('example-tailnet.ts.net');
+    expect(parsed.self).toMatchObject({
+      hostname: 'studio',
+      dnsName: 'studio.example-tailnet.ts.net',
+      online: true,
+      os: 'macOS',
+    });
+    expect(parsed.peers.map((p: any) => p.hostname).sort()).toEqual(['laptop', 'relay', 'tower']);
+    const tower = parsed.peers.find((p: any) => p.hostname === 'tower');
+    expect(tower).toMatchObject({
+      dnsName: 'tower.example-tailnet.ts.net',
+      ips: ['100.64.0.20', 'fd7a:115c:a1e0::20'],
+      online: true,
+      os: 'linux',
+      tags: ['tag:serial'],
+    });
+    expect(tower.hosts).toContain('tower.example-tailnet.ts.net');
+    expect(tower.hosts).toContain('100.64.0.20');
+    // Online peers sort first.
+    const onlineFlags = parsed.peers.map((p: any) => p.online);
+    expect(onlineFlags.indexOf(false)).toBeGreaterThan(onlineFlags.lastIndexOf(true));
+  });
+
+  it('drops non-tailnet peers and reports stopped / needs-login states honestly', () => {
+    const status = FIXTURES.runningStatus();
+    status.Peer['nodekey:bad'] = {
+      HostName: 'evil',
+      DNSName: 'evil.example.com.',
+      TailscaleIPs: ['8.8.8.8', '127.0.0.1'],
+      Online: true,
+      OS: 'linux',
+    };
+    const parsed = parseTailscaleStatus(status);
+    expect(parsed.ok).toBe(true);
+    expect(parsed.peers.some((p: any) => p.hostname === 'evil')).toBe(false);
+
+    const stopped = parseTailscaleStatus(FIXTURES.stoppedStatus());
+    expect(stopped.ok).toBe(true);
+    expect(stopped.running).toBe(false);
+    expect(stopped.peers).toEqual([]);
+
+    const needsLogin = parseTailscaleStatus(FIXTURES.needsLoginStatus());
+    expect(needsLogin.ok).toBe(true);
+    expect(needsLogin.running).toBe(false);
+    expect(needsLogin.peers).toEqual([]);
+
+    const malformed = parseTailscaleStatus(FIXTURES.malformedStatusJson());
+    expect(malformed.ok).toBe(false);
+    expect(malformed.reason).toBe('invalid-json');
+    expect(malformed.peers).toEqual([]);
+  });
+
+  it('runs the fixture fake execFile and maps CLI failures to manual fallback reasons', async () => {
+    const okExec = createFakeTailscaleExec({ stdout: FIXTURES.runningStatusJson() });
+    const ok = await discoverTailnetPeers({ execFile: okExec });
+    expect(ok.ok).toBe(true);
+    expect(ok.running).toBe(true);
+    expect(ok.peers.length).toBe(3);
+    expect(okExec.calls[0].file).toBe('tailscale');
+    expect(okExec.calls[0].args).toEqual(['status', '--json']);
+
+    const missingExec = createFakeTailscaleExec({
+      error: Object.assign(new Error('spawn tailscale ENOENT'), { code: 'ENOENT' }),
+    });
+    const missing = await discoverTailnetPeers({ execFile: missingExec });
+    expect(missing).toMatchObject({ ok: false, reason: 'tailscale-unavailable', peers: [] });
+
+    const timeoutExec = createFakeTailscaleExec({
+      error: Object.assign(new Error('timeout'), { killed: true }),
+    });
+    const timedOut = await discoverTailnetPeers({ execFile: timeoutExec });
+    expect(timedOut).toMatchObject({ ok: false, reason: 'tailscale-timeout', peers: [] });
+
+    const failingExec = createFakeTailscaleExec({ code: 1, stderr: 'not logged in' });
+    const failing = await discoverTailnetPeers({ execFile: failingExec });
+    expect(failing.ok).toBe(false);
+    expect(failing.reason).toBe('tailscale-error');
+    expect(failing.peers).toEqual([]);
+
+    const badJsonExec = createFakeTailscaleExec({ stdout: FIXTURES.malformedStatusJson() });
+    const badJson = await discoverTailnetPeers({ execFile: badJsonExec });
+    expect(badJson.ok).toBe(false);
+    expect(badJson.reason).toBe('invalid-json');
+    expect(badJson.peers).toEqual([]);
+  });
+
+  it('pairs discovered fixture peers (MagicDNS pinned via mock lookup)', async () => {
+    const discovered = parseTailscaleStatus(FIXTURES.runningStatus());
+    const lookup = createMockLookup({
+      'tower.example-tailnet.ts.net': { addresses: ['100.64.0.20', 'fd7a:115c:a1e0::20'] },
+    });
+    const paired = await pairNetSerialTarget({
+      host: 'tower.example-tailnet.ts.net',
+      port: 9400,
+      name: 'Tower Serial',
+      lookup,
+    });
+    expect(paired.ok).toBe(true);
+    expect(paired.peer).toMatchObject({
+      dnsName: 'tower.example-tailnet.ts.net',
+      ip: '100.64.0.20',
+      addresses: ['100.64.0.20', 'fd7a:115c:a1e0::20'],
+      name: 'Tower Serial',
+    });
+    // The paired record satisfies requirePaired for both IP and MagicDNS spellings.
+    const peers = paired.peers;
+    expect(validateTailnetTarget('100.64.0.20', 9400, { requirePaired: true, peers }).allowed).toBe(true);
+    expect(validateTailnetTarget('tower.example-tailnet.ts.net', 9400, { requirePaired: true, peers }).allowed).toBe(true);
+    expect(discovered.peers.some((p: any) => p.hosts.includes('100.64.0.20'))).toBe(true);
+    expect(lookup.calls.length).toBe(1);
   });
 });
 

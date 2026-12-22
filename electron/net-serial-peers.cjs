@@ -58,6 +58,8 @@ function sanitizePeerRecord(peer) {
     const addrs = peer.addresses.filter((a) => typeof a === 'string' && a.trim());
     if (addrs.length) out.addresses = addrs.slice(0, 16);
   }
+  const port = Number(peer.port);
+  if (Number.isInteger(port) && port >= 1 && port <= 65535) out.port = port;
   return Object.keys(out).length ? out : null;
 }
 
@@ -81,9 +83,9 @@ async function pairNetSerialTarget({ host, port = 9400, name, peers = [], allowl
       return { ok: false, error: resolved.error || 'DNS resolution failed', reason: resolved.reason };
     }
     const addresses = Array.isArray(resolved.resolvedAddresses) ? resolved.resolvedAddresses.slice() : [];
-    record = { dnsName: base.host, ip: resolved.connectHost, addresses };
+    record = { dnsName: base.host, ip: resolved.connectHost, addresses, port: base.port };
   } else {
-    record = { ip: base.host };
+    record = { ip: base.host, port: base.port };
   }
   const label = sanitizePeerName(name);
   if (label) record.name = label;

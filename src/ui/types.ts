@@ -59,6 +59,8 @@ export interface NetSerialPeer {
   hostname?: string;
   name?: string;
   addresses?: string[];
+  /** Persisted service port for this paired peer (defaults to the transport default when absent). */
+  port?: number;
 }
 
 export interface NetSerialConfig {

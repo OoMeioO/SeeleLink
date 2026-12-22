@@ -476,7 +476,15 @@ function createDeviceAgentTransport(options = {}) {
   const tls = options.tls === true ? true : (options.tls && typeof options.tls === 'object' ? options.tls : false);
   const token = typeof options.token === 'string' ? options.token : '';
   const baudRate = Number(options.baudRate) > 0 ? Number(options.baudRate) : 115200;
-  const timeouts = normalizeTimeouts(options.timeouts);
+  // Accept a simple `timeoutMs` shorthand (connect/request timeout) alongside
+  // the full `timeouts` object; explicit `timeouts` fields win.
+  const timeoutShorthand = Number(options.timeoutMs) > 0
+    ? { connectMs: options.timeoutMs, requestMs: options.timeoutMs }
+    : {};
+  const timeouts = normalizeTimeouts({
+    ...timeoutShorthand,
+    ...(options.timeouts && typeof options.timeouts === 'object' ? options.timeouts : {}),
+  });
   const limits = normalizeNetSerialLimits(options.limits);
   const reconnect = normalizeReconnectOptions(options.reconnect);
   const lookup = typeof options.lookup === 'function' ? options.lookup : undefined;

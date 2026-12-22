@@ -24,8 +24,8 @@ const STATUS_FIXTURE = {
   BackendState: 'Running',
   MagicDNSSuffix: 'tailf91629.ts.net',
   Self: {
-    HostName: 'mac-studio',
-    DNSName: 'mac-studio.tailf91629.ts.net.',
+    HostName: 'workstation',
+    DNSName: 'workstation.tailf91629.ts.net.',
     TailscaleIPs: [HOST_A],
     Online: true,
     OS: 'macOS',
@@ -62,7 +62,7 @@ describe('tailnet discovery (manual + local tailscale status --json)', () => {
     expect(r.backendState).toBe('Running');
     expect(r.running).toBe(true);
     expect(r.magicDnsSuffix).toBe('tailf91629.ts.net');
-    expect(r.self.hostname).toBe('mac-studio');
+    expect(r.self.hostname).toBe('workstation');
     expect(r.peers.length).toBe(2); // invalid "evil" peer dropped
     expect(r.peers[0]).toMatchObject({
       hostname: 'tower',
@@ -139,8 +139,8 @@ describe('net-serial peer pairing (manual MagicDNS / tailnet IP)', () => {
     const first = await pairNetSerialTarget({ host: HOST_A, port: 9400 });
     expect(first.ok).toBe(true);
     expect(first.added).toBe(true);
-    expect(first.peer).toEqual({ ip: HOST_A });
-    expect(first.peers).toEqual([{ ip: HOST_A }]);
+    expect(first.peer).toEqual({ ip: HOST_A, port: 9400 });
+    expect(first.peers).toEqual([{ ip: HOST_A, port: 9400 }]);
 
     const again = await pairNetSerialTarget({ host: HOST_A, port: 9400, peers: first.peers });
     expect(again.ok).toBe(true);
@@ -162,13 +162,27 @@ describe('net-serial peer pairing (manual MagicDNS / tailnet IP)', () => {
       dnsName: 'tower.tailf91629.ts.net',
       ip: HOST_B,
       addresses: [HOST_B],
+      port: 9400,
       name: 'Tower Serial',
     });
   });
 
+  it('persists the pairing port (custom and default) and sanitizes invalid values', async () => {
+    const custom = await pairNetSerialTarget({ host: HOST_A, port: 4001 });
+    expect(custom.ok).toBe(true);
+    expect(custom.peer).toEqual({ ip: HOST_A, port: 4001 });
+    expect(custom.peers).toEqual([{ ip: HOST_A, port: 4001 }]);
+    // Sanitizer keeps valid ports and drops invalid ones.
+    const { sanitizePeerRecord } = require('../../electron/net-serial-peers.cjs');
+    expect(sanitizePeerRecord({ ip: HOST_A, port: 9401 })).toEqual({ ip: HOST_A, port: 9401 });
+    expect(sanitizePeerRecord({ ip: HOST_A, port: 0 })).toEqual({ ip: HOST_A });
+    expect(sanitizePeerRecord({ ip: HOST_A, port: 70000 })).toEqual({ ip: HOST_A });
+    expect(sanitizePeerRecord({ ip: HOST_A, port: 'abc' })).toEqual({ ip: HOST_A });
+  });
+
   it('merges MagicDNS pairing onto an existing IP peer (both spellings paired)', async () => {
     const byIp = await pairNetSerialTarget({ host: HOST_B, port: 9400 });
-    expect(byIp.peers).toEqual([{ ip: HOST_B }]);
+    expect(byIp.peers).toEqual([{ ip: HOST_B, port: 9400 }]);
     const byName = await pairNetSerialTarget({
       host: 'tower.tailf91629.ts.net',
       port: 9400,
@@ -181,6 +195,7 @@ describe('net-serial peer pairing (manual MagicDNS / tailnet IP)', () => {
       ip: HOST_B,
       dnsName: 'tower.tailf91629.ts.net',
       addresses: [HOST_B],
+      port: 9400,
     });
   });
 
@@ -244,6 +259,14 @@ describe('control-plane wiring and local-only trust ops', () => {
     expect(MAIN).toContain('onState: (cid, status, info)');
     expect(MAIN).toContain("webContents.send('serial:state:' + cid");
     expect(MAIN).toContain("sendToWebBridgeByConnId(cid, 'state', entry)");
+    // Explicit disconnect publishes a terminal closed state event.
+    expect(MAIN).toContain('function emitSerialStateClosed(');
+    expect(MAIN).toContain("emitSerialStateClosed(connId, info)");
+    expect(MAIN).toContain("mainWindow.webContents.send('serial:state:' + connId, entry)");
+    expect(MAIN).toContain("sendToWebBridgeByConnId(connId, 'state', entry)");
+    // serial:connect pre-validation failures carry a structured code.
+    expect(MAIN).toMatch(/ipcMain\.handle\('serial:connect'[\s\S]{0,600}code: 'INVALID_REQUEST'/);
+    expect(MAIN).toContain("code: request.code || 'INVALID_REQUEST'");
     // Token resolution goes through the OS keychain and is never logged/displayed.
     expect(MAIN).toContain('function resolveNetSerialAgentToken');
     expect(MAIN).toContain('getDeviceTokenResult()');

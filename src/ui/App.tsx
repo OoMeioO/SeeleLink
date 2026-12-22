@@ -667,11 +667,11 @@ export default function App() {
   // Tailnet 串口：用当前连接参数（传输/端口/波特率/重连/Agent 设备/TLS/内存 Token）
   // 为已配对节点打开网络串口会话；Token 只进 netSerialStore 内存并在 serialConnect
   // 的 token 字段发送，不写入 conn / 配置文件 / localStorage / URL。
-  const openNetSerialSession = useCallback((target: { host: string; name?: string }) => {
+  const openNetSerialSession = useCallback((target: { host: string; name?: string; port?: number }) => {
     const settings = useNetSerialStore.getState().settings;
     const checked = validateNetSerialConnectionInput({
       host: target.host,
-      port: settings.port,
+      port: target.port !== undefined && target.port !== null ? String(target.port) : settings.port,
       transport: settings.transport,
       baudRate: settings.baudRate,
       device: settings.device,

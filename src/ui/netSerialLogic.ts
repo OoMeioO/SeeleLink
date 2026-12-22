@@ -336,6 +336,13 @@ export function peerPrimaryHost(peer: NetSerialPeer | null | undefined): string 
   return '';
 }
 
+/** Persisted per-peer service port, falling back to the current settings port. */
+export function peerPort(peer: NetSerialPeer | null | undefined, fallback: number): number {
+  const p = peer && typeof peer === 'object' ? Number(peer.port) : NaN;
+  if (Number.isInteger(p) && p >= 1 && p <= 65535) return p;
+  return fallback;
+}
+
 export function peerDisplayName(peer: NetSerialPeer | null | undefined): string {
   if (!peer || typeof peer !== 'object') return '';
   for (const c of [peer.name, peer.hostname, peer.dnsName, peer.ip]) {
