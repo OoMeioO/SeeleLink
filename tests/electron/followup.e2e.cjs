@@ -127,6 +127,16 @@ function wsInvoke(port, token, action, data = {}) {
 
 (async () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'seelelink-followup-'));
+  // Electron 45 resolves the macOS keychain through $HOME; point the isolated
+  // HOME's Keychains at the real user's so safeStorage works while ~/.seelelink
+  // stays isolated.
+  if (process.platform === 'darwin') {
+    const realKeychains = path.join(process.env.HOME || os.homedir(), 'Library', 'Keychains');
+    if (fs.existsSync(realKeychains)) {
+      fs.mkdirSync(path.join(home, 'Library'), { recursive: true });
+      fs.symlinkSync(realKeychains, path.join(home, 'Library', 'Keychains'));
+    }
+  }
   const seeleDir = path.join(home, '.seelelink');
   fs.mkdirSync(seeleDir, { recursive: true });
   const controlPort = await getFreePort();
