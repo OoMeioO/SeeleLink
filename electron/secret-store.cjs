@@ -115,9 +115,19 @@ function createSecretStore({ backend, log } = {}) {
   return { PREFIX, isEncrypted, encrypt, decrypt, isAvailable: backendAvailable, status };
 }
 
+/**
+ * R2-08: Linux Electron may fall back to `basic_text` (obfuscation, not real
+ * encryption) or `unknown` when libsecret/kwallet is unavailable. Treat those
+ * as an unavailable keychain so we fail closed instead of claiming security.
+ */
+function isWeakLinuxStorageBackend(backendName) {
+  const b = String(backendName || '').trim().toLowerCase();
+  return !b || b === 'basic_text' || b === 'unknown';
+}
+
 /** Wrap Electron's safeStorage into the injectable backend shape. */
-function createElectronSafeStorageBackend(safeStorage) {
-  const platform = process.platform;
+function createElectronSafeStorageBackend(safeStorage, platformOverride) {
+  const platform = platformOverride || process.platform;
   const name = platform === 'darwin' ? 'macos-keychain'
     : platform === 'win32' ? 'windows-dpapi'
       : 'linux-libsecret';
@@ -125,6 +135,11 @@ function createElectronSafeStorageBackend(safeStorage) {
     name,
     isEncryptionAvailable() {
       if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function') return false;
+      if (platform === 'linux' && typeof safeStorage.getSelectedStorageBackend === 'function') {
+        let selected = '';
+        try { selected = safeStorage.getSelectedStorageBackend(); } catch (e) { return false; }
+        if (isWeakLinuxStorageBackend(selected)) return false;
+      }
       return !!safeStorage.isEncryptionAvailable();
     },
     encryptString(plain) {
@@ -148,4 +163,5 @@ module.exports = {
   SecretStoreUnavailableError,
   createSecretStore,
   createElectronSafeStorageBackend,
+  isWeakLinuxStorageBackend,
 };

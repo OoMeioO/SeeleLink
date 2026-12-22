@@ -78,11 +78,12 @@ describe('F0-06 device_* tailnet target policy', () => {
   });
 
   it('main wires policyProvider into device IPC and device-ipc validates before http/ws', () => {
-    expect(MAIN).toContain('policyProvider: () => getNetSerialPolicyOptions()');
+    expect(MAIN).toContain('policyProvider: () => getDevicePolicyOptions()');
+    expect(MAIN).toContain('tlsProvider:');
     expect(DEVICE_IPC_SRC).toContain('resolveTailnetTarget(');
     expect(DEVICE_IPC_SRC).toMatch(/async function status\(params\)[\s\S]{0,400}validateTarget\(host, port\)/);
     expect(DEVICE_IPC_SRC).toMatch(/async function command\(params\)[\s\S]{0,400}validateTarget\(host, port\)/);
-    expect(DEVICE_IPC_SRC).toMatch(/async function subscribe\(\{ host, port, token \}\)[\s\S]{0,200}validateTarget\(host, port\)/);
+    expect(DEVICE_IPC_SRC).toMatch(/async function subscribe\(params\)[\s\S]{0,300}validateTarget\(host, port\)/);
   });
 });
 
@@ -121,7 +122,8 @@ describe('F0-10 WebBridge ownership cleanup and connId conflicts', () => {
     expect(MAIN).toContain('function checkWebBridgeConnectionAvailable(connId, clientId)');
     const calls = MAIN.match(/checkWebBridgeConnectionAvailable\(connId, clientId\)/g) || [];
     expect(calls.length).toBeGreaterThanOrEqual(7);
-    expect(MAIN).toContain('checkWebBridgeConnectionAvailable(rest.connId, clientId)');
+    expect(MAIN).not.toContain('checkWebBridgeConnectionAvailable(rest.connId, clientId)');
+    expect(MAIN).toMatch(/case 'ftp:connect': \{[\s\S]{0,300}checkWebBridgeConnectionAvailable\(connId, clientId\)/);
     expect(MAIN).toMatch(/case 'ssh:connect': \{[\s\S]{0,300}checkWebBridgeConnectionAvailable\(connId, clientId\)/);
   });
 });

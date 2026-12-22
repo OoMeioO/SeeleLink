@@ -58,6 +58,8 @@ const {
   DEFAULT_WEB_BRIDGE_CONFIG,
   DEFAULT_NET_SERIAL_CONFIG,
   isLoopbackAddress,
+  timingSafeEqualString,
+  parseBoolOption,
   validateControlApiBindConfig,
   validateWebBridgeBindConfig,
   isWebBridgeActionDenied,
@@ -74,6 +76,7 @@ const {
 } = require('./serial-transport.cjs');
 const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
 const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
+const { validateLanAllowlistEntry } = require('./lan-policy.cjs');
 const { findLocalIpForTarget, validateAndroidScanTarget } = require('./android-network.cjs');
 
 // B-01/B-02: in-process serial arbitration shared by Serial sessions, baud
@@ -99,6 +102,9 @@ const defaultConfig = {
   netSerial: { ...DEFAULT_NET_SERIAL_CONFIG, allowlist: [], peers: [] },
   // B-02: probing opens ports and writes probe bytes; explicit opt-in only.
   serial: { autoProbe: false, irProbe: false },
+  // R2-02/R2-04: legacy LAN Device Agent requires explicit opt-in + allowlist;
+  // TLS client support is off by default (plain tailnet/LAN LAN agents).
+  device: { allowLocalNetwork: false, lanAllowlist: [], tls: false },
   log: { enabled: true, path: null, transcript: false, retentionDays: 7 },
   deviceToken: null, // encrypted OS-keychain blob (never plaintext)
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
@@ -204,6 +210,11 @@ function loadConfig() {
       peers: Array.isArray(s.netSerial && s.netSerial.peers) ? s.netSerial.peers : [],
     },
     serial: { ...defaultConfig.serial, ...(s.serial || {}) },
+    device: {
+      ...defaultConfig.device,
+      ...(s.device || {}),
+      lanAllowlist: Array.isArray(s.device && s.device.lanAllowlist) ? s.device.lanAllowlist : [],
+    },
     log: { ...defaultConfig.log, ...s.log },
     windowCapture: { ...defaultConfig.windowCapture, ...s.windowCapture },
     startup: { ...defaultConfig.startup, ...s.startup },
@@ -580,8 +591,10 @@ const deviceOps = registerDeviceIpc({
   log,
   // A-03: device token is stored in the OS keychain; renderer may pass a
   // session token, otherwise main resolves the stored one server-side.
-  // F0-06: Device Agent targets use the same tailnet/allowlist/pairing policy.
-  policyProvider: () => getNetSerialPolicyOptions(),
+  // F0-06 / R2-02: Device Agent targets use the tailnet/allowlist/pairing
+  // policy plus the explicit LAN opt-in allowlist.
+  policyProvider: () => getDevicePolicyOptions(),
+  tlsProvider: () => (appConfig && appConfig.device ? appConfig.device.tls : false),
   resolveToken: () => {
     const r = getDeviceTokenResult();
     return r.ok ? r.value : { error: r.error };
@@ -596,6 +609,48 @@ const deviceOps = registerDeviceIpc({
     const r = getDeviceTokenResult();
     return { ok: r.ok, hasToken: !!(r.ok && r.value), error: r.ok ? null : r.error };
   },
+});
+
+// R2-02: explicit LAN Device Agent pairing / trust allowlist IPC (used by the
+// Device sidebar manual-add / "trust this device" UI). Only private-LAN hosts
+// are accepted; loopback/link-local/metadata/public remain rejected.
+function getDeviceTrustedConfig() {
+  const cfg = (appConfig && appConfig.device) || {};
+  return {
+    allowLocalNetwork: parseBoolOption(cfg.allowLocalNetwork, false),
+    lanAllowlist: Array.isArray(cfg.lanAllowlist) ? cfg.lanAllowlist : [],
+  };
+}
+ipcMain.handle('device:trusted:list', () => ({ ok: true, ...getDeviceTrustedConfig() }));
+ipcMain.handle('device:pair', async (event, params) => {
+  const host = typeof params === 'string' ? params : (params && params.host);
+  const check = validateLanAllowlistEntry(host);
+  if (!check.ok) return { ok: false, error: check.error };
+  if (params && typeof params === 'object' && params.port !== undefined && params.port !== null && params.port !== '') {
+    const port = Number(params.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return { ok: false, error: 'port must be an integer 1-65535' };
+    }
+  }
+  if (!appConfig.device) appConfig.device = { allowLocalNetwork: false, lanAllowlist: [], tls: false };
+  const list = Array.isArray(appConfig.device.lanAllowlist) ? appConfig.device.lanAllowlist.slice() : [];
+  if (!list.some((x) => String(x).trim().toLowerCase() === check.normalized)) list.push(check.host);
+  appConfig.device.lanAllowlist = list;
+  appConfig.device.allowLocalNetwork = true;
+  saveConfig(appConfig);
+  return { ok: true, allowLocalNetwork: true, lanAllowlist: list };
+});
+ipcMain.handle('device:unpair', async (event, params) => {
+  const host = typeof params === 'string' ? params : (params && params.host);
+  if (!host) return { ok: false, error: 'host required' };
+  const lower = String(host).trim().toLowerCase();
+  if (!appConfig.device) appConfig.device = { allowLocalNetwork: false, lanAllowlist: [], tls: false };
+  const list = (Array.isArray(appConfig.device.lanAllowlist) ? appConfig.device.lanAllowlist : [])
+    .filter((x) => String(x).trim().toLowerCase() !== lower);
+  appConfig.device.lanAllowlist = list;
+  appConfig.device.allowLocalNetwork = list.length > 0;
+  saveConfig(appConfig);
+  return { ok: true, allowLocalNetwork: appConfig.device.allowLocalNetwork, lanAllowlist: list };
 });
 
 // ADB device tracker — adb server host:track-devices long connection
@@ -2345,8 +2400,19 @@ function getNetSerialPolicyOptions() {
   const cfg = (appConfig && appConfig.netSerial) || {};
   return {
     allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist : [],
-    requirePaired: cfg.requirePaired === true,
+    // R2-06: strict bool parsing; missing/invalid defaults to true (fail closed).
+    requirePaired: parseBoolOption(cfg.requirePaired, true),
     peers: Array.isArray(cfg.peers) ? cfg.peers : [],
+  };
+}
+
+/** R2-02: Device Agent policy = tailnet policy + explicit LAN opt-in allowlist. */
+function getDevicePolicyOptions() {
+  const cfg = (appConfig && appConfig.device) || {};
+  return {
+    ...getNetSerialPolicyOptions(),
+    allowLocalNetwork: parseBoolOption(cfg.allowLocalNetwork, false),
+    lanAllowlist: Array.isArray(cfg.lanAllowlist) ? cfg.lanAllowlist : [],
   };
 }
 
@@ -4084,12 +4150,19 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // Reuse the Control-API implementation (sanitizes deviceId, verifies
         // get-state, records the connection in androidConnections).
         const r = await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: rest.deviceId }] });
-        if (r && r.ok) trackWebBridgeConnection(clientId, connId);
+        if (r && r.ok) {
+          trackWebBridgeConnection(clientId, connId);
+          // Stream actions are addressed by deviceId; bind it to this client too.
+          if (rest.deviceId && rest.deviceId !== connId) trackWebBridgeConnection(clientId, rest.deviceId);
+        }
         return r;
       }
       case 'android:disconnect': {
+        const androidConn = androidConnections.get(connId);
+        const boundDeviceId = androidConn && androidConn.deviceId;
         const r = await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
         releaseWebBridgeOwnership(connId);
+        if (boundDeviceId) releaseWebBridgeOwnership(boundDeviceId);
         return r;
       }
       case 'android:scanNetwork': {
@@ -4148,37 +4221,38 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // FTP — delegate to ftpOps (registered from ./ftp-ipc.cjs)
       case 'ftp:connect': {
-        const claim = checkWebBridgeConnectionAvailable(rest.connId, clientId);
+        // R2-05: connId was destructured out of `rest`; use the local connId.
+        const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
-        const ftpData = { ...(data || {}) };
+        const ftpData = { ...(data || {}), connId };
         if ((ftpData.password === undefined || ftpData.password === '') && ftpData.connectionId) {
           const pw = resolveSavedConnectionPassword(ftpData.connectionId, ftpData.password);
           if (!pw.ok) return { ok: false, error: pw.error };
           ftpData.password = pw.password;
         }
-        const r = await ftpOps.connect(rest.connId, ftpData);
-        if (r && r.ok) trackWebBridgeConnection(clientId, rest.connId);
+        const r = await ftpOps.connect(connId, ftpData);
+        if (r && r.ok) trackWebBridgeConnection(clientId, connId);
         return r;
       }
       case 'ftp:list':
-        return await ftpOps.list(rest.connId, rest.dir);
+        return await ftpOps.list(connId, rest.dir);
       case 'ftp:pwd':
-        return await ftpOps.pwd(rest.connId);
+        return await ftpOps.pwd(connId);
       case 'ftp:cwd':
-        return await ftpOps.cwd(rest.connId, rest.dir);
+        return await ftpOps.cwd(connId, rest.dir);
       case 'ftp:mkdir':
-        return await ftpOps.mkdir(rest.connId, rest.dir);
+        return await ftpOps.mkdir(connId, rest.dir);
       case 'ftp:delete':
-        return await ftpOps.del(rest.connId, rest.path);
+        return await ftpOps.del(connId, rest.path);
       case 'ftp:upload':
-        return await ftpOps.upload(rest.connId, rest.localPath, rest.remoteDir);
+        return await ftpOps.upload(connId, rest.localPath, rest.remoteDir);
       case 'ftp:download':
-        return await ftpOps.download(rest.connId, rest.remotePath, rest.localDir, rest.expectedSize, rest.transferId);
+        return await ftpOps.download(connId, rest.remotePath, rest.localDir, rest.expectedSize, rest.transferId);
       case 'ftp:cancel':
         return ftpOps.cancel(rest.transferId);
       case 'ftp:disconnect': {
-        const r = ftpOps.disconnect(rest.connId);
-        releaseWebBridgeOwnership(rest.connId);
+        const r = ftpOps.disconnect(connId);
+        releaseWebBridgeOwnership(connId);
         return r;
       }
       case 'shell:showItemInFolder':
@@ -4359,7 +4433,7 @@ async function handleWebBridgeMessage(clientId, msg, ws) {
     const tokenRes = getWebBridgeTokenResult();
     const token = tokenRes.ok ? tokenRes.value : '';
     if (!tokenRes.ok) log('WebBridge: token unavailable:', tokenRes.error);
-    if (type === 'auth' && token && msg.token === token) {
+    if (type === 'auth' && token && timingSafeEqualString(msg.token, token)) {
       client.authenticated = true;
       log('WebBridge: client authenticated, id:', clientId);
       ws.send(JSON.stringify({ type: 'connected', clientId }));
@@ -5948,6 +6022,7 @@ function buildMcpTools() {
 // user action; it is never logged and never included in `mcpApi:getConfig`.
 // Validation/snippet logic lives in a standalone, unit-testable CJS module.
 const { isLoopbackMcpHost, validateMcpServerConfig, isMcpOriginAllowed, buildMcpCopyConfig } = require('./mcp-config.cjs');
+const MAX_MCP_BODY_BYTES = 1024 * 1024; // R2-08: 1 MiB request body cap
 
 async function startMcpServer(cfg) {
   // Always stop the previous HTTP server first so `listening` reflects the
@@ -7347,7 +7422,7 @@ async function startMcpServer(cfg) {
         const sp = auth.indexOf(' ');
         const scheme = sp > 0 ? auth.slice(0, sp) : '';
         const token = sp > 0 ? auth.slice(sp + 1) : '';
-        if (scheme !== 'Bearer' || token !== cfgToken) {
+        if (scheme !== 'Bearer' || !timingSafeEqualString(token, cfgToken)) {
           log('MCP: unauthorized request (missing/invalid Bearer token)');
           res.writeHead(401, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32001, message: 'Unauthorized: missing or invalid Bearer token' } }));
@@ -7355,20 +7430,38 @@ async function startMcpServer(cfg) {
         }
       }
 
-      // Parse body for POST requests
+      // Parse body for POST requests (bounded size, R2-08)
       let body = null;
       if (req.method === 'POST') {
         try {
           body = await new Promise((resolve, reject) => {
             let data = '';
-            req.on('data', chunk => data += chunk);
+            let tooLarge = false;
+            req.on('data', chunk => {
+              if (tooLarge) return;
+              data += chunk;
+              if (Buffer.byteLength(data, 'utf8') > MAX_MCP_BODY_BYTES) {
+                tooLarge = true;
+                const err = new Error('request body too large');
+                err.code = 'BODY_TOO_LARGE';
+                reject(err);
+              }
+            });
             req.on('end', () => {
+              if (tooLarge) return;
               try { resolve(data ? JSON.parse(data) : null); }
               catch (e) { reject(e); }
             });
             req.on('error', reject);
           });
         } catch (e) {
+          if (e && e.code === 'BODY_TOO_LARGE') {
+            log('MCP body too large (limit', MAX_MCP_BODY_BYTES, 'bytes)');
+            try { req.resume(); } catch (e2) { /* ignore */ }
+            res.writeHead(413, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32002, message: 'Request body too large' } }));
+            return;
+          }
           log('MCP body parse error:', e.message);
         }
       }

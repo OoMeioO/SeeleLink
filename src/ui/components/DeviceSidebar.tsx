@@ -4,7 +4,7 @@
  * 发现、连接和状态都来自 DeviceContext；右侧 DevicePage 只负责
  * 能力页签和具体控制面板。
  */
-import React from 'react';
+import React, { useState } from 'react';
 import { useTheme } from '../themes';
 import {
   HardDrive, Wifi, RefreshCw, Check, Power, ShieldCheck, Radio,
@@ -25,7 +25,20 @@ export function DeviceSidebar() {
   const {
     devices, openTabs, selected, token, setToken, connected, status,
     connect, activateTab, connectedOf, refreshStatus, refreshDiscovery,
+    trustedHosts, pairDevice,
   } = useDevice();
+  const [trustHost, setTrustHost] = useState('');
+  const [trustPort, setTrustPort] = useState('9400');
+  const [trustBusy, setTrustBusy] = useState(false);
+  const isTrusted = (host: string) => trustedHosts.some((h) => String(h).toLowerCase() === String(host || '').toLowerCase());
+  const submitTrust = async () => {
+    if (!trustHost.trim()) return;
+    setTrustBusy(true);
+    try {
+      const r = await pairDevice(trustHost.trim(), Number(trustPort) || 9400);
+      if (r?.ok) { setTrustHost(''); setTrustPort('9400'); }
+    } finally { setTrustBusy(false); }
+  };
 
   const usbBound = Boolean(status?.caps?.usb?.bound);
   const currentRes = status?.caps?.display?.current?.join(' × ') || '-';
@@ -233,6 +246,18 @@ export function DeviceSidebar() {
           {row('分辨率', currentRes)}
           {row('HDMI', plugged ? '已插入' : '已拔出')}
           {row('U 盘', usbBound ? '已挂载' : '未挂载')}
+          {!isTrusted(selected.host) && (
+            <button
+              onClick={() => pairDevice(selected.host, selected.port)}
+              title="将该局域网设备加入显式信任白名单（device.lanAllowlist）"
+              style={{
+                width: '100%', marginTop: 6, padding: '5px 8px', fontSize: 11, borderRadius: 6,
+                border: `1px solid ${c.primary}`, background: c.primary + '22', color: c.primary, cursor: 'pointer',
+              }}
+            >
+              信任此设备
+            </button>
+          )}
           <button
             onClick={() => connect(selected)}
             style={{
@@ -257,6 +282,44 @@ export function DeviceSidebar() {
       )}
 
       <div style={{ flex: 1 }} />
+
+      {/* R2-02: explicit LAN Device Agent trust allowlist / manual add */}
+      <div style={{ flexShrink: 0, padding: 10, borderTop: `1px solid ${c.border}` }}>
+        <div style={label}>手动添加/信任局域网设备</div>
+        <div style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
+          <input
+            value={trustHost}
+            onChange={(e) => setTrustHost(e.target.value)}
+            placeholder="192.168.1.50"
+            style={{ ...input, flex: 1, minWidth: 0 }}
+          />
+          <input
+            value={trustPort}
+            onChange={(e) => setTrustPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+            placeholder="9400"
+            style={{ ...input, width: 58 }}
+          />
+        </div>
+        <button
+          onClick={submitTrust}
+          disabled={!trustHost.trim() || trustBusy}
+          style={{
+            width: '100%', padding: '6px 8px', fontSize: 11, borderRadius: 6,
+            border: `1px solid ${c.primary}`, background: c.primary + '22',
+            color: c.primary, cursor: trustHost.trim() ? 'pointer' : 'default', opacity: trustHost.trim() ? 1 : 0.5,
+          }}
+        >
+          {trustBusy ? '添加中...' : '信任并添加'}
+        </button>
+        {trustedHosts.length > 0 && (
+          <div style={{ fontSize: 10, color: c.textTertiary, marginTop: 5, wordBreak: 'break-all' }}>
+            已信任: {trustedHosts.join(', ')}
+          </div>
+        )}
+        <div style={{ fontSize: 9, color: c.textTertiary, marginTop: 4, lineHeight: 1.5 }}>
+          仅显式信任的私网 LAN 设备可连接；tailnet 设备在 config.yaml netSerial.peers 配置。
+        </div>
+      </div>
 
       {/* token */}
       <div style={{ flexShrink: 0, padding: 10, borderTop: `1px solid ${c.border}` }}>

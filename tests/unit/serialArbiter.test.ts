@@ -3,6 +3,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { createRequire } from 'module';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
 const require = createRequire(import.meta.url);
 const {
@@ -116,5 +119,37 @@ describe('createSerialArbiter', () => {
     const arb = createSerialArbiter();
     expect(arb.acquire('', { owner: 'c1', kind: 'serial', baudRate: 115200 }).ok).toBe(false);
     expect(arb.acquire('COM3', { owner: '', kind: 'serial', baudRate: 115200 }).ok).toBe(false);
+  });
+
+  it('same owner string with a different kind cannot bypass arbitration (R2-08)', () => {
+    const arb = createSerialArbiter();
+    expect(arb.acquire('COM9', { owner: 'baud-probe:COM9', kind: 'probe', baudRate: 0 }).ok).toBe(true);
+    const serial = arb.acquire('COM9', { owner: 'baud-probe:COM9', kind: 'serial', baudRate: 115200, share: true });
+    expect(serial.ok).toBe(false);
+    expect(serial.code).toBe('PORT_BUSY');
+    arb.release('COM9', 'baud-probe:COM9');
+
+    expect(arb.acquire('COM9', { owner: 'ir:1', kind: 'ir', baudRate: 9600 }).ok).toBe(true);
+    const probe = arb.acquire('COM9', { owner: 'ir:1', kind: 'probe', baudRate: 0 });
+    expect(probe.ok).toBe(false);
+    expect(probe.code).toBe('PORT_BUSY');
+  });
+
+  it('resolves symlink aliases to the same canonical port key (R2-08)', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-arbiter-'));
+    try {
+      const target = path.join(tmp, 'ttyUSB9');
+      const link = path.join(tmp, 'serial-by-id-link');
+      fs.writeFileSync(target, '');
+      fs.symlinkSync(target, link);
+      expect(canonicalSerialPortKey(link)).toBe(canonicalSerialPortKey(target));
+      const arb = createSerialArbiter();
+      expect(arb.acquire(link, { owner: 'c1', kind: 'serial', baudRate: 115200, share: true }).ok).toBe(true);
+      const conflict = arb.acquire(target, { owner: 'c2', kind: 'serial', baudRate: 9600, share: true });
+      expect(conflict.ok).toBe(false);
+      expect(conflict.code).toBe('BAUD_CONFLICT');
+    } finally {
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
   });
 });

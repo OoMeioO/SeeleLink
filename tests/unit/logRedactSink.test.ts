@@ -69,6 +69,29 @@ describe('redactText (D-01 sink redaction)', () => {
     }
   });
 
+  it('redacts escaped quotes, nested JSON and data/payload/transcript in free text (R2-01)', () => {
+    const cases = [
+      `{"command":"echo \\"${SENTINEL}\\""}`,
+      `{"data":"${SENTINEL}"}`,
+      `{"payload":"${SENTINEL}"}`,
+      `{"transcript":"${SENTINEL}"}`,
+      `payload=${SENTINEL}`,
+      `prefix {"command":"echo \\"${SENTINEL}\\""} suffix`,
+      `\\"data\\":\\"${SENTINEL}\\"`,
+      `{"foo":"{\\"data\\":\\"${SENTINEL}\\"}"}`,
+      `{"outer":{"inner":{"transcript":"${SENTINEL}"}}}`,
+    ];
+    for (const s of cases) {
+      const out = redactText(s);
+      expect(out, s).not.toContain(SENTINEL);
+    }
+    // Nested JSON strings through MCP tool args.
+    const nested = formatMcpToolCall('x', { foo: JSON.stringify({ data: SENTINEL }) });
+    expect(nested).not.toContain(SENTINEL);
+    const nested2 = formatMcpToolCall('x', { foo: { payload: JSON.stringify({ transcript: SENTINEL }) } });
+    expect(nested2).not.toContain(SENTINEL);
+  });
+
   it('redacts PEM private key blocks', () => {
     const pem = `-----BEGIN RSA PRIVATE KEY-----\n${SENTINEL}\n-----END RSA PRIVATE KEY-----`;
     const out = redactText(`key: ${pem}`);

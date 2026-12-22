@@ -11,6 +11,7 @@
 'use strict';
 
 const net = require('net');
+const crypto = require('crypto');
 
 const MIN_WEB_BRIDGE_TOKEN_LENGTH = 8;
 const MIN_REMOTE_WEB_BRIDGE_TOKEN_LENGTH = 24;
@@ -63,6 +64,29 @@ function isLoopbackAddress(remoteAddress) {
 function isValidBindPort(port) {
   const n = Number(port);
   return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+/** Constant-time string comparison (R2-08) using SHA-256 digests. */
+function timingSafeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ha = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const hb = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
+}
+
+/**
+ * Strict boolean option parser for YAML config values (R2-06): accepts real
+ * booleans and explicit "true"/"false" strings; anything else falls back to
+ * the safe default instead of silently treating a string as false.
+ */
+function parseBoolOption(value, defaultValue = false) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+  }
+  return defaultValue;
 }
 
 function isStrongWebBridgeToken(token, minLength = MIN_REMOTE_WEB_BRIDGE_TOKEN_LENGTH) {
@@ -163,12 +187,16 @@ const WEB_BRIDGE_DENIED_ACTIONS = new Set([
   'plugin:uninstall',
   'serial:release',
   'serial:detectBaud',
-  // F0-02: MCP control plane / secret reveal / restart must never be reachable
-  // through the WebBridge cross-channel path (local IPC only).
-  'mcpApi:getConfig',
+  // F0-02 / R2-07: MCP secret reveal / config mutation / restart stay local-IPC
+  // only. Read-only config queries (no token) are allowed for browser settings.
   'mcpApi:getCopyConfig',
   'mcpApi:setConfig',
   'mcpApi:restart',
+]);
+
+// Read-only, non-secret MCP config actions that browser settings may call.
+const WEB_BRIDGE_ALLOWED_MCP_READONLY = new Set([
+  'mcpApi:getConfig',
   'mcpApi:findAvailablePort',
 ]);
 
@@ -193,13 +221,36 @@ const CONNECTION_SCOPED_ACTIONS = new Set([
   'ssh:resize',
   'ws:disconnect',
   'ws:send',
+  // R2-05: FTP and Android connection-scoped actions also require ownership.
+  'ftp:list',
+  'ftp:pwd',
+  'ftp:cwd',
+  'ftp:mkdir',
+  'ftp:delete',
+  'ftp:upload',
+  'ftp:download',
+  'ftp:disconnect',
+  'android:disconnect',
+  'android:screenshot',
+  'android:hierarchy',
+  'android:pageinfo',
+  'android:tap',
+  'android:swipe',
+  'android:text',
+  'android:key',
+  'android:stream:start',
+  'android:stream:stop',
+  'android:stream:status',
+  'android:stream:bootstrap',
+  'android:stream:control',
 ]);
 
 function isWebBridgeActionDenied(action) {
   const act = String(action || '');
   if (WEB_BRIDGE_DENIED_ACTIONS.has(act)) return true;
-  // Deny the whole MCP control plane over WebBridge (future mcpApi:* actions too).
-  if (act.startsWith('mcpApi:')) return true;
+  // Deny future/unknown mcpApi:* actions over WebBridge except explicit
+  // read-only, non-secret config queries.
+  if (act.startsWith('mcpApi:')) return !WEB_BRIDGE_ALLOWED_MCP_READONLY.has(act);
   return false;
 }
 
@@ -215,11 +266,11 @@ function actionRequiresOwnership(action) {
 function extractConnId(action, payload) {
   if (Array.isArray(payload)) {
     const first = payload[0];
-    if (first && typeof first === 'object') return first.connId || first.id || null;
+    if (first && typeof first === 'object') return first.connId || first.id || first.deviceId || null;
     if (typeof first === 'string') return first;
     return null;
   }
-  if (payload && typeof payload === 'object') return payload.connId || payload.id || null;
+  if (payload && typeof payload === 'object') return payload.connId || payload.id || payload.deviceId || null;
   if (typeof payload === 'string') return payload;
   return null;
 }
@@ -298,12 +349,15 @@ module.exports = {
   DEFAULT_WEB_BRIDGE_CONFIG,
   DEFAULT_NET_SERIAL_CONFIG,
   WEB_BRIDGE_DENIED_ACTIONS,
+  WEB_BRIDGE_ALLOWED_MCP_READONLY,
   LOCAL_ONLY_ACTIONS,
   CONNECTION_SCOPED_ACTIONS,
   isLoopbackHost,
   isLoopbackAddress,
   isValidBindPort,
   isStrongWebBridgeToken,
+  timingSafeEqualString,
+  parseBoolOption,
   validateWebBridgeBindConfig,
   validateControlApiBindConfig,
   isWebBridgeActionDenied,

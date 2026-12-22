@@ -11,6 +11,8 @@
  */
 'use strict';
 
+const fs = require('fs');
+
 let generationCounter = 0;
 
 /**
@@ -23,6 +25,14 @@ function canonicalSerialPortKey(portPath) {
   if (typeof portPath !== 'string') return '';
   let p = portPath.trim();
   if (!p) return '';
+  // Resolve symlinks (e.g. /dev/serial/by-id/... or /dev/tty.X -> /dev/cu.X)
+  // when the path exists; fall back to the literal path for tests/unknown paths.
+  try {
+    if (fs.existsSync(p)) {
+      const real = typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+      if (real) p = real;
+    }
+  } catch (e) { /* keep literal */ }
   if (/^COM\d+$/i.test(p)) return p.toUpperCase();
   if (p.startsWith('/dev/tty.')) return '/dev/cu.' + p.slice('/dev/tty.'.length);
   return p;
@@ -65,6 +75,15 @@ function createSerialArbiter() {
 
     if (existing) {
       if (existing.owners.has(owner)) {
+        // R2-08: same owner string with a different kind (e.g. a user-chosen
+        // connId colliding with a probe/IR owner) must NOT bypass arbitration.
+        if (existing.kind !== kind) {
+          return {
+            ok: false,
+            code: 'PORT_BUSY',
+            error: `serial port ${portPath} is busy (${existing.kind} lease owned by another kind: ${kind})`,
+          };
+        }
         if (kind === 'serial' && existing.kind === 'serial'
             && baudRate && existing.baudRate && baudRate !== existing.baudRate) {
           return {
@@ -73,7 +92,7 @@ function createSerialArbiter() {
             error: `serial port ${portPath} is already open at ${existing.baudRate} baud (requested ${baudRate})`,
           };
         }
-        return { ok: true, shared: true, generation: existing.generation, lease: existing };
+        return { ok: true, shared: existing.shared, generation: existing.generation, lease: existing };
       }
       if (kind === 'serial' && existing.kind === 'serial' && share && existing.shared) {
         if (baudRate && existing.baudRate && baudRate !== existing.baudRate) {
