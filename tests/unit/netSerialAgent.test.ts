@@ -663,6 +663,9 @@ describe('P2 regression: Agent realpath, serial:closed lifecycle, hot unplug, he
     expect(mock.closedEvents.some((e: any) => (
       e.type === 'serial:closed' && e.dev === '/dev/ttyUSB0' && e.reason === 'idle_timeout'
     ))).toBe(true);
+    // The server increments the expiry counter before the WS frame reaches the
+    // client; wait for the client to observe serial:closed and transition.
+    await waitFor(() => states.some((s) => s === 'reconnecting' || s === 'error'), 2000);
     expect(states.some((s) => s === 'reconnecting' || s === 'error')).toBe(true);
     await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
 
