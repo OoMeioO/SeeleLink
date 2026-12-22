@@ -30,6 +30,11 @@ class Backend:
         """Return True when this backend can operate on the current machine."""
         return False
 
+    @classmethod
+    def probe(cls, config):
+        """Return safe capability metadata without constructing the backend."""
+        return {}
+
     def start(self):
         """Called once after the backend is constructed."""
 
@@ -53,18 +58,25 @@ class Registry:
         self.config = config
         self.publisher = publisher
         self.backends = {}
+        self._probed = {}
         self._started = []
         for cls in backend_classes:
             try:
                 if not cls.detect(config):
                     LOG.info("backend %s not available on this device", cls.__name__)
                     continue
+                if not start_backends:
+                    # Diagnostic probe mode: never instantiate backends (their
+                    # constructors may touch hardware, e.g. switch USB role).
+                    caps = cls.probe(config)
+                    self._probed[cls.namespace] = caps if isinstance(caps, dict) else {}
+                    LOG.info("backend %s detected (probe mode)", cls.namespace)
+                    continue
                 backend = cls(config)
                 if publisher is not None:
                     backend.publish = publisher
-                if start_backends:
-                    backend.start()
-                    self._started.append(backend)
+                backend.start()
+                self._started.append(backend)
                 self.backends[cls.namespace] = backend
                 LOG.info("backend %s ready (%s)", cls.namespace, cls.__name__)
             except Exception as exc:  # pragma: no cover - defensive
@@ -85,10 +97,12 @@ class Registry:
                 caps[namespace] = backend.capabilities()
             except Exception as exc:
                 caps[namespace] = {"error": str(exc)}
+        for namespace, probed in self._probed.items():
+            caps.setdefault(namespace, probed)
         return caps
 
     def has(self, namespace):
-        return namespace in self.backends
+        return namespace in self.backends or namespace in self._probed
 
     def handle(self, namespace, action, args, client_id=None):
         backend = self.backends.get(namespace)

@@ -182,6 +182,7 @@ class SecurityPolicyTests(unittest.TestCase):
         self.assertFalse(DEFAULT_CONFIG["allow_insecure_plaintext"])
         self.assertFalse(DEFAULT_CONFIG["tls_enabled"])
         self.assertFalse(DEFAULT_CONFIG["allow_root"])
+        self.assertFalse(DEFAULT_CONFIG["discovery"])
         missing = os.path.join(self.tmpdir, "missing.json")
         cfg = load_config(path=missing)
         self.assertEqual(cfg["bind"], "127.0.0.1")
@@ -300,21 +301,45 @@ class SecurityPolicyTests(unittest.TestCase):
                 "ftp_port": 0,
             }, handle)
 
+        from seelelink_agent.backends.usb.configfs import UsbGadgetBackend
+
         started = []
+        constructed = []
+        usb_side_effects = []
         with mock.patch.object(
             FtpServerBackend,
             "start",
             autospec=True,
             side_effect=lambda self_backend: started.append(self_backend),
+        ), mock.patch.object(
+            FtpServerBackend,
+            "__init__",
+            autospec=True,
+            side_effect=lambda self_backend, cfg: constructed.append("ftp"),
+        ), mock.patch.object(
+            UsbGadgetBackend, "detect", return_value=True
+        ), mock.patch.object(
+            UsbGadgetBackend,
+            "__init__",
+            autospec=True,
+            side_effect=lambda self_backend, cfg: constructed.append("usb"),
+        ), mock.patch.object(
+            UsbGadgetBackend,
+            "_ensure_device_mode",
+            side_effect=lambda: usb_side_effects.append("role"),
         ), mock.patch.object(agent_main, "setup_logging"):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 code = agent_main.main(["--print-caps", "--config", config_path])
         self.assertEqual(code, 0)
         self.assertEqual(started, [])
+        self.assertEqual(constructed, [])
+        self.assertEqual(usb_side_effects, [])
         caps = json.loads(out.getvalue())
         self.assertIn("ftp", caps)
         self.assertFalse(caps["ftp"]["running"])
+        self.assertIn("usb", caps)
+        self.assertTrue(caps["usb"]["probe"])
 
         # --print-caps must refuse root without explicit allow_root.
         with mock.patch(
@@ -346,6 +371,64 @@ class SecurityPolicyTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()):
             code = agent_main.main(["--print-caps", "--config", bad_bool])
         self.assertEqual(code, 2)
+
+    def test_probe_mode_does_not_construct_backends(self):
+        from seelelink_agent.core.registry import Backend, Registry
+
+        constructed = []
+
+        class SideEffectBackend(Backend):
+            namespace = "side"
+
+            @classmethod
+            def detect(cls, config):
+                return True
+
+            def __init__(self, config):
+                constructed.append(self)
+                super().__init__(config)
+
+            @classmethod
+            def probe(cls, config):
+                return {"probe": True, "running": False}
+
+        registry = Registry({}, [SideEffectBackend], start_backends=False)
+        self.assertEqual(constructed, [])
+        self.assertTrue(registry.has("side"))
+        self.assertEqual(
+            registry.capabilities()["side"], {"probe": True, "running": False}
+        )
+
+        from seelelink_agent.backends.usb.configfs import UsbGadgetBackend
+
+        with mock.patch.object(
+            UsbGadgetBackend, "_ensure_device_mode", side_effect=AssertionError("role")
+        ), mock.patch.object(
+            UsbGadgetBackend, "__init__", side_effect=AssertionError("ctor")
+        ):
+            caps = UsbGadgetBackend.probe({})
+        self.assertEqual(caps["backend"], "configfs")
+        self.assertTrue(caps["probe"])
+
+    def test_discovery_default_off_and_loopback_guard(self):
+        from seelelink_agent.main import should_start_discovery
+
+        self.assertFalse(should_start_discovery({}))
+        self.assertFalse(
+            should_start_discovery({"discovery": "false", "bind": "100.64.0.5"})
+        )
+        with mock.patch("seelelink_agent.main.LOG.warning"):
+            self.assertFalse(
+                should_start_discovery({"discovery": True, "bind": "127.0.0.1"})
+            )
+            self.assertFalse(
+                should_start_discovery({"discovery": True, "bind": "::1"})
+            )
+        self.assertTrue(
+            should_start_discovery({"discovery": True, "bind": "100.64.0.5"})
+        )
+        with self.assertRaises(ConfigError):
+            should_start_discovery({"discovery": "yes", "bind": "100.64.0.5"})
 
     def test_agent_refuses_root_unless_explicit(self):
         with mock.patch("seelelink_agent.core.security.os.geteuid", return_value=0):

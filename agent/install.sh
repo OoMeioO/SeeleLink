@@ -123,7 +123,7 @@ else
   "name": "$NAME",
   "bind": "$BIND",
   "port": 9400,
-  "discovery": true,
+  "discovery": false,
   "discovery_port": 9399,
   "discovery_interval": 3.0,
   "token": "$TOKEN",

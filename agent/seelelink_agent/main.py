@@ -15,7 +15,13 @@ from .core.auth import Auth
 from .core.config import load_config, setup_logging
 from .core.discovery import DiscoveryBeacon
 from .core.registry import Registry
-from .core.security import ConfigError, ensure_not_root, parse_bool, validate_security
+from .core.security import (
+    ConfigError,
+    ensure_not_root,
+    is_loopback_host,
+    parse_bool,
+    validate_security,
+)
 from .core.server import AgentServer
 
 from .backends.display.x3_fb import X3FbDisplay
@@ -37,6 +43,17 @@ BACKEND_CLASSES = [
 ]
 
 
+def should_start_discovery(config):
+    """Discovery broadcast is opt-in and never enabled on a loopback bind."""
+    if not parse_bool("discovery", config.get("discovery", False)):
+        return False
+    bind = str(config.get("bind") or "127.0.0.1")
+    if is_loopback_host(bind):
+        LOG.warning("discovery beacon disabled for loopback bind %s", bind)
+        return False
+    return True
+
+
 class Agent:
     def __init__(self, config):
         self.config = config
@@ -51,7 +68,7 @@ class Agent:
         self.registry = Registry(config, BACKEND_CLASSES, publisher=self.broadcast)
         self.server = AgentServer(self, config, self.auth)
         self.discovery = None
-        if config.get("discovery"):
+        if should_start_discovery(config):
             self.discovery = DiscoveryBeacon(config, self.status)
 
     # -- lifecycle ---------------------------------------------------------

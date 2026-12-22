@@ -49,6 +49,12 @@ class X3FbDisplay(DisplayBackend):
             return False
         return os.path.exists("/sys/bus/i2c/devices/%s" % LT8618_I2C_DEV)
 
+    @classmethod
+    def probe(cls, config):
+        caps = super().probe(config)
+        caps["panel"] = "LT8618SXB"
+        return caps
+
     def __init__(self, config):
         self.max_width = int(config.get("display_max_width") or 1920)
         self.max_height = int(config.get("display_max_height") or 1080)

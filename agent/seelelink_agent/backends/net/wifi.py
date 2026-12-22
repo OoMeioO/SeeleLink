@@ -66,6 +66,15 @@ class WifiBackend(Backend):
             return False
         return _wifi_iface() is not None
 
+    @classmethod
+    def probe(cls, config):
+        return {
+            "backend": "networkmanager",
+            "iface": _wifi_iface(),
+            "actions": ["status", "wifi:scan", "wifi:connect", "wifi:forget", "wifi:profiles"],
+            "probe": True,
+        }
+
     def __init__(self, config):
         super().__init__(config)
         self.iface = _wifi_iface()

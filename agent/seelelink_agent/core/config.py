@@ -21,7 +21,7 @@ DEFAULT_CONFIG = {
     "name": None,                 # advertised device name (default: hostname)
     "bind": "127.0.0.1",          # loopback by default; use a tailnet IP or TLS for remote
     "port": 9400,                 # HTTP / WebSocket port
-    "discovery": True,            # enable UDP discovery broadcast
+    "discovery": False,           # UDP 9399 LAN broadcast is opt-in (default off)
     "discovery_port": 9399,
     "discovery_interval": 3.0,    # seconds
     "token": "",                  # shared secret (Authorization: Bearer header only)

@@ -18,6 +18,7 @@ import time
 import uuid
 
 from ...core.registry import Backend
+from ...core.security import parse_bool
 
 LOG = logging.getLogger("seelelink_agent.usb")
 
@@ -99,6 +100,27 @@ class UsbGadgetBackend(Backend):
             return True
         return os.path.exists(DWC3_DEV)
 
+    @classmethod
+    def probe(cls, config):
+        udcs = glob.glob("/sys/class/udc/*")
+        functions = []
+        if os.path.exists("/sys/kernel/config"):
+            functions = ["mass_storage", "acm",
+                         (config.get("usb_net_function") or "rndis").lower()]
+            if glob.glob("/lib/modules/*/kernel/drivers/usb/gadget/function/usb_f_uvc.ko"):
+                functions.append("uvc")
+        return {
+            "backend": "configfs",
+            "udc": os.path.basename(udcs[0]) if udcs else None,
+            "functions": functions,
+            "udisk": config.get("udisk_backing"),
+            "actions": ["status", "role", "udisk:mount", "udisk:eject", "udisk:media",
+                        "serial:on", "serial:off",
+                        "net:on", "net:off", "net:status",
+                        "uvc:status", "uvc:on", "uvc:off", "uvc:image"],
+            "probe": True,
+        }
+
     def __init__(self, config):
         super().__init__(config)
         self.gadget_name = config.get("gadget_name") or "seelelink"
@@ -108,7 +130,7 @@ class UsbGadgetBackend(Backend):
         self._serial = uuid.uuid4().hex[:12]
         self._uvc_proc = None
         self._uvc_image = None
-        self.usb_net_enabled = bool(config.get("usb_net", True))
+        self.usb_net_enabled = parse_bool("usb_net", config.get("usb_net", True))
         self.usb_net_function = (config.get("usb_net_function") or "rndis").lower()
         self.usb_net_iface = config.get("usb_net_iface") or "usb0"
         self.usb_net_ip = config.get("usb_net_ip") or "192.168.7.2"

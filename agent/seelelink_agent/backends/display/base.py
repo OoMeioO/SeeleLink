@@ -48,6 +48,20 @@ class DisplayBackend(Backend):
     def _set_blank(self, on):
         raise NotImplementedError
 
+    @classmethod
+    def probe(cls, config):
+        return {
+            "backend": cls.backend_name,
+            "max": [
+                int(config.get("display_max_width") or cls.max_width),
+                int(config.get("display_max_height") or cls.max_height),
+            ],
+            "actions": ["status", "image", "mode", "plug", "blank"],
+            "plug": True,
+            "formats": ["png", "raw"],
+            "probe": True,
+        }
+
     # -- capabilities ------------------------------------------------------
     def capabilities(self):
         return {

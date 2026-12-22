@@ -27,6 +27,20 @@ class FtpServerBackend(Backend):
         # boolean values raise (caught by Registry, leaving FTP unavailable).
         return parse_bool("ftp_enabled", config.get("ftp_enabled", False))
 
+    @classmethod
+    def probe(cls, config):
+        port = config.get("ftp_port")
+        port = 2121 if port is None else int(port)
+        return {
+            "root": os.path.abspath(config.get("ftp_root") or "/var/lib/seelelink-agent/ftp"),
+            "bind": str(config.get("ftp_bind") or "127.0.0.1").strip(),
+            "port": port,
+            "user": config.get("ftp_user") or "seelelink",
+            "running": False,
+            "actions": ["status", "list", "mkdir", "remove"],
+            "probe": True,
+        }
+
     def __init__(self, config):
         super().__init__(config)
         self.root = os.path.abspath(config.get("ftp_root") or "/var/lib/seelelink-agent/ftp")

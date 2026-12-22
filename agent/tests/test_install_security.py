@@ -66,6 +66,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn('"ftp_root": "/var/lib/seelelink-agent/ftp"', self.text)
         self.assertIn('"ftp_password": null', self.text)
         self.assertNotIn("FTP_PASSWORD", self.text)
+        self.assertIn('"discovery": false', self.text)
 
     def test_systemd_unit_is_non_root_and_private_umask(self):
         with open(UNIT_FILE, "r", encoding="utf-8") as handle:
