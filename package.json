@@ -22,7 +22,7 @@
     "postinstall": "node scripts/fix-node-pty-permissions.cjs",
     "test": "npm run test:unit && node tests/run-all.cjs",
     "test:ui": "node tests/ui-smoke.cjs",
-    "test:electron": "node tests/electron/followup.e2e.cjs",
+    "test:electron": "node scripts/ensure-electron.cjs && node tests/electron/followup.e2e.cjs",
     "test:control": "node tests/control-api-tcp.cjs",
     "test:mcp": "node tests/mcp-api-http.cjs",
     "test:coverage": "node tests/integration/feature-coverage.test.cjs",
@@ -34,7 +34,10 @@
     "check:deps": "node scripts/verify-dependencies.cjs",
     "audit": "npm audit --audit-level=high --omit=dev",
     "sbom": "node scripts/generate-sbom.cjs",
-    "test:updater": "electron tests/updater-integrity.cjs"
+    "test:updater": "node scripts/ensure-electron.cjs && electron tests/updater-integrity.cjs",
+    "electron:install": "node scripts/ensure-electron.cjs",
+    "test:agent": "node scripts/run-agent-tests.cjs",
+    "test:unit:electron": "node scripts/run-unit-in-electron.cjs"
   },
   "build": {
     "appId": "com.seelelink.app",

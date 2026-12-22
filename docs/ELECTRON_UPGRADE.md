@@ -18,7 +18,7 @@
 ## 随升级调整的构建/测试项
 
 1. **依赖与工具链**：`electron` → `^45.8.2`；为修复 Vite 严重漏洞并满足 Node 24 工具链，升级 `vite@8.4.5`、`@vitejs/plugin-react@6.3.1`、`vitest@4.1.12`；`vite.config.ts` 用 `import.meta.dirname` 替代 `__dirname`，移除已弃用的 `css.devSourcemap`。
-2. **Electron 二进制安装方式**：Electron 45 不再带 npm `postinstall` 下载脚本，改为 `install.js` / 首次 `require('electron')` 触发下载，并用包内 `checksums.json` 校验 sha256。CI 显式运行 `node node_modules/electron/install.js`。
+2. **Electron 二进制安装方式**：Electron 45 不再带 npm `postinstall` 下载脚本，改为 `install.js` / 首次 `require('electron')` 触发下载，并用包内 `checksums.json` 校验 sha256。CI 通过 `npm run electron:install`（`scripts/ensure-electron.cjs`）按需安装并校验二进制，并用 `actions/cache` 缓存 Electron 下载缓存。
 3. **E2E 隔离**：Electron 45 在 macOS 上 `app.getPath('userData')` 使用 `NSHomeDirectory`（忽略 `HOME` 环境变量），会与正在运行的 SeeleLink 实例的单实例锁冲突。`tests/electron/followup.e2e.cjs` 启动参数增加 `--user-data-dir=<临时目录>`，保证隔离运行。
 4. **双运行时测试**：新增 `scripts/run-unit-in-electron.cjs`，通过 `ELECTRON_RUN_AS_NODE=1` 在 Electron 内嵌 Node 24.24.0 下跑完整 Vitest 单测；CI `electron-e2e` 任务执行。
 

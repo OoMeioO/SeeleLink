@@ -11,6 +11,8 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
+const { ensureElectron } = require('./ensure-electron.cjs');
+ensureElectron();
 const electronPath = require(path.join(ROOT, 'node_modules', 'electron'));
 const vitestEntry = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs');
 

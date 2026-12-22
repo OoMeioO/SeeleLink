@@ -25,6 +25,10 @@ jobs:
         with:
           node-version: '24'
           cache: 'npm'
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
       - name: Install dependencies (official registry + locked integrity)
         run: npm ci --no-fund
       - name: Dependency provenance and install-script gate
@@ -42,6 +46,8 @@ jobs:
         run: npm run build
       - name: Unit tests
         run: npm run test:unit
+      - name: Agent unit tests (Python)
+        run: npm run test:agent
       - name: Offline loopback tests
         run: npm run test:offline
       - name: Generate SBOM (CycloneDX 1.5)
@@ -69,8 +75,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci --no-fund
-      - name: Install Electron binary (official checksums.json verification)
-        run: node node_modules/electron/install.js
+      - name: Install Electron binary (lockfile-verified 45.8.2)
+        run: npm run electron:install
       - name: Require Windows code-signing secrets
         shell: bash
         env:
@@ -115,8 +121,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci --no-fund
-      - name: Install Electron binary (official checksums.json verification)
-        run: node node_modules/electron/install.js
+      - name: Install Electron binary (lockfile-verified 45.8.2)
+        run: npm run electron:install
       - name: Require macOS signing and notarization secrets
         shell: bash
         env:
@@ -183,8 +189,8 @@ jobs:
           cache: 'npm'
       - name: Install dependencies
         run: npm ci --no-fund
-      - name: Install Electron binary (official checksums.json verification)
-        run: node node_modules/electron/install.js
+      - name: Install Electron binary (lockfile-verified 45.8.2)
+        run: npm run electron:install
       - name: Build
         run: npm run build
       - name: Package AppImage
@@ -202,9 +208,53 @@ jobs:
             release/SHA256SUMS-linux.txt
           retention-days: 7
 
+  electron-e2e:
+    name: Electron E2E (macOS, release gate)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --no-fund
+      - name: Dependency provenance and install-script gate
+        run: npm run check:deps
+      - name: Cache Electron download
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ runner.os == 'macOS' && '~/Library/Caches/electron' || '~/.cache/electron' }}
+          key: ${{ runner.os }}-electron-45.8.2-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-45.8.2-
+      - name: Install Electron binary (lockfile-verified 45.8.2)
+        run: npm run electron:install
+      - name: Build
+        run: npm run build
+      - name: Unit tests under Electron embedded Node
+        run: npm run test:unit:electron
+      - name: Update package digest verification (mock Release)
+        run: npm run test:updater
+      - name: Electron follow-up E2E
+        env:
+          SEELELINK_E2E_RESULTS: ${{ github.workspace }}/e2e-results.json
+        run: npm run test:electron
+      - name: Upload E2E results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: electron-e2e-results
+          path: e2e-results.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   publish:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-windows, build-macos, build-linux, electron-e2e]
     runs-on: ubuntu-latest
     env:
       GH_REPO: ${{ github.repository }}

@@ -68,7 +68,7 @@ docs/
 
 ```bash
 npm ci
-node node_modules/electron/install.js  # Electron 45 binary (checksums.json verified)
+npm run electron:install  # install/verify Electron 45.8.2 binary (checksums.json)
 npm run electron:dev   # development
 npm run build          # build only
 npm run dist:win       # Windows NSIS installer
