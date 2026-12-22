@@ -19,7 +19,7 @@
     "gen:api": "node scripts/gen-api-inventory.cjs",
     "check:sync": "node scripts/publish-github.cjs --check",
     "render:icon": "electron scripts/render-icon.cjs",
-    "postinstall": "node scripts/patch-node-pty.cjs",
+    "postinstall": "node scripts/fix-node-pty-permissions.cjs",
     "test": "npm run test:unit && node tests/run-all.cjs",
     "test:ui": "node tests/ui-smoke.cjs",
     "test:electron": "node tests/electron/followup.e2e.cjs",
@@ -28,7 +28,13 @@
     "test:coverage": "node tests/integration/feature-coverage.test.cjs",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
-    "test:all": "npm run test"
+    "test:all": "npm run test",
+    "test:offline": "node tests/run-all.cjs --offline",
+    "test:integration": "node tests/run-all.cjs",
+    "check:deps": "node scripts/verify-dependencies.cjs",
+    "audit": "npm audit --audit-level=high --omit=dev",
+    "sbom": "node scripts/generate-sbom.cjs",
+    "test:updater": "electron tests/updater-integrity.cjs"
   },
   "build": {
     "appId": "com.seelelink.app",
@@ -106,14 +112,18 @@
         }
       ],
       "category": "public.app-category.developer-tools",
-      "identity": null,
       "extendInfo": {
         "NSLocalNetworkUsageDescription": "SeeleLink 需要访问局域网来发现 Android 设备、提供 Web UI / WebBridge 服务。",
         "NSScreenCaptureUsageDescription": "SeeleLink 需要屏幕录制权限来截取窗口画面。",
         "NSAppleEventsUsageDescription": "SeeleLink 需要自动化权限来发送鼠标/键盘事件。",
         "NSAccessibilityUsageDescription": "SeeleLink 需要辅助功能权限来控制窗口。"
       },
-      "artifactName": "SeeleLink-${version}-mac-${arch}.${ext}"
+      "artifactName": "SeeleLink-${version}-mac-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
+      "notarize": true
     },
     "pkg": {
       "installLocation": "/Applications",
@@ -128,19 +138,19 @@
     }
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
-    "basic-ftp": "^5.3.1",
+    "basic-ftp": "^6.2.6",
     "commander": "^12.0.0",
-    "electron-updater": "^6.6.2",
+    "electron-updater": "^6.8.11",
     "iconv-lite": "^0.7.2",
     "js-yaml": "^4.3.2",
     "lucide-react": "^1.7.0",
     "node-pty": "^1.1.0",
     "serialport": "^13.0.0",
     "ssh2": "^1.15.0",
-    "ws": "^8.16.0",
+    "ws": "^8.23.4",
     "zustand": "^5.0.15"
   },
   "devDependencies": {
@@ -150,19 +160,35 @@
     "@types/react-dom": "^18.3.0",
     "@types/ssh2": "^1.11.0",
     "@types/ws": "^8.5.0",
-    "@vitejs/plugin-react": "^4.2.0",
-    "electron": "^30.5.1",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
-    "patch-package": "^8.0.1",
     "playwright": "^1.59.1",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "tsx": "^4.7.0",
     "typescript": "^5.4.0",
-    "vite": "^5.2.0",
-    "vitest": "^4.1.4"
+    "vite": "^8.4.5",
+    "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.12.0"
+  },
+  "allowScripts": {
+    "@serialport/bindings-cpp@13.0.0": true,
+    "cpu-features@0.0.10": true,
+    "electron-winstaller@5.4.0": true,
+    "fsevents@2.3.3": true,
+    "node-pty@1.1.0": true,
+    "ssh2@1.17.0": true,
+    "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    },
+    "app-builder-lib": {
+      "semver": "^7.8.6"
+    }
   }
 }

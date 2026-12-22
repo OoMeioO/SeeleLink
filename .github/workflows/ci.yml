@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags-ignore: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: '--max-old-space-size=4096'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  verify:
+    name: Verify (supply chain / build / unit / offline loopback)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies (official registry + locked integrity)
+        run: npm ci --no-fund
+      - name: Dependency provenance and install-script gate
+        run: npm run check:deps
+      - name: Production dependency audit (high/critical blocking)
+        run: npm run audit
+      - name: Full dependency audit report (dev included, informational)
+        run: |
+          npm audit --json > audit-report.json || true
+      - name: Secrets / public repository gate
+        run: npm run check:public
+      - name: Type check
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Offline loopback tests
+        run: npm run test:offline
+      - name: Generate SBOM (CycloneDX 1.5)
+        run: npm run sbom
+      - name: Upload supply-chain evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: supply-chain-evidence
+          path: |
+            sbom.cdx.json
+            audit-report.json
+          retention-days: 30
+
+  electron-e2e:
+    name: Electron E2E (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --no-fund
+      - name: Dependency provenance and install-script gate
+        run: npm run check:deps
+      - name: Install Electron binary (official checksums.json verification)
+        run: node node_modules/electron/install.js
+      - name: Build
+        run: npm run build
+      - name: Unit tests under Electron embedded Node
+        run: node scripts/run-unit-in-electron.cjs
+      - name: Update package digest verification (mock Release)
+        run: npm run test:updater
+      - name: Electron follow-up E2E
+        env:
+          SEELELINK_E2E_RESULTS: ${{ github.workspace }}/e2e-results.json
+        run: npm run test:electron
+      - name: Upload E2E results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: electron-e2e-results
+          path: e2e-results.json
+          if-no-files-found: ignore
+          retention-days: 14

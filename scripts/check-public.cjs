@@ -59,6 +59,9 @@ const RULES = [
     id: 'private-ip-192',
     desc: '192.168.x.x 内网地址',
     re: /\b192\.168\.\d{1,3}\.\d{1,3}\b/,
+    // Device Agent 的 USB RNDIS 默认网段（192.168.7.0/24）是协议常量，
+    // 仅允许与 usb_net_ip / usb_net_dhcp_* 同行的这三个默认地址。
+    allow: /usb_net_(?:ip|dhcp_start|dhcp_end)[^\n]*192\.168\.7\.(?:2|10|100)\b|192\.168\.7\.(?:2|10|100)\b[^\n]*usb_net_(?:ip|dhcp_start|dhcp_end)/,
   },
   {
     id: 'private-ip-10',

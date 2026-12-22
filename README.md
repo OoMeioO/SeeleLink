@@ -47,14 +47,16 @@ sudo ./install.sh --name my-device   # token 自动生成到 /etc/seelelink-agen
 ## 快速开始
 
 ```bash
-npm install
+npm ci                  # Node >= 22.12；使用官方 registry 与锁文件 integrity
+node node_modules/electron/install.js  # 下载 Electron 45 二进制（校验 checksums.json）
 npm run electron:dev   # 开发模式（构建 + 启动）
 npm run build           # 仅构建
+npm run test:offline    # 离线回环测试门禁
 npm run dist:win        # Windows 安装包（NSIS exe）
 npm run dist:mac        # macOS 安装包（pkg + dmg）
 ```
 
-> 发布流程、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)；macOS 安装、权限（屏幕录制/辅助功能）、Gatekeeper 与构建说明见 [docs/macos.md](docs/macos.md)。
+> 发布流程、签名/公证、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)；依赖治理/CI/SBOM 见 [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md)；macOS 安装、权限（屏幕录制/辅助功能）、Gatekeeper 与构建说明见 [docs/macos.md](docs/macos.md)。
 >
 > 截图黑屏？用 `npm run electron:dev -- --debug-gpu` 禁用硬件加速，或在 Settings 配置截图模式（auto / foreground / gdi）。
 
@@ -137,7 +139,7 @@ Settings 页可查看/打开该文件;旧 config.json / connections.json / ir-da
 | 平台 | 状态 |
 |------|------|
 | Windows | ✅ 完整（窗口自动化/托盘/NSIS） |
-| macOS | ✅ 核心功能可用（arm64 + x64，免签；桌面自动化受限，见 [docs/macos.md](docs/macos.md)） |
+| macOS | ✅ 核心功能可用（arm64 + x64，macOS 13+；发布包签名/公证，桌面自动化受限，见 [docs/macos.md](docs/macos.md)） |
 | Linux | 🟡 编译通过 / 功能待验证 |
 
 ---

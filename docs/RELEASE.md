@@ -8,8 +8,9 @@
 | macOS | `SeeleLink-<version>-mac-arm64.pkg` | Apple Silicon，安装到 `/Applications/SeeleLink.app` |
 | macOS | `SeeleLink-<version>-mac-x64.pkg` | Intel Mac，安装到 `/Applications/SeeleLink.app` |
 | macOS | `SeeleLink-<version>-mac-<arch>.dmg` | 可选的手动分发格式 |
+| Linux | `SeeleLink-<version>-<arch>.AppImage` | Linux 分发（未签名） |
 
-配套清单：Windows 的 `latest.yml` 由 electron-builder 生成并随 Release 上传。
+配套清单：Windows 的 `latest.yml` 由 electron-builder 生成并随 Release 上传；每个平台构建后生成 `SHA256SUMS.txt`；Release 同时上传 `SeeleLink-<tag>-sbom.cdx.json`（CycloneDX 1.5 SBOM）。
 
 ## 图标
 
@@ -32,11 +33,16 @@
    npm version patch --no-git-tag-version
    ```
 
-2. 本地验证：
+2. 本地验证（Node >= 22.12，见 [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)）：
 
    ```bash
+   npm ci
+   npm run check:deps
+   npm run audit
    npm run check:public
    npm run build
+   npm run test:unit
+   npm run test:offline
    ```
 
 3. 推送公开仓库（GitHub 是 Gitee 的脱敏单提交镜像）：
@@ -53,32 +59,48 @@
    - 推送使用 force-push 覆盖 GitHub `main`，不会携带 Gitee 历史。
    - 需要本地已有 GitHub 凭据（`gh auth login` 或 credential helper）。
 
-4. **GitHub Actions 当前是禁用状态**（工作流在 `.github/workflows-disabled/`）。
-   因此 `--tag` 不会自动构建/发布安装包；需要自动发布时，先把 `ci.yml` / `release.yml`
-   移回 `.github/workflows/` 再打 tag。手动出包见下一节。
+4. **GitHub Actions 已启用**（`.github/workflows/ci.yml`、`release.yml`，Actions 均固定到 commit SHA）：
+   - 推送到 `main` / PR：运行 `verify`（依赖门禁、生产审计、脱敏扫描、类型检查、构建、单测、离线回环、SBOM）与 macOS Electron E2E（含 Electron 内嵌 Node 单测）。
+   - 打 `v*` tag：先跑同样的 `verify`，再在 Windows/macOS/Linux runner 上构建；**发布任务要求签名/公证 secrets 齐全，缺失会失败**，不再产出免签 Release。
+
+### 发布所需 Secrets
+
+| Secret | 用途 |
+|---|---|
+| `MAC_CSC_LINK`（或 `CSC_LINK`） | macOS Developer ID Application 证书（base64 p12 或路径） |
+| `MAC_CSC_KEY_PASSWORD`（或 `CSC_KEY_PASSWORD`） | 证书密码 |
+| `APPLE_API_KEY` / `APPLE_API_KEY_ID` / `APPLE_API_ISSUER` | App Store Connect API Key 公证（推荐） |
+| 或 `APPLE_ID` / `APPLE_APP_SPECIFIC_PASSWORD` / `APPLE_TEAM_ID` | Apple ID 公证 |
+| `WIN_CSC_LINK`（或 `CSC_LINK`） | Windows 代码签名证书 |
+| `WIN_CSC_KEY_PASSWORD`（或 `CSC_KEY_PASSWORD`） | 证书密码 |
+
+`package.json` 已配置 `hardenedRuntime: true`、`gatekeeperAssess: false`、`entitlements`/`entitlementsInherit`（`build/entitlements.mac.plist`、`build/entitlements.mac.inherit.plist`）与 `notarize: true`，并移除了 `mac.identity: null`。
 
 ## 本地出包
 
 macOS（Apple Silicon 或 Intel）：
 
 ```bash
-# electron-builder 的 nsis / winCodeSign 等工具走国内镜像
-export ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/
+# 先确保 Electron 二进制已安装（Electron 45 不再有 npm postinstall 下载脚本）
+node node_modules/electron/install.js
+
+# 若网络无法访问 GitHub Releases，可用经审计镜像；下载仍会用包内 checksums.json 校验 sha256
+# export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/
 
 # 出 arm64 + x64 的 pkg + dmg（package.json 已配置双架构）
 npx electron-builder --mac pkg dmg -c.electronDist=node_modules/electron/dist
 ```
 
-> `node-pty` 与 `@serialport/bindings-cpp` 的 darwin-arm64 / darwin-x64 prebuild 都已随
+> `node-pty` 与 `@serialport/bindings-cpp` 的 darwin-arm64 / darwin-x64 prebuild 已随
 > `node_modules` 提供；`npmRebuild:false` 不会重新编译。若你删过 `node_modules` 或只安装了
 > 单架构依赖，先在目标架构上 `npm ci` 再打包。
 
 Windows exe（在 macOS 上交叉构建）：
 
 ```bash
-# 1. 从镜像下载 Windows 版 Electron（103MB）
+# 1. 下载 Windows 版 Electron（45.8.2）
 curl -L -o /tmp/electron-win.zip \
-  https://npmmirror.com/mirrors/electron/30.5.1/electron-v30.5.1-win32-x64.zip
+  https://github.com/electron/electron/releases/download/v45.8.2/electron-v45.8.2-win32-x64.zip
 mkdir -p /tmp/electron-win && unzip -q /tmp/electron-win.zip -d /tmp/electron-win
 
 # 2. 构建（electron-builder 26 已不再用 wine 改 exe 资源）
@@ -89,48 +111,36 @@ npx electron-builder --win nsis --x64 -c.electronDist=/tmp/electron-win
 > `sudo softwareupdate --install-rosetta --agree-to-license`。
 > 没有 Rosetta 时，改在 Windows 机器或 CI 上构建。
 
-GitHub Actions 工作流目前放在 `.github/workflows-disabled/`（未启用）。
-需要启用时移回 `.github/workflows/` 即可。
+本地免签打包仅用于开发冒烟，可在命令行临时加 `-c.mac.identity=null`；正式发布必须走签名/公证工作流。
 
 ## 更新机制
 
-- **Windows**：`electron-updater` 读取 Release 里的 `latest.yml`，后台下载 NSIS
-  安装包，用户点「安装并重启」后静默覆盖原安装目录。无代码签名时首次安装会有
-  SmartScreen 提示，更新过程不受影响。
-- **macOS**：无 Apple Developer ID，系统不允许 Squirrel 静默替换应用。因此应用
-  通过 GitHub Releases API 检查版本，下载 `.pkg` 后打开系统安装器；安装器会把
-  `/Applications/SeeleLink.app` 替换为新版本，Dock/启动台图标自动指向新版本。
-  安装时需要管理员密码。
+- **Windows**：`electron-updater` 读取 Release 里的 `latest.yml`（含 NSIS 包 sha512），后台下载
+  安装包，用户点「安装并重启」后静默覆盖原安装目录。签名后首次安装不再触发 SmartScreen。
+- **macOS**：应用通过 GitHub Releases API 检查版本，要求安装包资产带有效 `sha256:<64hex>` digest，
+  下载后校验大小与 sha256，安装前再次校验文件哈希，然后打开系统安装器；安装器把
+  `/Applications/SeeleLink.app` 替换为新版本。缺少 digest 或校验不匹配会直接拒绝。
 - **Linux**：仅检查版本并提供 Release 页链接。
 
 自动检查：应用启动 15 秒后一次，之后每 6 小时一次；可在 Settings → 软件更新里
 关闭。检查与下载都走公开仓库，匿名访问，无需内置 token。
 
-以后若要换更新源（自建静态服务器 / 对象存储）：
+### 更新源覆盖（仅开发 / 受控环境）
 
-- Windows：设置环境变量 `SEELELINK_UPDATE_BASE` 指向含 `latest.yml` 的目录。
-- 仓库地址：设置 `SEELELINK_GITHUB_REPO=owner/repo`。
+已打包版本默认忽略以下环境变量，防止被外部环境静默改到恶意更新源：
 
-## macOS 免签与 Gatekeeper
+- `SEELELINK_GITHUB_REPO=owner/repo`
+- `SEELELINK_UPDATE_API=https://...`（仅 https；http 只允许 localhost/127.0.0.1/::1 mock）
+- `SEELELINK_UPDATE_BASE=https://...`（Windows `latest.yml` feed）
+- `SEELELINK_FORCE_UPDATE=1`（仅未打包开发运行生效）
 
-当前 macOS 产物是**免签**的，从浏览器/Release 下载后会被 Gatekeeper 标记为“未识别开发者”：
+受控测试环境确实需要覆盖时，必须显式设置 `SEELELINK_ALLOW_UPDATE_OVERRIDE=1`；本地 mock 联调
+（`scripts/test-updater.cjs`）的 Release asset 需提供 `digest: "sha256:..."`。策略实现与单测见
+`electron/update-policy.cjs`、`tests/unit/updatePolicy.test.ts`。
 
-- 右键 App → **打开**，或在“系统设置 → 隐私与安全性”里点“仍要打开”。
-- 命令行清除隔离属性：
+## 签名与公证
 
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/SeeleLink.app
-  ```
-
-- `.pkg` 安装需要管理员密码；安装脚本会先结束正在运行的旧版本。
-- 首次使用截图/自动化时，按提示授予“屏幕录制”“辅助功能”“自动化/Apple Events”权限；
-  详细步骤见 [macos.md](macos.md)。
-
-## 签名（可选）
-
-当前配置为免签（`mac.identity: null`）。拿到证书后：
-
-- macOS：配置 `CSC_LINK` / `CSC_KEY_PASSWORD`，移除 `mac.identity: null`，
-  并在 `mac.target` 中加回 `zip`（electron-updater 的 mac 静默升级需要 zip），
-  即可启用 Squirrel 自动替换。启用签名后建议同时配置 `mac.notarize` 和 hardened runtime/entitlements。
-- Windows：配置 `CSC_LINK` / `CSC_KEY_PASSWORD`，消除 SmartScreen 提示。
+- 正式发布工作流强制要求签名/公证 secrets（见上表），缺失直接失败。
+- 本地无证书时 electron-builder 会跳过签名（CI 中由 `CSC_IDENTITY_AUTO_DISCOVERY=false` 控制自动查找）；本地冒烟可用 `-c.mac.identity=null`。
+- macOS 最低支持版本随 Electron 45 提升为 **macOS 13 Ventura**（见 [ELECTRON_UPGRADE.md](ELECTRON_UPGRADE.md)）。
+- `build/pkg-scripts/postinstall` 仍会以管理员权限结束正在运行的旧版本（固定路径 `pkill -f`），安装时需要管理员密码。

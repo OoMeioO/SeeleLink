@@ -4,13 +4,13 @@
 
 | 工具 | 版本 / 说明 |
 |------|-------------|
-| Node.js | >= 18.0.0（CI 使用 20） |
-| npm | >= 9.0.0 |
+| Node.js | >= 22.12.0（CI 使用 Node 24；Electron 45 内嵌 Node 24.24） |
+| npm | >= 11（锁文件完整性、install-scripts 审批） |
 | Windows | Visual Studio Build Tools（node-pty 源码编译时需要） |
 | macOS | Xcode Command Line Tools（`xcode-select --install`） |
 | Linux | `build-essential`、Python 3（node-pty 源码编译时需要） |
 
-> `npm install` 会执行 `scripts/patch-node-pty.cjs`：修复 Node 20 的 `stream.Socket` 兼容问题，并在 macOS 上补 `spawn-helper` 可执行位。
+> `npm ci` 使用官方 registry 与锁文件 integrity；依赖安装脚本需在 `package.json#allowScripts` 中按版本审批。`postinstall`（`scripts/fix-node-pty-permissions.cjs`）只校验 node-pty 无需旧补丁，并在 macOS 上补 `spawn-helper` 可执行位，不会原地改写依赖源码。Electron 45 的二进制通过 `node node_modules/electron/install.js` 安装（使用包内 `checksums.json` 校验）。详见 [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)。
 
 ---
 
@@ -118,17 +118,26 @@ VSCode 主进程调试：
 ## 测试
 
 ```bash
+npm run check:deps     # 依赖来源/完整性/安装脚本门禁（离线）
+npm run audit          # 生产依赖 npm audit（high/critical 阻断）
+npm run sbom           # 生成 CycloneDX 1.5 SBOM（sbom.cdx.json）
+npm run typecheck      # TypeScript 类型检查
 npm run test:unit      # vitest 单元测试
-npm run test:ui        # 构建产物冒烟检查（不是 Playwright）
-node tests/ftp-e2e.cjs # FTP 离线 e2e（自带迷你 FTP 服务器）
-npm test               # 单测 + tests/run-all.cjs
+npm run test:offline   # 离线门禁：UI smoke + FTP loopback + 日志配额/滚动
+npm run test:electron  # Electron E2E（Playwright，需已构建 dist-electron）
+npm run test:updater   # 更新包 digest 校验动态测试（Electron，本地 mock Release）
+node scripts/run-unit-in-electron.cjs  # 在 Electron 内嵌 Node 下跑单测
+npm test               # 单测 + 在线集成（需先启动 SeeleLink 9380/9381）
 
 # 需要先启动 SeeleLink（Control API 9380 / MCP 9381）
+npm run test:integration   # 等价于 node tests/run-all.cjs（服务未启动会失败）
 npm run test:control
 npm run test:mcp
 npm run test:coverage  # Control + MCP 功能覆盖（集成测试）
 ```
 
+> `tests/run-all.cjs` 不再静默跳过：默认模式下 9380/9381 未启动、测试文件缺失或 `node_modules` 缺失都会标记失败并非零退出；`npm run test:offline` 只跑离线回环用例。
+>
 > `tests/integration/feature-coverage.test.cjs` 会按平台选择 `where adb` / `which adb`；macOS/Linux 上不再静默跳过 ADB 用例。
 
 ---
@@ -175,7 +184,7 @@ case 'my:command': {
 
 ```bash
 npm rebuild node-pty
-npm run postinstall   # 重新 patch / 补 macOS spawn-helper 权限
+npm run postinstall   # 校验 node-pty 兼容性 / 补 macOS spawn-helper 权限
 ```
 
 **端口 9380/9381 被占用？**
@@ -191,7 +200,7 @@ kill <pid>
 
 **macOS 安装包被 Gatekeeper 拦截？**
 
-见 [macos.md](macos.md)（免签安装、`xattr -dr com.apple.quarantine`、权限设置）。
+见 [macos.md](macos.md)（签名/公证与本地免签安装、`xattr -dr com.apple.quarantine`、权限设置）。
 
 ---
 

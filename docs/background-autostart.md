@@ -32,7 +32,7 @@ SeeleLink 支持“窗口关了应用还活着”的后台常驻模式：关闭�
 
 ## 已知说明
 
-- Electron 30 的 `setLoginItemSettings` 在部分 Windows 环境静默失效；若自启未生效，可直接在注册表
+- Electron 的 `setLoginItemSettings` 在部分 Windows 环境静默失效；若自启未生效，可直接在注册表
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 添加 `SeeleLink` 条目指向
   `"<安装目录>\SeeleLink.exe" --hidden`。
 - 开发模式（packaged 外）下自启条目指向 `electron.exe` 不够稳，推荐用打包后的 exe/app。
