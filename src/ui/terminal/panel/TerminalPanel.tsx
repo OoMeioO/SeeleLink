@@ -12,6 +12,7 @@ import { TerminalCore } from '../core/TerminalCore.js';
 import { createProtocolAdapter } from '../protocols/index.js';
 import { electronAPI } from '../../electronAPI.js';
 import { SerialPresetBar } from '../../components/SerialPresetBar.js';
+import { connectNetSerialSession } from '../../netSerialClient.js';
 import type { TerminalHandle, ProtocolAdapter } from '../core/types.js';
 
 export interface TerminalPanelTab {
@@ -28,6 +29,13 @@ export interface TerminalPanelTab {
     serialPort?: string;
     baudRate?: string;
     url?: string;
+    // Tailnet network serial session (type === 'netserial')
+    serialTransport?: 'local' | 'tcp' | 'agent';
+    serialHost?: string;
+    serialTcpPort?: number;
+    serialDevice?: string;
+    serialTls?: boolean;
+    serialReconnect?: boolean;
   };
   isConnected: boolean;
 }
@@ -112,6 +120,7 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
           electronAPI.onCmdData(tab.connId, writeToHandle);
           break;
         case 'serial':
+        case 'netserial':
           electronAPI.onSerialData(tab.connId, writeToHandle);
           break;
         case 'websocket':
@@ -167,6 +176,13 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
           case 'serial':
             await electronAPI.serialConnect({ connId, port: conn.serialPort!, baudRate: conn.baudRate! });
             break;
+          case 'netserial': {
+            const r = await connectNetSerialSession(connId, conn as Parameters<typeof connectNetSerialSession>[1]);
+            if (!r.ok) {
+              handle.write(`[连接失败] ${r.error || '未知错误'}\r\n`);
+            }
+            break;
+          }
           case 'websocket':
             await electronAPI.wsConnect(connId, conn.url!);
             break;
@@ -214,7 +230,7 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
             flexDirection: 'column', width: '100%', height: '100%',
           }}
         >
-          {tab.conn.type === 'serial' && (
+          {(tab.conn.type === 'serial' || tab.conn.type === 'netserial') && (
             <SerialPresetBar connId={tab.connId} active={tab.id === activeConnTabId} />
           )}
           <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
