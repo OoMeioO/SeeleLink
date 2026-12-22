@@ -199,9 +199,12 @@ def main(argv=None):
     except ConfigError as exc:
         print("seelelink-agent: %s" % exc, file=sys.stderr)
         return 2
+    # Keep stdout machine-readable for --print-caps (JSON only); diagnostics
+    # go to stderr in that mode.
     setup_logging(
         config.get("log_level", "INFO"),
         secrets=[config.get("token"), config.get("ftp_password")],
+        stream=sys.stderr if args.print_caps else sys.stdout,
     )
 
     try:

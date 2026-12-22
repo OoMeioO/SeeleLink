@@ -280,6 +280,47 @@ class SecurityPolicyTests(unittest.TestCase):
             with self.assertRaises(ConfigError):
                 load_config(path=missing)
 
+    def test_print_caps_cli_stdout_is_pure_json(self):
+        agent_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        tmpdir = tempfile.mkdtemp(prefix="seelelink-capcli-")
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        config_path = os.path.join(tmpdir, "config.json")
+        with open(config_path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "bind": "127.0.0.1",
+                "port": 0,
+                "token": "",
+                "discovery": False,
+                "log_level": "DEBUG",
+            }, handle)
+        cmd = [
+            sys.executable, "-m", "seelelink_agent",
+            "--print-caps", "--config", config_path,
+        ]
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            cmd.append("--allow-root")
+        env = {
+            key: value for key, value in os.environ.items()
+            if not key.startswith("SEELELINK_AGENT_")
+        }
+        proc = subprocess.run(
+            cmd,
+            cwd=agent_dir,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # stdout must be parseable JSON with no INFO log lines mixed in.
+        parsed = json.loads(proc.stdout)
+        self.assertIsInstance(parsed, dict)
+        self.assertNotIn("INFO", proc.stdout)
+        self.assertNotIn("seelelink_agent.", proc.stdout)
+        self.assertTrue(proc.stdout.lstrip().startswith("{"))
+        # Diagnostics were redirected to stderr.
+        self.assertIn("INFO", proc.stderr)
+
     def test_print_caps_enforces_security_and_does_not_start_backends(self):
         from seelelink_agent import main as agent_main
         from seelelink_agent.backends.ftp.server import FtpServerBackend
