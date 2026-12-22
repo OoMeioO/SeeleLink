@@ -31,8 +31,17 @@ UVC_HEIGHT = 480
 
 RNDIS_FUNCTION = "rndis.usb0"
 ECM_FUNCTION = "ecm.usb0"
-USB_NET_PID = "/run/seelelink-usbnet.pid"
-USB_NET_LOG = "/var/log/seelelink-usbnet.log"
+# PID/log live under the agent state dir (writable under systemd
+# ProtectSystem=strict + ReadWritePaths=/var/lib/seelelink-agent).
+DEFAULT_STATE_DIR = "/var/lib/seelelink-agent"
+USB_NET_PID_NAME = "seelelink-usbnet.pid"
+USB_NET_LOG_NAME = "seelelink-usbnet.log"
+USB_NET_LEASES_NAME = "seelelink-usbnet.leases"
+# Defaults kept as module constants for callers that inspect them; the
+# backend itself resolves paths under the configured state_dir.
+USB_NET_PID = os.path.join(DEFAULT_STATE_DIR, USB_NET_PID_NAME)
+USB_NET_LOG = os.path.join(DEFAULT_STATE_DIR, USB_NET_LOG_NAME)
+USB_NET_LEASES = os.path.join(DEFAULT_STATE_DIR, USB_NET_LEASES_NAME)
 
 
 def _write(path, value):
@@ -106,6 +115,10 @@ class UsbGadgetBackend(Backend):
         self.usb_net_prefix = int(config.get("usb_net_prefix", 24))
         self.usb_net_dhcp_start = config.get("usb_net_dhcp_start") or "192.168.7.10"
         self.usb_net_dhcp_end = config.get("usb_net_dhcp_end") or "192.168.7.100"
+        self.state_dir = os.path.abspath(config.get("state_dir") or DEFAULT_STATE_DIR)
+        self.usb_net_pid = os.path.join(self.state_dir, USB_NET_PID_NAME)
+        self.usb_net_log = os.path.join(self.state_dir, USB_NET_LOG_NAME)
+        self.usb_net_leases = os.path.join(self.state_dir, USB_NET_LEASES_NAME)
         self._dnsmasq = None
         self._ensure_device_mode()
 
@@ -259,16 +272,16 @@ class UsbGadgetBackend(Backend):
                             "dev", self.usb_net_iface], capture_output=True, check=False)
 
     def _stop_dhcp(self):
-        if os.path.exists(USB_NET_PID):
+        if os.path.exists(self.usb_net_pid):
             try:
-                with open(USB_NET_PID) as handle:
+                with open(self.usb_net_pid) as handle:
                     pid = int(handle.read().strip() or 0)
                 if pid > 1:
                     os.kill(pid, signal.SIGTERM)
                     time.sleep(0.3)
             except (OSError, ValueError):
                 pass
-            _rm(USB_NET_PID)
+            _rm(self.usb_net_pid)
         if self._dnsmasq is not None:
             if self._dnsmasq.poll() is None:
                 try:
@@ -283,6 +296,10 @@ class UsbGadgetBackend(Backend):
         if not shutil.which("dnsmasq"):
             LOG.warning("dnsmasq not found; USB host will not receive a DHCP lease")
             return
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+        except OSError as exc:
+            raise RuntimeError("cannot create state dir %s: %s" % (self.state_dir, exc))
         self._stop_dhcp()
         cmd = [
             "dnsmasq",
@@ -297,13 +314,14 @@ class UsbGadgetBackend(Backend):
             "--dhcp-option=6,223.5.5.5",
             "--no-hosts",
             "--no-resolv",
-            "--pid-file=" + USB_NET_PID,
-            "--log-facility=" + USB_NET_LOG,
+            "--pid-file=" + self.usb_net_pid,
+            "--log-facility=" + self.usb_net_log,
+            "--dhcp-leasefile=" + self.usb_net_leases,
         ]
         self._dnsmasq = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(0.4)
         if self._dnsmasq.poll() is not None:
-            raise RuntimeError("dnsmasq exited (see %s)" % USB_NET_LOG)
+            raise RuntimeError("dnsmasq exited (see %s)" % self.usb_net_log)
 
     def usb_net_on(self):
         if not os.path.isdir("/sys/kernel/config"):
@@ -654,7 +672,7 @@ class UsbGadgetBackend(Backend):
             "uvc": self.uvc_status(),
         }
 
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         if action == "status":
             return self.status()
         if action == "role":

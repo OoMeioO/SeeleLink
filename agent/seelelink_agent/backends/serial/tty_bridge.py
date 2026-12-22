@@ -130,14 +130,24 @@ def _set_exclusive(fd):
 
 
 class _Session:
-    def __init__(self, generation, fd, dev, baud):
+    def __init__(self, generation, fd, dev, baud, client_id, opened_at):
         self.generation = generation
         self.fd = fd
         self.dev = dev
         self.baud = baud
+        self.owners = {client_id: 1}
         self.refs = 1
+        self.opened_at = opened_at
+        self.last_activity = opened_at
         self.stop = threading.Event()
         self.thread = None
+
+
+def _normalise_client(client_id):
+    if client_id is None:
+        return "local"
+    text = str(client_id).strip()
+    return text or "local"
 
 
 class SerialBridgeBackend(Backend):
@@ -166,6 +176,8 @@ class SerialBridgeBackend(Backend):
         self._session = None
         self._generation = 0
         self._max_refs = max(1, int(config.get("serial_max_refs", 16)))
+        self._session_ttl = float(config.get("serial_session_ttl", 3600.0))
+        self._idle_timeout = float(config.get("serial_idle_timeout", 300.0))
 
     # -- discovery ---------------------------------------------------------
     def list_ports(self):
@@ -201,13 +213,14 @@ class SerialBridgeBackend(Backend):
         return ""
 
     # -- open / close ------------------------------------------------------
-    def open_port(self, dev, baud=115200):
+    def open_port(self, dev, baud=115200, client_id=None):
         try:
             baud = int(baud or 115200)
         except (TypeError, ValueError):
             raise ValueError("invalid baud rate: %s" % baud)
         if baud not in BAUD_MAP:
             raise ValueError("unsupported baud rate: %s" % baud)
+        client = _normalise_client(client_id)
 
         with self._op_lock:
             real, st = validate_device_path(dev, self.patterns)
@@ -226,6 +239,8 @@ class SerialBridgeBackend(Backend):
                     if current.refs >= self._max_refs:
                         raise ValueError("too many open references for %s" % real)
                     current.refs += 1
+                    current.owners[client] = current.owners.get(client, 0) + 1
+                    current.last_activity = time.monotonic()
                     refs = current.refs
                     result = {"ok": True, "device": real, "baud": baud, "refs": refs}
                 else:
@@ -263,9 +278,10 @@ class SerialBridgeBackend(Backend):
                     raise
                 raise ValueError("cannot configure serial device %s: %s" % (real, exc))
 
+            now = time.monotonic()
             with self._state_lock:
                 self._generation += 1
-                session = _Session(self._generation, fd, real, baud)
+                session = _Session(self._generation, fd, real, baud, client, now)
                 thread = threading.Thread(
                     target=self._read_loop,
                     args=(session,),
@@ -278,36 +294,99 @@ class SerialBridgeBackend(Backend):
             LOG.info("serial %s opened at %d (generation %d)", real, baud, session.generation)
             return {"ok": True, "device": real, "baud": baud, "refs": 1}
 
-    def close_port(self, force=False):
+    def _finish_close(self, session, reason=None):
+        """Join the reader (unless called from it) and close the fd."""
+        thread = session.thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                LOG.warning("serial reader %s did not stop in time", thread.name)
+        fd = session.fd
+        session.fd = -1
+        if fd is not None and fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        LOG.info("serial %s closed%s", session.dev, " (%s)" % reason if reason else "")
+
+    def close_port(self, client_id=None, force=False):
+        client = _normalise_client(client_id)
         with self._op_lock:
             with self._state_lock:
                 session = self._session
                 if session is None:
                     return {"ok": True}
                 if not force:
+                    owned = session.owners.get(client, 0)
+                    if owned <= 0:
+                        raise ValueError(
+                            "serial session is owned by another client"
+                        )
+                    if owned > 1:
+                        session.owners[client] = owned - 1
+                    else:
+                        session.owners.pop(client, None)
                     session.refs -= 1
                     if session.refs > 0:
+                        session.last_activity = time.monotonic()
                         return {"ok": True, "refs": session.refs}
                 self._session = None
                 session.stop.set()
-                thread = session.thread
-            if thread is not None and thread is not threading.current_thread():
-                thread.join(timeout=2.0)
-                if thread.is_alive():
-                    LOG.warning("serial reader %s did not stop in time", thread.name)
-            fd = session.fd
-            session.fd = -1
-            if fd is not None and fd >= 0:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-            LOG.info("serial %s closed", session.dev)
+            self._finish_close(session)
             return {"ok": True}
+
+    def release_client(self, client_id):
+        """Drop all serial references owned by a disconnected client."""
+        client = _normalise_client(client_id)
+        with self._op_lock:
+            with self._state_lock:
+                session = self._session
+                if session is None:
+                    return {"ok": True}
+                owned = session.owners.pop(client, 0)
+                if owned <= 0:
+                    return {"ok": True}
+                session.refs -= owned
+                if session.refs > 0:
+                    return {"ok": True, "refs": session.refs}
+                self._session = None
+                session.stop.set()
+            self._finish_close(session)
+            return {"ok": True}
+
+    def _expiry_reason(self, session, now):
+        with self._state_lock:
+            opened_at = session.opened_at
+            last_activity = session.last_activity
+        if self._session_ttl > 0 and now - opened_at >= self._session_ttl:
+            return "session TTL exceeded"
+        if self._idle_timeout > 0 and now - last_activity >= self._idle_timeout:
+            return "idle timeout"
+        return None
+
+    def _expire_session(self, session, reason):
+        # Never block behind close_port/write_port (close_port joins the reader).
+        if not self._op_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._state_lock:
+                if self._session is not session:
+                    return False
+                self._session = None
+                session.stop.set()
+            self._finish_close(session, reason=reason)
+            return True
+        finally:
+            self._op_lock.release()
 
     # -- io ----------------------------------------------------------------
     def _read_loop(self, session):
         while not session.stop.is_set():
+            reason = self._expiry_reason(session, time.monotonic())
+            if reason:
+                self._expire_session(session, reason)
+                break
             fd = session.fd
             if fd is None or fd < 0:
                 break
@@ -333,6 +412,8 @@ class SerialBridgeBackend(Backend):
                     and session.generation == self._generation
                     and not session.stop.is_set()
                 )
+                if active:
+                    session.last_activity = time.monotonic()
             if not active:
                 break
             self.publish({
@@ -341,19 +422,23 @@ class SerialBridgeBackend(Backend):
                 "data": base64.b64encode(data).decode("ascii"),
             })
 
-    def write_port(self, data_b64):
+    def write_port(self, data_b64, client_id=None):
         if not isinstance(data_b64, str):
             raise ValueError("serial data must be a base64 string")
         try:
             payload = base64.b64decode(data_b64, validate=True)
         except Exception:
             raise ValueError("invalid base64 payload")
+        client = _normalise_client(client_id)
         with self._op_lock:
             with self._state_lock:
                 session = self._session
                 if session is None or session.fd < 0:
                     raise ValueError("serial port not open")
+                if client not in session.owners:
+                    raise ValueError("serial port is owned by another client")
                 fd = session.fd
+                session.last_activity = time.monotonic()
             view = memoryview(payload)
             total = 0
             deadline = time.monotonic() + 2.0
@@ -373,6 +458,9 @@ class SerialBridgeBackend(Backend):
                 if written <= 0:
                     break
                 total += written
+            with self._state_lock:
+                if self._session is session:
+                    session.last_activity = time.monotonic()
             return {"ok": True, "bytes": total}
 
     # -- capabilities / dispatch -------------------------------------------
@@ -381,7 +469,12 @@ class SerialBridgeBackend(Backend):
             session = self._session
             if session is None:
                 return None
-            return {"device": session.dev, "baud": session.baud, "refs": session.refs}
+            return {
+                "device": session.dev,
+                "baud": session.baud,
+                "refs": session.refs,
+                "clients": len(session.owners),
+            }
 
     def capabilities(self):
         return {
@@ -396,17 +489,21 @@ class SerialBridgeBackend(Backend):
             "open": self._open_info(),
         }
 
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         if action == "status":
             return self.status()
         if action == "list":
             return {"ports": self.list_ports()}
         if action == "open":
-            return self.open_port(args.get("device") or args.get("dev"), args.get("baud", 115200))
+            return self.open_port(
+                args.get("device") or args.get("dev"),
+                args.get("baud", 115200),
+                client_id=client_id,
+            )
         if action == "close":
-            return self.close_port()
+            return self.close_port(client_id=client_id)
         if action == "write":
-            return self.write_port(args.get("data") or "")
+            return self.write_port(args.get("data") or "", client_id=client_id)
         raise ValueError("unknown serial action: %s" % action)
 
     def stop(self):

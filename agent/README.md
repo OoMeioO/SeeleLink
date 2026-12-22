@@ -78,6 +78,13 @@ systemctl status seelelink-agent
     或仅绑定 `127.0.0.1` 并通过 SSH/VPN 隧道访问。
   - 明文绑定 `0.0.0.0` 或普通 LAN 地址会被拒绝（即使设置了 `allow_insecure_plaintext`）。
 - 所有日志/错误输出都会脱敏 token，请求日志丢弃查询串。
+- `--print-caps` 同样执行非 root 与安全配置校验，并且只探测能力、不启动 FTP 等网络后端。
+- TLS 握手在每连接线程中执行并受 `tls_handshake_timeout`（默认 5s）限制，慢/静默 TCP 连接不会阻塞 accept 循环。
+- 配置中的布尔值严格解析：只接受 JSON `true`/`false` 或字符串 `"true"`/`"false"`，其他值（`1`/`"yes"`/`null` 等）启动时报错。
+- FTP 默认关闭（`ftp_enabled: false`）、默认绑定 `127.0.0.1`、默认根目录 `/var/lib/seelelink-agent/ftp`，且不再有默认密码；
+  启用时必须显式设置强 `ftp_password`、专用 `ftp_root`（不能是 `/`），非回环绑定仍需 `allow_insecure_plaintext` + tailnet 地址。
+- 串口引用按客户端绑定：不同客户端打开同一设备各自持有 refs，非所有者不能关闭/写入；WebSocket 断开自动释放其 refs；
+  会话受 `serial_session_ttl`（默认 3600s）与 `serial_idle_timeout`（默认 300s）限制并自动回收。
 
 ### 资源与连接限制（可在 `config.json` 覆盖）
 
@@ -93,6 +100,9 @@ systemctl status seelelink-agent
 | `http_max_body` | 32 MiB | HTTP 请求体上限，超限返回 413 |
 | `rate_limit_per_second` / `rate_limit_burst` | 20 / 60 | 每客户端 HTTP/WS 握手令牌桶 |
 | `ws_rate_limit_per_second` / `ws_rate_limit_burst` | 50 / 100 | 每客户端 WebSocket 消息速率 |
+| `tls_handshake_timeout` | 5 | 每连接 TLS 握手超时（秒） |
+| `serial_session_ttl` | 3600 | 串口会话最长存活时间（秒） |
+| `serial_idle_timeout` | 300 | 串口会话空闲回收时间（秒） |
 
 ### 串口白名单与独占
 

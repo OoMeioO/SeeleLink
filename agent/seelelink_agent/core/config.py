@@ -13,6 +13,7 @@ import os
 import sys
 
 from .redact import RedactFilter
+from .security import ConfigError, parse_bool
 
 LOG = logging.getLogger("seelelink_agent")
 
@@ -31,6 +32,7 @@ DEFAULT_CONFIG = {
     "tls_cert": None,
     "tls_key": None,
     "tls_client_ca": None,        # optional: require client certificates signed by this CA
+    "tls_handshake_timeout": 5.0, # seconds per-connection TLS handshake
     "allow_root": False,
     # Resource limits
     "max_connections": 32,
@@ -63,10 +65,16 @@ DEFAULT_CONFIG = {
     "usb_net_dhcp_end": "192.168.7.100",
     # serial
     "serial_allow": ["/dev/ttyUSB*", "/dev/ttyACM*", "/dev/ttyS*"],
-    # ftp
-    "ftp_enabled": True,
-    "ftp_root": "/",
+    "serial_max_refs": 16,
+    "serial_session_ttl": 3600.0,  # max lifetime of a serial session (seconds)
+    "serial_idle_timeout": 300.0,  # close after this long without serial activity
+    # ftp (disabled by default; opt-in requires an explicit password and safe root)
+    "ftp_enabled": False,
+    "ftp_bind": "127.0.0.1",
+    "ftp_root": "/var/lib/seelelink-agent/ftp",
     "ftp_port": 2121,
+    "ftp_user": "seelelink",
+    "ftp_password": None,
 }
 
 _INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height", "ftp_port",
@@ -74,20 +82,25 @@ _INT_KEYS = {"port", "discovery_port", "display_max_width", "display_max_height"
              "http_max_body", "serial_max_refs"}
 _FLOAT_KEYS = {"discovery_interval", "http_read_timeout", "ws_idle_timeout", "ws_max_duration",
                "max_connection_seconds", "rate_limit_per_second", "rate_limit_burst",
-               "ws_rate_limit_per_second", "ws_rate_limit_burst"}
+               "ws_rate_limit_per_second", "ws_rate_limit_burst", "tls_handshake_timeout",
+               "serial_session_ttl", "serial_idle_timeout"}
 _BOOL_KEYS = {"discovery", "ftp_enabled", "usb_net", "allow_remote_without_token",
               "allow_insecure_plaintext", "tls_enabled", "allow_root"}
 
 
 def _coerce(key, value):
     if key in _INT_KEYS:
-        return int(value)
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            raise ConfigError("invalid integer value for %s: %r" % (key, value))
     if key in _FLOAT_KEYS:
-        return float(value)
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            raise ConfigError("invalid number value for %s: %r" % (key, value))
     if key in _BOOL_KEYS:
-        if isinstance(value, bool):
-            return value
-        return str(value).lower() in ("1", "true", "yes", "on")
+        return parse_bool(key, value)
     return value
 
 
@@ -98,9 +111,16 @@ def load_config(path=None, overrides=None):
     if os.path.exists(path):
         try:
             with open(path, "r", encoding="utf-8") as f:
-                cfg.update(json.load(f))
-        except Exception as exc:  # pragma: no cover - defensive
-            LOG.warning("failed to read config %s: %s", path, exc)
+                raw = json.load(f)
+        except Exception as exc:
+            raise ConfigError("failed to read config %s: %s" % (path, exc))
+        if not isinstance(raw, dict):
+            raise ConfigError("config file must contain a JSON object: %s" % path)
+        for key, value in raw.items():
+            if key in _BOOL_KEYS:
+                cfg[key] = parse_bool(key, value)
+            else:
+                cfg[key] = value
 
     for key in list(cfg.keys()):
         env = "SEELELINK_AGENT_" + key.upper()
@@ -110,6 +130,10 @@ def load_config(path=None, overrides=None):
     for key, value in (overrides or {}).items():
         if value is not None:
             cfg[key] = _coerce(key, value)
+
+    for key in _BOOL_KEYS:
+        if key in cfg:
+            cfg[key] = parse_bool(key, cfg[key])
 
     if not cfg.get("name"):
         cfg["name"] = os.uname().nodename

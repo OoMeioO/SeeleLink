@@ -25,6 +25,7 @@ CapabilityBoundingSet=
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
+# State dir holds the USB-net DHCP pid/log/leases (and any future runtime files).
 ReadWritePaths=/var/lib/seelelink-agent
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 

@@ -112,7 +112,6 @@ if [[ -f "$CONFIG_FILE" ]]; then
 else
     [[ -z "$TOKEN" ]] && TOKEN=$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')
     [[ -z "$NAME" ]] && NAME=$(hostname)
-    FTP_PASSWORD=$(python3 -c 'import secrets;print(secrets.token_urlsafe(12))')
     if [[ "$ALLOW_PLAINTEXT" -eq 1 ]]; then
         PLAINTEXT_JSON=true
     else
@@ -138,21 +137,22 @@ else
   "display_max_width": 1920,
   "display_max_height": 1080,
   "udisk_backing": null,
-  "ftp_enabled": true,
-  "ftp_root": "/",
+  "ftp_enabled": false,
+  "ftp_bind": "127.0.0.1",
+  "ftp_root": "/var/lib/seelelink-agent/ftp",
   "ftp_port": 2121,
   "ftp_user": "seelelink",
-  "ftp_password": "$FTP_PASSWORD"
+  "ftp_password": null
 }
 EOF
-    echo "    generated token and ftp password (not printed; see $CONFIG_FILE)"
+    echo "    generated API token (not printed; see $CONFIG_FILE); FTP is disabled by default"
 fi
 chown "$SERVICE_USER":"$SERVICE_USER" "$CONFIG_FILE"
 chmod 600 "$CONFIG_FILE"
 
-mkdir -p "$STATE_DIR"
-chown "$SERVICE_USER":"$SERVICE_USER" "$STATE_DIR"
-chmod 700 "$STATE_DIR"
+mkdir -p "$STATE_DIR" "$STATE_DIR/ftp"
+chown "$SERVICE_USER":"$SERVICE_USER" "$STATE_DIR" "$STATE_DIR/ftp"
+chmod 700 "$STATE_DIR" "$STATE_DIR/ftp"
 
 case "$BIND" in
     127.*|::1|localhost) ;;

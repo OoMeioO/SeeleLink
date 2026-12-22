@@ -1,9 +1,11 @@
 """Security tests for A-02 (auth, transport policy, limits, redaction)."""
 
 import base64
+import contextlib
 import copy
 import hashlib
 import http.client
+import io
 import json
 import logging
 import os
@@ -36,6 +38,8 @@ SENTINEL = "sentinel-token-7f3a9c2e-do-not-leak"
 class FakeAgent:
     def __init__(self):
         self.calls = []
+        self.client_ids = []
+        self.released = []
 
     def status(self):
         return {"name": "fake", "caps": {}}
@@ -43,15 +47,38 @@ class FakeAgent:
     def capabilities(self):
         return {}
 
-    def dispatch(self, cmd, args):
+    def dispatch(self, cmd, args, client_id=None):
         self.calls.append((cmd, args))
+        self.client_ids.append(client_id)
         return {"ok": True, "result": {"cmd": cmd, "args": args}}
+
+    def release_client(self, client_id):
+        self.released.append(client_id)
 
     def broadcast(self, message):
         pass
 
     def on_binary(self, ws, payload):
         pass
+
+
+def make_self_signed_cert(testcase):
+    if not shutil.which("openssl"):
+        testcase.skipTest("openssl not available")
+    tmpdir = tempfile.mkdtemp(prefix="seelelink-tls-")
+    testcase.addCleanup(shutil.rmtree, tmpdir, True)
+    cert = os.path.join(tmpdir, "cert.pem")
+    key = os.path.join(tmpdir, "key.pem")
+    subprocess.run(
+        [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return cert, key
 
 
 def base_config(**overrides):
@@ -194,6 +221,131 @@ class SecurityPolicyTests(unittest.TestCase):
         cfg = base_config(bind="192.168.1.10", tls_enabled=True)
         with self.assertRaises(ConfigError):
             validate_security(cfg)  # missing cert/key
+
+    def test_strict_boolean_parsing_rejects_string_false_fail_open(self):
+        tmpdir = tempfile.mkdtemp(prefix="seelelink-bool-")
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        path = os.path.join(tmpdir, "config.json")
+
+        def write_config(payload):
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle)
+
+        # JSON "false" must be false (not bool("false") == True).
+        write_config({
+            "bind": "0.0.0.0",
+            "token": "",
+            "allow_remote_without_token": "false",
+        })
+        cfg = load_config(path=path)
+        self.assertIs(cfg["allow_remote_without_token"], False)
+        with self.assertRaises(ConfigError):
+            validate_security(cfg)
+        auth = Auth(token="", allow_remote_without_token=cfg["allow_remote_without_token"])
+        self.assertFalse(auth.check({}, "192.168.1.10"))
+
+        # Explicit "true" maps to True; missing/false defaults stay false.
+        write_config({"allow_remote_without_token": "true", "tls_enabled": "false"})
+        cfg = load_config(path=path)
+        self.assertIs(cfg["allow_remote_without_token"], True)
+        self.assertIs(cfg["tls_enabled"], False)
+
+        # Anything else is rejected (no fail-open coercion).
+        for bad in ("yes", "on", "1", "0", 1, 0, None, []):
+            write_config({"allow_remote_without_token": bad})
+            with self.assertRaises(ConfigError, msg=repr(bad)):
+                load_config(path=path)
+
+        # Raw dict passed directly to validate_security/Auth is strict too.
+        raw = {"bind": "0.0.0.0", "token": "", "allow_remote_without_token": "false"}
+        with self.assertRaises(ConfigError):
+            validate_security(raw)
+        with self.assertRaises(ConfigError):
+            Auth(token="", allow_remote_without_token="yes")
+        self.assertFalse(
+            Auth(token="", allow_remote_without_token="false").check({}, "192.168.1.10")
+        )
+
+        # Environment booleans follow the same strict mapping.
+        missing = os.path.join(tmpdir, "missing.json")
+        with mock.patch.dict(
+            os.environ, {"SEELELINK_AGENT_ALLOW_REMOTE_WITHOUT_TOKEN": "false"}
+        ):
+            cfg = load_config(path=missing)
+            self.assertIs(cfg["allow_remote_without_token"], False)
+        with mock.patch.dict(
+            os.environ, {"SEELELINK_AGENT_ALLOW_REMOTE_WITHOUT_TOKEN": "yes"}
+        ):
+            with self.assertRaises(ConfigError):
+                load_config(path=missing)
+
+    def test_print_caps_enforces_security_and_does_not_start_backends(self):
+        from seelelink_agent import main as agent_main
+        from seelelink_agent.backends.ftp.server import FtpServerBackend
+
+        tmpdir = tempfile.mkdtemp(prefix="seelelink-caps-")
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        ftp_root = os.path.join(tmpdir, "ftp")
+        os.makedirs(ftp_root)
+        config_path = os.path.join(tmpdir, "config.json")
+        with open(config_path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "bind": "127.0.0.1",
+                "port": 0,
+                "token": "",
+                "discovery": False,
+                "ftp_enabled": True,
+                "ftp_password": "strong-test-password-123",
+                "ftp_root": ftp_root,
+                "ftp_port": 0,
+            }, handle)
+
+        started = []
+        with mock.patch.object(
+            FtpServerBackend,
+            "start",
+            autospec=True,
+            side_effect=lambda self_backend: started.append(self_backend),
+        ), mock.patch.object(agent_main, "setup_logging"):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = agent_main.main(["--print-caps", "--config", config_path])
+        self.assertEqual(code, 0)
+        self.assertEqual(started, [])
+        caps = json.loads(out.getvalue())
+        self.assertIn("ftp", caps)
+        self.assertFalse(caps["ftp"]["running"])
+
+        # --print-caps must refuse root without explicit allow_root.
+        with mock.patch(
+            "seelelink_agent.core.security.os.geteuid", return_value=0
+        ), mock.patch.object(agent_main, "setup_logging"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = agent_main.main(["--print-caps", "--config", config_path])
+        self.assertEqual(code, 2)
+
+        # --print-caps must refuse insecure non-loopback configs without a token.
+        insecure_path = os.path.join(tmpdir, "insecure.json")
+        with open(insecure_path, "w", encoding="utf-8") as handle:
+            json.dump({"bind": "0.0.0.0", "token": ""}, handle)
+        with mock.patch.object(agent_main, "setup_logging"), \
+                mock.patch.object(agent_main, "Registry") as registry_mock, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = agent_main.main(["--print-caps", "--config", insecure_path])
+        self.assertEqual(code, 2)
+        registry_mock.assert_not_called()
+
+        # Invalid boolean config also refuses startup.
+        bad_bool = os.path.join(tmpdir, "bad-bool.json")
+        with open(bad_bool, "w", encoding="utf-8") as handle:
+            json.dump({"allow_remote_without_token": "yes"}, handle)
+        with mock.patch.object(agent_main, "setup_logging"), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = agent_main.main(["--print-caps", "--config", bad_bool])
+        self.assertEqual(code, 2)
 
     def test_agent_refuses_root_unless_explicit(self):
         with mock.patch("seelelink_agent.core.security.os.geteuid", return_value=0):
@@ -498,6 +650,49 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(frame[0], 0x8)
         self.assertEqual(struct.unpack(">H", frame[1][:2])[0], 1001)
 
+    def test_websocket_disconnect_releases_client_identity(self):
+        server, agent = self._start()
+        # HTTP commands are bound to the client IP identity.
+        payload = json.dumps({"cmd": "device:status", "args": {}})
+        status, _ = self._request(
+            server,
+            "POST",
+            "/api/command",
+            headers={
+                "Authorization": "Bearer " + SENTINEL,
+                "Content-Type": "application/json",
+            },
+            body=payload,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(agent.client_ids[-1], "http:127.0.0.1")
+
+        sock = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
+        self.addCleanup(sock.close)
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (
+            "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nAuthorization: Bearer %s\r\n"
+            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            % (SENTINEL, key)
+        )
+        sock.sendall(request.encode())
+        conn = WSConn(sock)
+        response = conn.read_http_head()
+        self.assertIn(b" 101 ", response.split(b"\r\n", 1)[0])
+        conn.read_frame()  # hello
+        sock.sendall(ws_frame(0x1, json.dumps({"id": 7, "cmd": "device:status"})))
+        opcode, payload = conn.read_frame()
+        self.assertEqual(opcode, 0x1)
+        ws_client_id = agent.client_ids[-1]
+        self.assertTrue(ws_client_id.startswith("ws:127.0.0.1:"), ws_client_id)
+
+        sock.close()
+        deadline = time.monotonic() + 2.0
+        while ws_client_id not in agent.released and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIn(ws_client_id, agent.released)
+
     def test_oversized_http_body_rejected_without_reading(self):
         server, _ = self._start(http_max_body=1024)
         sock = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
@@ -548,22 +743,54 @@ class ServerIntegrationTests(unittest.TestCase):
         self.assertEqual(statuses[:2], [200, 200])
         self.assertTrue(all(code == 429 for code in statuses[2:]), statuses)
 
-    def test_tls_option(self):
-        if not shutil.which("openssl"):
-            self.skipTest("openssl not available")
-        tmpdir = tempfile.mkdtemp(prefix="seelelink-tls-")
-        self.addCleanup(shutil.rmtree, tmpdir, True)
-        cert = os.path.join(tmpdir, "cert.pem")
-        key = os.path.join(tmpdir, "key.pem")
-        subprocess.run(
-            [
-                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost",
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+    def test_tls_idle_and_garbage_connections_do_not_block_accept(self):
+        cert, key = make_self_signed_cert(self)
+        server, _ = self._start(
+            tls_enabled=True,
+            tls_cert=cert,
+            tls_key=key,
+            tls_handshake_timeout=0.5,
         )
+        silent = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
+        self.addCleanup(silent.close)
+        garbage = socket.create_connection(("127.0.0.1", server.bound_port), timeout=3)
+        self.addCleanup(garbage.close)
+        garbage.sendall(b"not-a-tls-client\r\n")
+
+        # A normal HTTPS request must succeed immediately while the silent raw
+        # TCP connection is still pending its handshake.
+        started = time.monotonic()
+        conn = http.client.HTTPSConnection(
+            "127.0.0.1",
+            server.bound_port,
+            context=ssl._create_unverified_context(),
+            timeout=3,
+        )
+        try:
+            conn.request(
+                "GET",
+                "/api/status",
+                headers={"Authorization": "Bearer " + SENTINEL},
+            )
+            resp = conn.getresponse()
+            body = resp.read()
+        finally:
+            conn.close()
+        elapsed = time.monotonic() - started
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        self.assertLess(elapsed, 1.5, "TLS accept loop was blocked by a slow client")
+
+        # The silent connection is closed by the per-connection handshake timeout.
+        silent.settimeout(2.5)
+        try:
+            data = silent.recv(1)
+        except OSError:
+            data = b""
+        self.assertEqual(data, b"")
+
+    def test_tls_option(self):
+        cert, key = make_self_signed_cert(self)
         server, _ = self._start(tls_enabled=True, tls_cert=cert, tls_key=key)
         context = ssl._create_unverified_context()
         conn = http.client.HTTPSConnection(

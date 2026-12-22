@@ -40,16 +40,20 @@ class Backend:
         """Return a JSON serialisable dict describing what is supported."""
         return {}
 
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         """Handle ``device:<namespace>:<action>``.  Return a result dict."""
         raise NotImplementedError(action)
 
+    def release_client(self, client_id):
+        """Release any per-client resources (e.g. serial references) on disconnect."""
+
 
 class Registry:
-    def __init__(self, config, backend_classes, publisher=None):
+    def __init__(self, config, backend_classes, publisher=None, start_backends=True):
         self.config = config
         self.publisher = publisher
         self.backends = {}
+        self._started = []
         for cls in backend_classes:
             try:
                 if not cls.detect(config):
@@ -58,18 +62,21 @@ class Registry:
                 backend = cls(config)
                 if publisher is not None:
                     backend.publish = publisher
-                backend.start()
+                if start_backends:
+                    backend.start()
+                    self._started.append(backend)
                 self.backends[cls.namespace] = backend
                 LOG.info("backend %s ready (%s)", cls.namespace, cls.__name__)
             except Exception as exc:  # pragma: no cover - defensive
                 LOG.warning("backend %s failed to start: %s", cls.__name__, exc)
 
     def stop(self):
-        for backend in self.backends.values():
+        for backend in self._started:
             try:
                 backend.stop()
             except Exception:
                 pass
+        self._started = []
 
     def capabilities(self):
         caps = {}
@@ -83,12 +90,12 @@ class Registry:
     def has(self, namespace):
         return namespace in self.backends
 
-    def handle(self, namespace, action, args):
+    def handle(self, namespace, action, args, client_id=None):
         backend = self.backends.get(namespace)
         if backend is None:
             return {"ok": False, "error": "capability '%s' not available" % namespace}
         try:
-            result = backend.handle(action, args or {})
+            result = backend.handle(action, args or {}, client_id=client_id)
         except Exception as exc:
             LOG.exception("backend %s action %s failed", namespace, action)
             return {"ok": False, "error": str(exc)}
@@ -97,3 +104,12 @@ class Registry:
         elif "ok" not in result:
             result = {"ok": True, "result": result}
         return result
+
+    def release_client(self, client_id):
+        if client_id is None:
+            return
+        for backend in list(self.backends.values()):
+            try:
+                backend.release_client(client_id)
+            except Exception:
+                LOG.exception("backend %s failed to release client", getattr(backend, "namespace", "?"))
