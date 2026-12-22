@@ -61,8 +61,8 @@
    - 推送使用 force-push 覆盖 GitHub `main`，不会携带 Gitee 历史。
    - 需要本地已有 GitHub 凭据（`gh auth login` 或 credential helper）。
 
-4. **GitHub Actions 已启用**（`.github/workflows/ci.yml`、`release.yml`，Actions 均固定到 commit SHA）：
-   - 推送到 `main` / PR：运行 `verify`（依赖门禁、生产审计、脱敏扫描、类型检查、构建、单测、离线回环、SBOM）、`agent-tests`（Python Device Agent 41 个 unittest）与 macOS `electron-e2e`（缓存并安装校验 Electron 45.8.2 二进制、Electron 内嵌 Node 单测、updater digest 测试、Electron E2E）。
+4. **GitHub Actions 已暂时禁用**（按 Owner 决定暂不跑 CI；`.github/workflows/ci.yml`、`release.yml` 已移至 `.github/workflows-disabled/`，内容保留且 Actions 仍固定到 commit SHA，恢复时移回 `.github/workflows/`）：
+   - 以下为禁用工作流定义中的门禁内容。推送到 `main` / PR：运行 `verify`（依赖门禁、生产审计、脱敏扫描、类型检查、构建、单测、离线回环、SBOM）、`agent-tests`（Python Device Agent unittest）与 macOS `electron-e2e`（缓存并安装校验 Electron 45.8.2 二进制、Electron 内嵌 Node 单测、updater digest 测试、Electron E2E）。
    - 打 `v*` tag：先跑同样的 `verify`（含 `npm run test:agent`），再在 Windows/macOS/Linux runner 上构建，并执行 macOS `electron-e2e` 发布门禁；**发布任务要求签名/公证 secrets 齐全且依赖 `electron-e2e`，缺失会失败**，不再产出免签 Release。
 
 ### 发布所需 Secrets

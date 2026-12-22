@@ -60,10 +60,12 @@ describe('supply chain gates', () => {
     expect(script).not.toMatch(/writeFileSync/);
   });
 
-  it('CI workflows are enabled and pin every action to a commit SHA', () => {
+  it('CI workflows are disabled (Owner decision) and still pin every action to a commit SHA', () => {
+    expect(fs.existsSync(path.join(REPO, '.github', 'workflows'))).toBe(false);
+    expect(fs.existsSync(path.join(REPO, '.github', 'workflows-disabled'))).toBe(true);
     for (const name of ['ci.yml', 'release.yml']) {
-      const file = path.join(REPO, '.github', 'workflows', name);
-      expect(fs.existsSync(file), `${name} should exist`).toBe(true);
+      const file = path.join(REPO, '.github', 'workflows-disabled', name);
+      expect(fs.existsSync(file), `${name} should exist in workflows-disabled`).toBe(true);
       const text = fs.readFileSync(file, 'utf8');
       const uses = [...text.matchAll(/^\s*uses:\s*(\S+)/gm)].map((m) => m[1]);
       expect(uses.length).toBeGreaterThan(0);
@@ -72,11 +74,10 @@ describe('supply chain gates', () => {
       }
       expect(text).not.toMatch(/uses:\s*[^\s@]+@(v\d+|main|master)/);
     }
-    expect(fs.existsSync(path.join(REPO, '.github', 'workflows-disabled'))).toBe(false);
   });
 
-  it('CI runs agent unittest and installs/caches the Electron 45.8.2 binary', () => {
-    const ci = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
+  it('disabled CI workflow definitions cover agent unittest and install/cache the Electron 45.8.2 binary', () => {
+    const ci = fs.readFileSync(path.join(REPO, '.github', 'workflows-disabled', 'ci.yml'), 'utf8');
     expect(ci).toMatch(/agent-tests:/);
     expect(ci).toMatch(/scripts\/run-agent-tests\.cjs/);
     expect(ci).toMatch(/actions\/setup-python@[0-9a-f]{40}/);
@@ -84,7 +85,7 @@ describe('supply chain gates', () => {
     expect(ci).toMatch(/npm run electron:install/);
     expect(ci).toMatch(/npm run test:unit:electron/);
     expect(ci).toMatch(/npm run test:updater/);
-    const release = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8');
+    const release = fs.readFileSync(path.join(REPO, '.github', 'workflows-disabled', 'release.yml'), 'utf8');
     expect(release).toMatch(/npm run test:agent/);
     expect(release).toMatch(/electron-e2e:/);
     expect(release).toMatch(/needs:\s*\[[^\]]*electron-e2e[^\]]*\]/);

@@ -40,13 +40,13 @@
 - `npm run sbom` 生成 CycloneDX 1.5 JSON（默认 `sbom.cdx.json`，已 gitignore），包含 504 个锁文件组件、purl、SHA-512 哈希、registry 来源与 dev/optional 标记。
 - CI `verify` 任务上传 `supply-chain-evidence` artifact；Release 工作流在发布时额外上传 `SeeleLink-<tag>-sbom.cdx.json`。
 
-## 5. CI 与 Actions 固定
+## 5. CI 与 Actions 固定（当前已禁用）
 
-- 已启用 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`，并移除 `.github/workflows-disabled/`。
-- 所有 `uses:` 均固定到 40 位 commit SHA（`tests/unit/supplyChain.test.ts` 会校验）。
-- CI `verify`（ubuntu-latest，Node 24）：`npm ci` → `check:deps` → `npm run audit` → `check:public` → `typecheck` → `build` → `test:unit` → `test:offline` → `sbom`。
-- CI `agent-tests`（ubuntu-latest，Python 3.12 + Node 24）：运行 `scripts/run-agent-tests.cjs`（`python3 -m unittest discover -s tests -v`），覆盖 `agent/tests` 的 41 个 Device Agent 用例；目录缺失或没有测试文件时失败，不静默跳过。Release `verify` 也执行 `npm run test:agent`。
-- CI `electron-e2e`（macos-latest，Node 24）：`npm ci` → `check:deps` → 缓存 `~/Library/Caches/electron`（`actions/cache`，key 含 `package-lock.json` 哈希）→ `npm run electron:install`（`scripts/ensure-electron.cjs` 校验锁文件版本 45.8.2 与包内 `checksums.json`，缺失时运行 `node_modules/electron/install.js`）→ 构建 → `npm run test:unit:electron` → `npm run test:updater` → `npm run test:electron`。Release 工作流有同名 `electron-e2e` job 且 `publish` 依赖它。
+- 按 Owner 决定暂时不运行 CI：`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 已移至 `.github/workflows-disabled/`（文件内容保留，`.github/workflows/` 不存在）；需要恢复时移回即可。
+- 所有 `uses:` 仍固定到 40 位 commit SHA（`tests/unit/supplyChain.test.ts` 校验 `workflows-disabled/` 存在、`.github/workflows` 不存在且每个 action 均为 40 位 SHA）。
+- `ci.yml` 的 `verify` 定义（ubuntu-latest，Node 24）：`npm ci` → `check:deps` → `npm run audit` → `check:public` → `typecheck` → `build` → `test:unit` → `test:offline` → `sbom`。
+- `ci.yml` 的 `agent-tests` 定义（ubuntu-latest，Python 3.12 + Node 24）：运行 `scripts/run-agent-tests.cjs`（`python3 -m unittest discover -s tests -v`），覆盖 `agent/tests` 的 Device Agent 用例；目录缺失或没有测试文件时失败，不静默跳过。`release.yml` 的 `verify` 也执行 `npm run test:agent`。
+- `ci.yml` 的 `electron-e2e` 定义（macos-latest，Node 24）：`npm ci` → `check:deps` → 缓存 `~/Library/Caches/electron`（`actions/cache`，key 含 `package-lock.json` 哈希）→ `npm run electron:install`（`scripts/ensure-electron.cjs` 校验锁文件版本 45.8.2 与包内 `checksums.json`，缺失时运行 `node_modules/electron/install.js`）→ 构建 → `npm run test:unit:electron` → `npm run test:updater` → `npm run test:electron`。`release.yml` 有同名 `electron-e2e` job 且 `publish` 依赖它。
 - 本地 `npm run test:electron` / `npm run test:updater` / `npm run test:unit:electron` 都会先调用 `scripts/ensure-electron.cjs`，clean `npm ci` 后无需手动安装 Electron 二进制。
 - `tests/run-all.cjs` 已修复假绿：
   - 默认模式要求 Control API（9380）与 MCP API（9381）在线；未启动时相关用例直接标记 `FAILED` 并以非零退出；
