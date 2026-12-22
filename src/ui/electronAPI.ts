@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult } from './types';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -96,12 +96,18 @@ export interface ElectronAPI {
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
   serialDetectBaud: (port: string, opts?: { force?: boolean; allowProbe?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
-  serialConnect:   (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
+  serialConnect:   (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<void>;
+  serialStatus:    (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   serialPresetsSave: (connId: string, presets: SerialPresetButton[]) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   onSerialData:    (connId: string, cb: (data: string) => void) => void;
+  onSerialState:   (connId: string, cb: (status: SerialConnectionStatus) => void) => void;
+  netSerialConfigGet: () => Promise<{ ok: boolean } & NetSerialConfig>;
+  netSerialPair:   (params: { host: string; port?: number; name?: string } | string) => Promise<{ ok: boolean; added?: boolean; peer?: NetSerialPeer; error?: string } & Partial<NetSerialConfig>>;
+  netSerialUnpair: (params: { host: string } | string) => Promise<{ ok: boolean; removed?: boolean; error?: string } & Partial<NetSerialConfig>>;
+  netSerialDiscover: () => Promise<TailnetDiscoverResult>;
 
   // --- WebSocket ---
   wsConnect:      (connId: string, url: string) => Promise<void>;

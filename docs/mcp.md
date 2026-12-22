@@ -6,7 +6,7 @@
 
 ## 与代码对齐说明(2026-12-06)
 
-- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 **162** 个)。
+- **权威工具清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 MCP 工具(当前 **163** 个)。
 - **本文下方表格是旧版常用工具表,不是完整清单**;缺失/改名以 `generated-api-inventory.md` 为准。
 - **改名/更正**:串口执行工具实际为 `serial_send`(文档写作 serial_execute);任意 adb 工具为 `exec_adb`(文档写作 android_execute_adb);截图工具为 `android_screenshot` 等。
 - **仍未注册**:`window_get_debug_state`、`control_screen_capture_and_save`、`app_get_theme/app_set_theme/app_get_zoom/app_set_zoom/app_get_color_scheme/app_set_color_scheme` 等未注册,调用会返回 `Unknown tool`(不要按本表使用)。
@@ -109,8 +109,9 @@ Tools use `snake_case` naming. Arguments are passed as an object.
 | `ssh_connect` | `{id,host,username,password}` | — | Connect SSH |
 | `ssh_execute` | `{id,command}` | string | Execute SSH command |
 | `ssh_disconnect` | `{id}` | — | Disconnect SSH |
-| `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?}` | — | Connect local serial (default `transport:'local'`, legacy `port` payload unchanged) or tailnet TCP bridge (`transport:'tcp'`; only `100.64.0.0/10` / MagicDNS `*.ts.net`, rejects loopback/link-local/cloud-metadata/public). Shared ports require the same baud; auto baud probing requires `allowProbe:true` (or `settings.serial.autoProbe=true`) |
-| `serial_send` | `{id,data,newline?}` | string | Send data to serial (also works for `transport:'tcp'`) |
+| `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?,device?,tls?,reconnect?}` | — | Connect local serial (default `transport:'local'`, legacy `port` payload unchanged), tailnet TCP bridge (`transport:'tcp'`), or tailnet Device Agent (`transport:'agent'`, default port 9400; `device` optional, token from OS keychain via Authorization header). Only `100.64.0.0/10` / MagicDNS `*.ts.net`, rejects loopback/link-local/cloud-metadata/public. Shared ports require the same baud; auto baud probing requires `allowProbe:true` (or `settings.serial.autoProbe=true`) |
+| `serial_status` | `{id?}` | JSON | Structured serial connection status (`state` idle/connecting/ready/reconnecting/closed/error, transport, endpoint, device, reconnectAttempt/nextRetryMs, sanitized lastError; never includes tokens) |
+| `serial_send` | `{id,data,newline?}` | string | Send data to serial (also works for `transport:'tcp'` / `'agent'`) |
 | `serial_disconnect` | `{id}` | — | Disconnect serial |
 | `serial_list` | — | `string[]` | List local COM ports |
 | `ws_connect` | `{id,url}` | — | Connect WebSocket |

@@ -3,7 +3,7 @@
 > 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-22。
 > 修改命令/工具后请重跑: `node scripts/gen-api-inventory.cjs`
 
-## Control API 命令(128)
+## Control API 命令(133)
 
 ```
 adb-bridge:delete-tunnel
@@ -85,6 +85,10 @@ mcpApi:getConfig
 mcpApi:getCopyConfig
 mcpApi:restart
 mcpApi:setConfig
+netSerial:discover
+netSerial:list
+netSerial:pair
+netSerial:unpair
 ping
 plugin:disable
 plugin:enable
@@ -108,6 +112,7 @@ serial:presets:save
 serial:release
 serial:send
 serial:state
+serial:status
 shell:showItemInFolder
 ssh:connect
 ssh:disconnect
@@ -136,7 +141,7 @@ ws:disconnect
 ws:send
 ```
 
-## MCP 工具(162)
+## MCP 工具(163)
 
 ```
 adb_bridge_start
@@ -265,6 +270,7 @@ serial_disconnect
 serial_list
 serial_read_output
 serial_send
+serial_status
 shell_show_item_in_folder
 ssh_connect
 ssh_disconnect

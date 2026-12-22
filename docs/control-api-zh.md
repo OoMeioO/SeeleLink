@@ -3,7 +3,7 @@
 > **更新时间：** 2026-12-02
 > **端口：** `9380`（TCP JSON，换行分隔）
 >
-> 本文为中文翻译，部分表格可能滞后；**权威命令清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 128 条）。
+> 本文为中文翻译，部分表格可能滞后；**权威命令清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 133 条）。
 > 截图命令基于应用窗口 `webContents.capturePage()`，返回 `screen:"app"`，不是系统全屏。
 
 ## 概述
@@ -166,14 +166,19 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 | 命令 | 参数 | 说明 |
 |---------|------|-------------|
 | `serial:list` | — | 列出本机可用 COM/设备端口 |
-| `serial:connect` | `[{connId,port,baudRate?,transport?,host?,tcpPort?}]` 或 `[connId,port,baudRate?]` | 连接本地串口（默认 `transport:'local'`）或 tailnet TCP 串口桥（`transport:'tcp'`，受目标策略约束） |
+| `serial:connect` | `[{connId,port,baudRate?,transport?,host?,tcpPort?,device?,tls?,reconnect?,token?}]` 或 `[connId,port,baudRate?]` | 连接本地串口（默认 `transport:'local'`）、tailnet TCP 串口桥（`transport:'tcp'`）或 tailnet Device Agent（`transport:'agent'`，默认端口 9400；受目标策略约束；token 来自 OS 密钥库或请求，仅 header） |
 | `serial:execute` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据 |
 | `serial:send` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据（MCP/WebBridge 共用） |
 | `serial:disconnect` | `[connId]` 或 `[{connId}]` | 断开串口 |
 | `serial:detectBaud` | `[{port,force?,allowProbe?}]` 或 `[port]` | 本地波特率探测（仅本地路径；WebBridge 拒绝；需显式 opt-in `allowProbe:true` 或 `settings.serial.autoProbe=true`；占用仲裁租约，不打开/写入繁忙或非法端口） |
-| `serial:state` | — | 串口连接状态（含 `transport`） |
+| `serial:state` | — | 串口连接状态（含 `transport`、`state`、endpoint/device、重连/最近错误） |
+| `serial:status` | `[connId?]` 或 `[{connId?}]` | 结构化连接状态（`state` idle/connecting/ready/reconnecting/closed/error、transport、endpoint、device、reconnectAttempt/nextRetryMs、脱敏 lastError；不含 token）。WebBridge 仅返回调用方拥有的连接 |
 | `serial:release` | `[{port}]` 或 `[port]` | 强制释放卡住的本地句柄（**仅本地**；WebBridge/远程 Control API 拒绝） |
 | `serial:presets:get/save` | `[{connId}]` / `[connId]` | 串口预设按钮 |
+| `netSerial:list` | — | Tailnet 串口配对配置（`requirePaired`、`allowlist`、`peers`） |
+| `netSerial:pair` | `[{host,port?,name?}]` 或 `[host]` | 显式配对 tailnet IP / MagicDNS peer（**仅本地**；WebBridge/远程 Control API 拒绝） |
+| `netSerial:unpair` | `[{host}]` 或 `[host]` | 移除配对 peer（**仅本地**） |
+| `netSerial:discover` | — | 只读调用本机 `tailscale status --json` 返回候选 peer（失败回退手动输入；**仅本地**；不扫描/不自动连接） |
 
 ### PowerShell
 

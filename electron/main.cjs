@@ -73,8 +73,12 @@ const {
   normalizeSerialConnectRequest,
   createLocalSerialTransport,
   createTcpSerialTransport,
+  createAgentSerialTransport,
   resolveNetworkBaud,
+  DEFAULT_AGENT_PORT,
 } = require('./serial-transport.cjs');
+const { pairNetSerialTarget, unpairNetSerialTarget, sanitizePeerRecord } = require('./net-serial-peers.cjs');
+const { discoverTailnetPeers } = require('./tailnet-discovery.cjs');
 const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
 const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
 const { validateLanAllowlistEntry } = require('./lan-policy.cjs');
@@ -2389,6 +2393,27 @@ function createPortHub(portKey, portPath, transport, raw, baudRate, transportKin
       if (mainWindow) mainWindow.webContents.send('serial:data:' + cid, msg);
       sendToWebBridgeByConnId(cid, 'data', msg);
     },
+    onState: (cid, status, info) => {
+      const entry = { connId: cid, ...serialTransportStatusFields(status) };
+      info.state = entry.state;
+      info.lastError = entry.lastError;
+      info.reconnectAttempt = entry.reconnectAttempt;
+      info.nextRetryMs = entry.nextRetryMs;
+      const prevState = info.lastState;
+      info.lastState = entry.state;
+      if (mainWindow) mainWindow.webContents.send('serial:state:' + cid, entry);
+      sendToWebBridgeByConnId(cid, 'state', entry);
+      const notify = (text) => {
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + cid, text);
+        sendToWebBridgeByConnId(cid, 'data', text);
+      };
+      if (entry.state === 'reconnecting' && prevState !== 'reconnecting') {
+        const delay = entry.nextRetryMs != null ? ` in ${entry.nextRetryMs}ms` : '';
+        notify(`[Connection lost; reconnecting${delay} (attempt ${entry.reconnectAttempt || 1})...]\r\n`);
+      } else if (entry.state === 'ready' && prevState === 'reconnecting') {
+        notify('[Reconnected]\r\n');
+      }
+    },
     onClose: (h, hadError) => {
       log('Serial close event for', portPath, 'hadError:', hadError);
       if (hadError) {
@@ -2443,6 +2468,141 @@ function getNetSerialPolicyOptions() {
   };
 }
 
+/** Public-safe tailnet serial pairing config (no secrets exist in this section). */
+function getNetSerialConfigPublic() {
+  const cfg = (appConfig && appConfig.netSerial) || {};
+  return {
+    requirePaired: parseBoolOption(cfg.requirePaired, true),
+    allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist.filter((x) => typeof x === 'string').slice(0, 64) : [],
+    peers: Array.isArray(cfg.peers) ? cfg.peers.map(sanitizePeerRecord).filter(Boolean) : [],
+  };
+}
+
+/** Explicit local pairing of a tailnet serial target (MagicDNS or 100.64/10 IP). */
+async function pairNetSerialPeer(params) {
+  const p = typeof params === 'string'
+    ? { host: params }
+    : (Array.isArray(params) ? (typeof params[0] === 'object' && params[0] ? params[0] : { host: params[0], port: params[1] }) : (params || {}));
+  const host = p.host !== undefined ? p.host : p.endpoint;
+  const port = p.port !== undefined ? p.port : (p.tcpPort !== undefined ? p.tcpPort : DEFAULT_AGENT_PORT);
+  const cfg = getNetSerialConfigPublic();
+  let result;
+  try {
+    result = await pairNetSerialTarget({
+      host,
+      port,
+      name: p.name,
+      peers: cfg.peers,
+      allowlist: cfg.allowlist,
+    });
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || 'pair failed' };
+  }
+  if (!result.ok) return result;
+  if (!appConfig.netSerial) appConfig.netSerial = { ...defaultConfig.netSerial };
+  appConfig.netSerial.peers = result.peers;
+  appConfig.netSerial.allowlist = result.allowlist;
+  saveConfig(appConfig);
+  log('Net serial peer paired:', result.peer && (result.peer.dnsName || result.peer.ip || 'peer'), 'added:', result.added);
+  return { ok: true, added: result.added, peer: result.peer, ...getNetSerialConfigPublic() };
+}
+
+function unpairNetSerialPeer(params) {
+  const p = typeof params === 'string' ? { host: params } : (Array.isArray(params) ? (params[0] && typeof params[0] === 'object' ? params[0] : { host: params[0] }) : (params || {}));
+  const host = p.host !== undefined ? p.host : p.peer;
+  const cfg = getNetSerialConfigPublic();
+  const result = unpairNetSerialTarget({ host, peers: cfg.peers, allowlist: cfg.allowlist });
+  if (!result.ok) return result;
+  if (!appConfig.netSerial) appConfig.netSerial = { ...defaultConfig.netSerial };
+  appConfig.netSerial.peers = result.peers;
+  appConfig.netSerial.allowlist = result.allowlist;
+  saveConfig(appConfig);
+  log('Net serial peer unpaired:', typeof host === 'string' ? host : '', 'removed:', result.removed);
+  return { ok: true, removed: result.removed, ...getNetSerialConfigPublic() };
+}
+
+/** Read-only local tailscale peer discovery; falls back to manual input on failure. */
+async function discoverNetSerialPeers() {
+  const r = await discoverTailnetPeers();
+  if (!r || !r.ok) {
+    return {
+      ok: false,
+      source: 'manual-fallback',
+      reason: (r && r.reason) || 'tailscale-unavailable',
+      error: (r && r.error) || 'tailscale status unavailable',
+      peers: [],
+    };
+  }
+  return {
+    ok: true,
+    source: 'tailscale-status',
+    backendState: r.backendState,
+    running: r.running,
+    magicDnsSuffix: r.magicDnsSuffix,
+    self: r.self,
+    peers: Array.isArray(r.peers) ? r.peers : [],
+  };
+}
+
+/** Status fields shared by serial:state / serial:status / state events. */
+function serialTransportStatusFields(status) {
+  const t = status && typeof status === 'object' ? status : {};
+  const last = t.lastError && typeof t.lastError === 'object'
+    ? { code: String(t.lastError.code || 'ERROR'), message: redactText(String(t.lastError.message || '')), retryable: !!t.lastError.retryable }
+    : null;
+  return {
+    transport: t.transport || null,
+    endpoint: t.endpoint || null,
+    host: t.host || null,
+    tcpPort: t.port != null ? t.port : null,
+    device: t.device || null,
+    baudRate: t.baudRate != null ? t.baudRate : null,
+    state: t.state || 'idle',
+    isOpen: !!t.isOpen,
+    reconnectAttempt: t.attempt != null ? t.attempt : 0,
+    nextRetryMs: t.nextRetryMs != null ? t.nextRetryMs : null,
+    lastError: last,
+  };
+}
+
+function serialConnectionStatus(info) {
+  const transportStatus = info && info.port && typeof info.port.getStatus === 'function'
+    ? info.port.getStatus()
+    : null;
+  const fields = transportStatus
+    ? serialTransportStatusFields(transportStatus)
+    : serialTransportStatusFields({
+      transport: info && info.transport,
+      endpoint: info && info.portPath,
+      host: info && info.host,
+      port: info && info.tcpPort,
+      device: info && info.device,
+      baudRate: info && info.baudRate,
+      state: info && info.port && info.port.isOpen ? 'ready' : (info && info.state) || 'idle',
+      isOpen: !!(info && info.port && info.port.isOpen),
+      attempt: info && info.reconnectAttempt,
+      nextRetryMs: info && info.nextRetryMs,
+      lastError: info && info.lastError,
+    });
+  return {
+    connId: info.connId,
+    transport: (info && info.transport) || fields.transport || 'local',
+    port: info.portPath,
+    endpoint: fields.endpoint || info.portPath,
+    host: fields.host || info.host || null,
+    tcpPort: fields.tcpPort != null ? fields.tcpPort : (info.tcpPort || null),
+    device: fields.device || info.device || null,
+    baudRate: info.baudRate,
+    state: fields.state,
+    isOpen: !!(info.port && info.port.isOpen),
+    shared: !!info.shared,
+    generation: info.generation,
+    reconnectAttempt: fields.reconnectAttempt,
+    nextRetryMs: fields.nextRetryMs,
+    lastError: fields.lastError,
+  };
+}
+
 /** R2-02: Device Agent policy = tailnet policy + explicit LAN opt-in allowlist. */
 function getDevicePolicyOptions() {
   const cfg = (appConfig && appConfig.device) || {};
@@ -2474,10 +2634,10 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
     const message = await connectSerial(connId, request.port, resolvedBaud, opts);
     return { port: request.port, portPath: request.port, baudRate: resolvedBaud, transport: 'local', message };
   }
-  if (request.transport === 'tcp') {
+  if (request.transport === 'tcp' || request.transport === 'agent') {
     const baud = resolveNetworkBaud(request.baudRate);
     const message = await connectNetSerial(connId, { ...request, baudRate: baud }, opts);
-    return { port: request.displayPort, portPath: request.displayPort, baudRate: baud, transport: 'tcp', message };
+    return { port: request.displayPort, portPath: request.displayPort, baudRate: baud, transport: request.transport, message };
   }
   throw new Error('unsupported serial transport: ' + request.transport);
 }
@@ -2487,44 +2647,84 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
  * validation (tailnet-only) happens in normalizeSerialRequest and again in
  * createTcpSerialTransport before any socket is created.
  */
+function resolveNetSerialAgentToken(request) {
+  if (request && typeof request.token === 'string' && request.token) {
+    return { ok: true, token: request.token };
+  }
+  const r = getDeviceTokenResult();
+  if (!r.ok) return { ok: false, error: r.error };
+  return { ok: true, token: r.value || '' };
+}
+
+/**
+ * Network serial connection over the unified transport interface (raw TCP or
+ * Device Agent HTTP/WS). Target validation (tailnet-only) happens in
+ * normalizeSerialRequest and again inside the transport before any socket.
+ */
 function connectNetSerial(connId, request, opts = {}) {
   if (typeof opts.guard === 'function' && !opts.guard()) {
     return Promise.reject(new Error('connection ownership lost: ' + connId));
   }
-  if (!request || request.transport !== 'tcp') return Promise.reject(new Error('invalid network serial request'));
+  if (!request || (request.transport !== 'tcp' && request.transport !== 'agent')) {
+    return Promise.reject(new Error('invalid network serial request'));
+  }
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
   if (serialConnections.has(connId)) return Promise.reject(new Error('serial connection already exists: ' + connId));
+  const transportKind = request.transport;
   const portPath = request.displayPort || `${request.host}:${request.tcpPort}`;
-  const portKey = `tcp:${portPath}`;
+  const portKey = `${transportKind}:${portPath}`;
   if (serialPortHubs.has(portKey)) {
     return Promise.reject(new Error('serial endpoint already connected: ' + portPath));
   }
 
   let transport;
   try {
-    transport = createTcpSerialTransport({
-      host: request.host,
-      port: request.tcpPort,
-      policy: getNetSerialPolicyOptions(),
-      timeoutMs: 10000,
-    });
+    if (transportKind === 'tcp') {
+      transport = createTcpSerialTransport({
+        host: request.host,
+        port: request.tcpPort,
+        policy: getNetSerialPolicyOptions(),
+        timeoutMs: 10000,
+        reconnect: request.reconnect,
+      });
+    } else {
+      const auth = resolveNetSerialAgentToken(request);
+      if (!auth.ok) return Promise.reject(new Error(auth.error || 'agent token unavailable'));
+      transport = createAgentSerialTransport({
+        host: request.host,
+        port: request.tcpPort,
+        device: request.device || undefined,
+        baudRate: request.baudRate,
+        token: auth.token,
+        tls: request.tls,
+        policy: getNetSerialPolicyOptions(),
+        reconnect: request.reconnect,
+      });
+    }
   } catch (e) {
     return Promise.reject(e);
   }
 
-  const logId = createSessionLog('serial', `${portPath}_${request.baudRate}`, {
-    Transport: 'tcp', Host: request.host, TcpPort: String(request.tcpPort), BaudRate: String(request.baudRate),
-  });
+  const logMeta = {
+    Transport: transportKind,
+    Host: request.host,
+    TcpPort: String(request.tcpPort),
+    BaudRate: String(request.baudRate),
+  };
+  if (request.device) logMeta.Device = request.device;
+  const logId = createSessionLog('serial', `${portPath}_${request.baudRate}`, logMeta);
   if (typeof opts.guard === 'function' && !opts.guard()) {
     try { transport.close(() => {}); } catch (err) { /* ignore */ }
     if (logId) closeSessionLog(logId);
     return Promise.reject(new Error('connection ownership lost: ' + connId));
   }
-  const hub = createPortHub(portKey, portPath, transport, null, request.baudRate, 'tcp');
+  const hub = createPortHub(portKey, portPath, transport, null, request.baudRate, transportKind);
   serialPortHubs.set(portKey, hub);
   const info = {
     port: transport, portPath, portKey, connId, baudRate: request.baudRate, logId,
-    transport: 'tcp', shared: false, hub, generation: hub.generation,
+    transport: transportKind, shared: false, hub, generation: hub.generation,
+    host: request.host, tcpPort: request.tcpPort, device: request.device || null,
+    state: 'connecting', lastState: 'connecting', lastError: null,
   };
   addHubSession(hub, info);
   if (typeof opts.onEntry === 'function') opts.onEntry(info);
@@ -2902,13 +3102,13 @@ function disconnectSerialByConnId(connId) {
           info.port.close((err) => {
             if (err) {
               log('Serial close failed for', portPath, ':', err.message);
-              if (info.transport !== 'tcp' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
+              if (info.transport === 'local' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
             }
           });
         }
       } catch (e) {
         log('Serial close threw for', portPath, ':', e.message);
-        if (info.transport !== 'tcp' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
+        if (info.transport === 'local' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
       }
     } else {
       // Fallback for legacy entries without a hub.
@@ -2916,12 +3116,12 @@ function disconnectSerialByConnId(connId) {
         if (info.port) info.port.close((err) => {
           if (err) {
             log('Serial close failed for', portPath, ':', err.message);
-            if (info.transport !== 'tcp') suspectSerialPorts.set(portKey, info.port.raw || info.port);
+            if (info.transport === 'local') suspectSerialPorts.set(portKey, info.port.raw || info.port);
           }
         });
       } catch (e) {
         log('Serial close threw for', portPath, ':', e.message);
-        if (info.transport !== 'tcp') suspectSerialPorts.set(portKey, info.port.raw || info.port);
+        if (info.transport === 'local') suspectSerialPorts.set(portKey, info.port.raw || info.port);
       }
     }
   } else {
@@ -5134,19 +5334,32 @@ function buildMcpTools() {
     },
     {
       name: 'serial_connect',
-      description: 'Connect to a local serial port (default transport=local) or a tailnet TCP serial bridge (transport=tcp; only 100.64.0.0/10 or MagicDNS *.ts.net targets are allowed)',
+      description: 'Connect to a local serial port (default transport=local), a tailnet raw TCP serial bridge (transport=tcp), or a SeeleLink Device Agent on the tailnet (transport=agent, HTTP/WS port default 9400). Only 100.64.0.0/10 or MagicDNS *.ts.net targets are allowed; tokens come from the OS keychain (Authorization header only).',
       inputSchema: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Connection ID' },
-          transport: { type: 'string', enum: ['local', 'tcp'], description: 'Transport (default: local)' },
-          port: { type: 'string', description: 'Local serial port path (e.g. COM3, /dev/cu.usbserial-1); legacy field, optional for transport=tcp when host+tcpPort are given' },
-          host: { type: 'string', description: 'Tailnet peer host for transport=tcp (100.64.0.0/10 or *.ts.net)' },
-          tcpPort: { type: 'number', description: 'TCP port for transport=tcp (1-65535)' },
+          transport: { type: 'string', enum: ['local', 'tcp', 'agent'], description: 'Transport (default: local)' },
+          port: { type: 'string', description: 'Local serial port path (e.g. COM3, /dev/cu.usbserial-1); legacy field, optional for network transports when host+tcpPort are given' },
+          host: { type: 'string', description: 'Tailnet peer host for transport=tcp/agent (100.64.0.0/10 or *.ts.net)' },
+          tcpPort: { type: 'number', description: 'TCP port for transport=tcp/agent (1-65535; default 9400 for agent)' },
+          device: { type: 'string', description: 'Remote serial device path on the agent host (transport=agent, e.g. /dev/ttyUSB0); defaults to the first allowlisted port reported by the agent' },
           baudRate: { type: 'number', description: 'Baud rate', default: 115200 },
+          tls: { type: 'boolean', description: 'Use TLS (https/wss) for transport=agent (default false; WireGuard already encrypts tailnet traffic)' },
+          reconnect: { type: 'boolean', description: 'Auto-reconnect with exponential backoff for network transports (default true)' },
           allowProbe: { type: 'boolean', description: 'Explicit opt-in to write auto-baud probe bytes when baudRate=auto (default false; also settings.serial.autoProbe)' },
         },
         required: ['id'],
+      },
+    },
+    {
+      name: 'serial_status',
+      description: 'Get structured serial connection status (state machine idle/connecting/ready/reconnecting/closed/error, transport, endpoint, device, reconnect/lastError; never includes tokens)',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Optional connection ID filter' },
+        },
       },
     },
     {
@@ -6631,7 +6844,10 @@ async function startMcpServer(cfg) {
               port: args.port,
               host: args.host,
               tcpPort: args.tcpPort,
+              device: args.device,
               baudRate: args.baudRate,
+              tls: args.tls,
+              reconnect: args.reconnect,
               allowProbe: args.allowProbe,
             });
             if (!request.ok) return { content: [{ type: 'text', text: request.error }], isError: true };
@@ -6643,12 +6859,24 @@ async function startMcpServer(cfg) {
             }
           }
 
+          case 'serial_status': {
+            const list = Array.from(serialConnections.values())
+              .filter((i) => !args.id || i.connId === args.id)
+              .map(serialConnectionStatus);
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true, connections: list }) }] };
+          }
+
           case 'serial_send': {
             const conn = serialConnections.get(args.id);
-            if (!conn) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
+            if (!conn || !conn.port || !conn.port.isOpen) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const data = args.newline ? args.data + '\r\n' : args.data;
-            conn.port.write(encodeSerialOutbound(args.id, data));
-            return { content: [{ type: 'text', text: 'sent' }] };
+            try {
+              conn.port.write(encodeSerialOutbound(args.id, data));
+              if (conn.logId) writeSessionLog(conn.logId, 'send', data);
+              return { content: [{ type: 'text', text: 'sent' }] };
+            } catch (e) {
+              return { content: [{ type: 'text', text: e.message }], isError: true };
+            }
           }
 
           case 'serial_disconnect': {
@@ -8185,15 +8413,53 @@ async function handleControlCommand(req, context = {}) {
     // 串口状态:当前连接 + 可能仍持有句柄的"僵尸"端口
     case 'serial:state': {
       return {
-        connections: Array.from(serialConnections.values()).map(i => ({
-          connId: i.connId, port: i.portPath, transport: i.transport || 'local', isOpen: !!(i.port && i.port.isOpen), shared: !!i.shared,
-          generation: i.generation,
-        })),
+        connections: Array.from(serialConnections.values())
+          .filter((i) => {
+            if (context.channel !== 'webbridge' || !context.clientId || !context.ownedByClient) return true;
+            return context.ownedByClient.get(i.connId) === context.clientId;
+          })
+          .map(i => ({
+            ...serialConnectionStatus(i),
+            port: i.portPath,
+            isOpen: !!(i.port && i.port.isOpen),
+            shared: !!i.shared,
+            generation: i.generation,
+          })),
         refCounts: Object.fromEntries(serialPortRefCount),
         suspects: Array.from(suspectSerialPorts.keys()),
         // 每个端口还保留着多少个历史实例(>0 且无 connections 说明可能有僵尸句柄)
         tracked: Object.fromEntries(Array.from(serialPortInstances.entries()).map(([p, set]) => [p, set.size])),
       };
+    }
+
+    // 结构化连接状态(含网络串口状态机/reconnect/lastError;不返回任何 token)
+    case 'serial:status': {
+      let connId = args[0];
+      if (connId && typeof connId === 'object') connId = connId.connId;
+      const list = Array.from(serialConnections.values())
+        .filter((i) => !connId || i.connId === connId)
+        .filter((i) => {
+          if (context.channel !== 'webbridge' || !context.clientId || !context.ownedByClient) return true;
+          return context.ownedByClient.get(i.connId) === context.clientId;
+        })
+        .map(serialConnectionStatus);
+      return { ok: true, connections: list };
+    }
+
+    // Tailnet 网络串口配对/发现(本地显式操作;不扫描网络、不自动连接)
+    case 'netSerial:list': {
+      return { ok: true, ...getNetSerialConfigPublic() };
+    }
+    case 'netSerial:pair': {
+      const payload = args.length === 1 ? args[0] : (args.length > 1 ? args : {});
+      return await pairNetSerialPeer(payload);
+    }
+    case 'netSerial:unpair': {
+      const payload = args.length === 1 ? args[0] : (args.length > 1 ? args : {});
+      return unpairNetSerialPeer(payload);
+    }
+    case 'netSerial:discover': {
+      return await discoverNetSerialPeers();
     }
 
     // 强制释放某个端口上残留的句柄(close 报错后的补救;失败则提示重启)
@@ -8318,6 +8584,7 @@ async function handleControlCommand(req, context = {}) {
           port: result.port,
           baudRate: result.baudRate,
           transport: result.transport,
+          device: request.device || null,
           message: result.message,
         };
       } catch (e) {
@@ -8335,7 +8602,16 @@ async function handleControlCommand(req, context = {}) {
       }
       if (!connId) return { ok: false, error: 'connId required' };
       for (const [, info] of serialConnections) {
-        if (info.connId === connId) { info.port.write(encodeSerialOutbound(connId, data)); return { ok: true, connId, sent: data }; }
+        if (info.connId === connId) {
+          if (!info.port || !info.port.isOpen) return { ok: false, error: 'not connected' };
+          try {
+            info.port.write(encodeSerialOutbound(connId, data));
+            if (info.logId) writeSessionLog(info.logId, 'send', data);
+            return { ok: true, connId, sent: data };
+          } catch (e) {
+            return { ok: false, error: e.message, code: e.code || 'WRITE_FAILED' };
+          }
+        }
       }
       return { ok: false, error: 'not connected' };
     }
@@ -9743,20 +10019,34 @@ ipcMain.handle('serial:detectBaud', async (event, params) => {
 ipcMain.handle('serial:execute', async (event, { connId, data }) => {
   log('Serial execute for', connId, 'bytes:', Buffer.byteLength(String(data ?? ''), 'utf8'));
   const conn = serialConnections.get(connId);
-  if (!conn) return 'not connected';
+  if (!conn || !conn.port || !conn.port.isOpen) return 'not connected';
   try {
     conn.port.write(encodeSerialOutbound(connId, data));
     if (conn.logId) writeSessionLog(conn.logId, 'send', data);
     log('Serial execute: written ok');
+    return 'executed';
   }
-  catch (e) { log('Serial execute error:', e.message); }
-  return 'executed';
+  catch (e) {
+    log('Serial execute error:', e.message);
+    return 'error: ' + e.message;
+  }
 });
 
 ipcMain.handle('serial:disconnect', async (event, connId) => {
   log('Serial disconnect for', connId);
   return disconnectSerialByConnId(connId);
 });
+
+ipcMain.handle('serial:status', async (event, connId) => {
+  const id = connId && typeof connId === 'object' ? connId.connId : connId;
+  return handleControlCommand({ cmd: 'serial:status', args: id ? [id] : [] });
+});
+
+// Tailnet network serial pairing/discovery (local IPC only; no scanning).
+ipcMain.handle('netSerial:config:get', () => ({ ok: true, ...getNetSerialConfigPublic() }));
+ipcMain.handle('netSerial:pair', async (event, params) => pairNetSerialPeer(params));
+ipcMain.handle('netSerial:unpair', async (event, params) => unpairNetSerialPeer(params));
+ipcMain.handle('netSerial:discover', async () => discoverNetSerialPeers());
 
 // ── Serial 预设指令按钮(按 connId 存 config.yaml data.serialPresets)──
 // 与 exec:adb 相同的模式:WebBridge invoke 走 handleControlCommand,IPC 也转发到同一处。

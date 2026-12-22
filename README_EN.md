@@ -12,7 +12,7 @@ Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · A
 |----------|--------------|
 | **Multi-Protocol** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
 | **FTP** | Dual-pane browse, upload/download, auto-numbered duplicate names, cancel anytime, keepalive/reconnect |
-| **External Control** | Control API (126 commands, TCP `:9380`) · MCP Server (162 tools, HTTP `:9381`) |
+| **External Control** | Control API (133 commands, TCP `:9380`) · MCP Server (163 tools, HTTP `:9381`) |
 | **Device Agent** | Auto-discover Linux agents on the LAN: HDMI image/plug, USB disk, UVC camera, serial bridge, FTP ([agent/README.md](agent/README.md)) |
 | **UI Automation** | Mouse, keyboard, screenshot, drag — absolute coordinates (Windows) |
 | **AI Integration** | Native MCP/JSON-RPC 2.0 endpoint, OpenClaw-ready |

@@ -65,10 +65,16 @@
 | preload API | main handler | 方向 | 说明 |
 |------------|-------------|------|------|
 | `serialList()` | `ipcMain.handle('serial:list')` | invoke | 列出本机 COM/设备口 |
-| `serialConnect(config)` | `ipcMain.handle('serial:connect')` | invoke | 连接串口；`config` 兼容旧 `{connId,port,baudRate}`（`transport` 默认 `local`），可选 `{transport:'tcp',host,tcpPort}` 连接 tailnet 目标（受目标策略约束） |
+| `serialConnect(config)` | `ipcMain.handle('serial:connect')` | invoke | 连接串口；`config` 兼容旧 `{connId,port,baudRate}`（`transport` 默认 `local`），可选 `{transport:'tcp',host,tcpPort}`（raw TCP）或 `{transport:'agent',host,tcpPort?,device?,tls?,reconnect?,token?}`（Device Agent，默认 9400，受 tailnet 目标策略约束；token 缺省取 OS 密钥库） |
 | `serialExecute(connId, data)` | `ipcMain.handle('serial:execute')` | invoke | 发送数据 |
 | `serialDisconnect(connId)` | `ipcMain.handle('serial:disconnect')` | invoke | 断开串口 |
 | `serialDetectBaud(port, opts)` | `ipcMain.handle('serial:detectBaud')` | invoke | 本地波特率探测（仅本地路径；需 `allowProbe:true` 或 `settings.serial.autoProbe=true`；经串口仲裁租约，不探测繁忙/非法端口） |
+| `serialStatus(connId?)` | `ipcMain.handle('serial:status')` | invoke | 结构化连接状态（`state`/transport/endpoint/device/reconnect/lastError；无 token） |
+| `onSerialState(connId, cb)` | `webContents.send('serial:state:' + connId)` | on | 网络串口状态机事件（connecting/ready/reconnecting/closed/error） |
+| `netSerialConfigGet()` | `ipcMain.handle('netSerial:config:get')` | invoke | 读取 tailnet 串口配对配置（`requirePaired/allowlist/peers`） |
+| `netSerialPair(params)` | `ipcMain.handle('netSerial:pair')` | invoke | 显式配对 tailnet IP / MagicDNS peer（本地操作） |
+| `netSerialUnpair(params)` | `ipcMain.handle('netSerial:unpair')` | invoke | 移除配对 peer（本地操作） |
+| `netSerialDiscover()` | `ipcMain.handle('netSerial:discover')` | invoke | 只读本机 `tailscale status --json` 候选 peer；失败回退手动输入 |
 | `irBoardList(opts)` | `ipcMain.handle('irboard:list')` | invoke | 列出 IR 小板；`probe:true`（或 `settings.serial.irProbe=true`）才打开并写入探测帧 |
 | `onSerialData(connId, cb)` | `webContents.send('serial:data:' + connId)` | on | 接收数据 |
 

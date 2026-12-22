@@ -16,7 +16,8 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 | `ps:connect / ps:execute / ps:send / ps:disconnect` | PowerShell 连接/执行/发送/断开(仅 Windows) |
 | `cmd:connect / cmd:execute / cmd:ready / cmd:disconnect` | 本地 shell(Windows: Git Bash;macOS: zsh;Linux: bash) |
 | `ssh:connect / ssh:execute / ssh:send / ssh:disconnect` | SSH |
-| `serial:list / serial:connect / serial:send / serial:execute / serial:disconnect / serial:state / serial:detectBaud` | 串口(GBK 自动解码);`serial:connect` 兼容旧 `{connId,port,baudRate}`(默认 `transport:'local'`),可选 `{transport:'tcp',host,tcpPort}` 连接 tailnet 目标(`100.64.0.0/10` 或 MagicDNS `*.ts.net`) |
+| `serial:list / serial:connect / serial:send / serial:execute / serial:disconnect / serial:state / serial:status / serial:detectBaud` | 串口(GBK 自动解码);`serial:connect` 兼容旧 `{connId,port,baudRate}`(默认 `transport:'local'`),可选 `{transport:'tcp',host,tcpPort}`(raw TCP)或 `{transport:'agent',host,tcpPort?,device?,tls?,reconnect?}`(Device Agent,默认 9400)连接 tailnet 目标(`100.64.0.0/10` 或 MagicDNS `*.ts.net`);`serial:status` 返回结构化状态机/重连/最近错误(无 token) |
+| `netSerial:list / netSerial:pair / netSerial:unpair / netSerial:discover` | Tailnet 网络串口配对配置/显式配对/解绑/只读 `tailscale status --json` 发现(配对与发现仅本地;不扫描、不自动连接) |
 | `serial:release` | 强制释放本地卡住句柄(**仅本地**:WebBridge 与远程 Control API 默认拒绝) |
 | `ws:connect / ws:send / ws:disconnect` | WebSocket |
 | `terminal:output` | 读某连接最近输出(环形缓冲尾部)——AI 执行命令后取回结果 |
