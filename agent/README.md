@@ -78,7 +78,7 @@ systemctl status seelelink-agent
     或仅绑定 `127.0.0.1` 并通过 SSH/VPN 隧道访问。
   - 明文绑定 `0.0.0.0` 或普通 LAN 地址会被拒绝（即使设置了 `allow_insecure_plaintext`）。
 - 所有日志/错误输出都会脱敏 token，请求日志丢弃查询串。
-- `--print-caps` 同样执行非 root 与安全配置校验，只调用各后端的只读 `probe()` 探测能力，不实例化后端、不启动 FTP 等网络后端、不触发 USB 角色切换等硬件副作用。
+- `--print-caps` 同样执行非 root 与安全配置校验，只调用各后端的只读 `probe()` 探测能力，不实例化后端、不启动 FTP 等网络后端、不触发 USB 角色切换等硬件副作用；stdout 仅输出可解析的 JSON，诊断日志走 stderr。
 - UDP 9399 发现广播默认关闭（`discovery: false`）；即使显式开启，绑定回环地址时也不会广播。
 - TLS 握手在每连接线程中执行并受 `tls_handshake_timeout`（默认 5s）限制，慢/静默 TCP 连接不会阻塞 accept 循环。
 - 配置中的布尔值严格解析：只接受 JSON `true`/`false` 或字符串 `"true"`/`"false"`，其他值（`1`/`"yes"`/`null` 等）启动时报错。

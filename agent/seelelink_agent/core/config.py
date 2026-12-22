@@ -141,11 +141,12 @@ def load_config(path=None, overrides=None):
     return cfg
 
 
-def setup_logging(level="INFO", secrets=None):
+def setup_logging(level="INFO", secrets=None, stream=None):
     logging.basicConfig(
         level=getattr(logging, str(level).upper(), logging.INFO),
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        stream=sys.stdout,
+        stream=sys.stdout if stream is None else stream,
+        force=True,
     )
     redact_filter = RedactFilter(secrets or ())
     root = logging.getLogger()
