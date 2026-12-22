@@ -8,6 +8,8 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/seelelink-agent
 Environment=PYTHONUNBUFFERED=1
+# Keep any files the agent creates private (0600/0700).
+UMask=0077
 ExecStart=/usr/bin/python3 -m seelelink_agent --config /etc/seelelink-agent/config.json
 Restart=always
 RestartSec=3

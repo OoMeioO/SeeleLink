@@ -37,7 +37,7 @@ Unified Connector Tool — SSH · Serial · PowerShell · Bash · WebSocket · A
 
 ```bash
 cd agent
-sudo ./install.sh --name my-device --token <token>
+sudo ./install.sh --name my-device   # token generated into /etc/seelelink-agent/config.json (0600)
 ```
 
 See [agent/README.md](agent/README.md).

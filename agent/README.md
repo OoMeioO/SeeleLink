@@ -39,6 +39,7 @@ agent/
 sudo ./install.sh                                          # 默认 127.0.0.1:9400，自动生成 token
 sudo ./install.sh --name x3-sdb
 sudo ./install.sh --bind 100.64.0.10 --allow-plaintext     # 仅 tailnet IP 可显式启用明文
+sudo ./install.sh --token-file /root/agent.token           # 从 0600 文件读取 token（推荐）
 sudo ./install.sh --uninstall
 ```
 
@@ -46,7 +47,8 @@ sudo ./install.sh --uninstall
 
 ```
 /opt/seelelink-agent/            程序（root:root）
-/etc/seelelink-agent/config.json 配置（root:seelelink, 0640，含 token）
+/etc/seelelink-agent/            配置目录（seelelink:seelelink, 0700）
+/etc/seelelink-agent/config.json 配置（seelelink:seelelink, 0600，含 token）
 /var/lib/seelelink-agent/        状态目录（seelelink:seelelink, 0700）
 systemctl status seelelink-agent
 ```
@@ -55,8 +57,10 @@ systemctl status seelelink-agent
   不再以 root 运行；systemd 单元带 `NoNewPrivileges`、空 `CapabilityBoundingSet`、`ProtectSystem=strict` 等加固。
   若某些硬件后端（如 configfs USB gadget、i2c）需要额外权限，请通过 udev 规则/设备组授权，而不是改回 root。
   确实需要 root 时必须显式设置 `allow_root: true` 或传 `--allow-root`。
-- 安装脚本不再打印 token / FTP 密码，也不再输出带 `?token=` 的 URL；请用 `sudo cat /etc/seelelink-agent/config.json` 查看。
-- `--token` 仍兼容，但会进入 shell 历史/进程参数，建议改用环境变量 `SEELELINK_AGENT_TOKEN`。
+- 安装脚本不打印 token / FTP 密码，也不输出带 token 的 URL；配置与状态目录为 0600/0700（脚本 `umask 077`，systemd 单元 `UMask=0077`）。
+  请用 `sudo cat /etc/seelelink-agent/config.json` 或你自己的密钥库查看/保存 token。
+- 安装脚本不再接受 `--token`（命令行参数会进入 shell 历史/进程列表）；请使用 `--token-file`（要求文件权限 0600/0400）或环境变量 `SEELELINK_AGENT_TOKEN`。
+  启动 Agent 同样推荐 `--token-file` 或环境变量，不再提供 `--token` 命令行参数。
 
 ---
 
@@ -207,7 +211,9 @@ device:ftp:remove         {"path":"/file"}
 
 ```bash
 # 直接运行（不装服务）
-python3 -m seelelink_agent --name dev --port 9400 --token test
+SEELELINK_AGENT_TOKEN=test python3 -m seelelink_agent --name dev --port 9400
+# 或从 0600 文件读取 token
+python3 -m seelelink_agent --name dev --port 9400 --token-file /path/to/token
 
 # 只看能力探测结果
 python3 -m seelelink_agent --print-caps
@@ -216,5 +222,5 @@ python3 -m seelelink_agent --print-caps
 python3 -m unittest discover -s tests -v
 ```
 
-本地开发默认绑定 `127.0.0.1`，可直接用 `curl -H "Authorization: Bearer test" http://127.0.0.1:9400/api/status`。
+本地开发默认绑定 `127.0.0.1`，可直接用 `curl -H "Authorization: Bearer <token>" http://127.0.0.1:9400/api/status`。
 以 root 运行时需显式加 `--allow-root`。
