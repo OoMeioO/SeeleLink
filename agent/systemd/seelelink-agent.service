@@ -11,8 +11,20 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/python3 -m seelelink_agent --config /etc/seelelink-agent/config.json
 Restart=always
 RestartSec=3
-# the agent needs raw access to /dev/fb0, i2c, configfs and tty devices
-User=root
+# Run as a dedicated unprivileged user.  Serial devices are reached through
+# the dialout group; display/video/i2c through their respective device groups.
+# USB gadget (configfs) and i2c operations may require additional udev rules
+# or group permissions instead of running the agent as root.
+User=seelelink
+Group=seelelink
+SupplementaryGroups=dialout video i2c
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/seelelink-agent
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 
 [Install]
 WantedBy=multi-user.target

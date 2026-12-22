@@ -137,8 +137,11 @@ function registerDeviceIpc({ ipcMain, log }) {
   function subscribe({ host, port, token }) {
     const key = `${host}:${port}`;
     if (wsClients.has(key)) return { ok: true, already: true };
-    const url = `ws://${host}:${port}/ws?token=${encodeURIComponent(token || '')}`;
-    const ws = new WebSocket(url);
+    // Token travels in the Authorization header only; query tokens are
+    // rejected by the agent and would leak into logs/proxies.
+    const url = `ws://${host}:${port}/ws`;
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const ws = new WebSocket(url, { headers });
     ws.on('message', (data) => {
       broadcast('device:event', { key, data: data.toString() });
     });

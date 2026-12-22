@@ -1,7 +1,9 @@
 # SeeleLink Device Agent
 
-把一台 Linux 设备变成 SeeleLink 的「被控端」：桌面版 SeeleLink 在局域网里自动发现它，
-然后远程控制它的 **显示输出 / USB 设备模拟（U 盘、串口、摄像头）/ 串口 / 文件传输**。
+把一台 Linux 设备变成 SeeleLink 的「被控端」：桌面版 SeeleLink 发现它后，
+可以远程控制它的 **显示输出 / USB 设备模拟（U 盘、串口、摄像头）/ 串口 / 文件传输**。
+默认只绑定回环地址 `127.0.0.1`；跨主机使用请绑定 tailnet IP（WireGuard + ACL + header token）
+或启用 TLS，详见下方「安全与部署」。
 
 Agent 是纯 Python 3 标准库实现，无强制第三方依赖，可直接跑在开发板、迷你主机或普通 PC 上。
 Pillow 与 ffmpeg/GStreamer 是可选加速/推流依赖，缺失时会自动回退或给出明确提示。
@@ -34,31 +36,82 @@ agent/
 ## 安装
 
 ```bash
-sudo ./install.sh                       # 默认端口 9400，自动生成 token
-sudo ./install.sh --name x3-sdb --token mysecret
+sudo ./install.sh                                          # 默认 127.0.0.1:9400，自动生成 token
+sudo ./install.sh --name x3-sdb
+sudo ./install.sh --bind 100.64.0.10 --allow-plaintext     # 仅 tailnet IP 可显式启用明文
 sudo ./install.sh --uninstall
 ```
 
 安装后：
 
 ```
-/opt/seelelink-agent/            程序
-/etc/seelelink-agent/config.json 配置（含 token）
+/opt/seelelink-agent/            程序（root:root）
+/etc/seelelink-agent/config.json 配置（root:seelelink, 0640，含 token）
+/var/lib/seelelink-agent/        状态目录（seelelink:seelelink, 0700）
 systemctl status seelelink-agent
 ```
+
+- Agent 以专用低权限用户 `seelelink` 运行（`install.sh` 自动创建并加入 `dialout`/`video`/`i2c`/`plugdev`/`gpio` 中存在的设备组），
+  不再以 root 运行；systemd 单元带 `NoNewPrivileges`、空 `CapabilityBoundingSet`、`ProtectSystem=strict` 等加固。
+  若某些硬件后端（如 configfs USB gadget、i2c）需要额外权限，请通过 udev 规则/设备组授权，而不是改回 root。
+  确实需要 root 时必须显式设置 `allow_root: true` 或传 `--allow-root`。
+- 安装脚本不再打印 token / FTP 密码，也不再输出带 `?token=` 的 URL；请用 `sudo cat /etc/seelelink-agent/config.json` 查看。
+- `--token` 仍兼容，但会进入 shell 历史/进程参数，建议改用环境变量 `SEELELINK_AGENT_TOKEN`。
+
+---
+
+## 安全与部署
+
+### 认证与传输
+
+- token 只能放在 `Authorization: Bearer <token>` 请求头；`?token=` 查询参数会被直接拒绝（HTTP 400）。
+- 未配置 token 时默认只允许回环访问；`allow_remote_without_token` 默认 `false`。
+  缺 token 且绑定非回环地址会在启动时被拒绝（退出码 2），不会静默开放到局域网。
+- 默认绑定 `127.0.0.1`。推荐部署：
+  - **tailnet 内**：绑定 Tailscale tailnet 地址（`100.64.0.0/10` 或 `fd7a:115c:a1e0::/48`），
+    设置 `token` 与 `allow_insecure_plaintext: true`；传输加密由 WireGuard 提供，ACL 限制来源节点。
+  - **非 tailnet 远程**：启用 TLS（`tls_enabled: true` + `tls_cert`/`tls_key`，可选 `tls_client_ca` 要求客户端证书），
+    或仅绑定 `127.0.0.1` 并通过 SSH/VPN 隧道访问。
+  - 明文绑定 `0.0.0.0` 或普通 LAN 地址会被拒绝（即使设置了 `allow_insecure_plaintext`）。
+- 所有日志/错误输出都会脱敏 token，请求日志丢弃查询串。
+
+### 资源与连接限制（可在 `config.json` 覆盖）
+
+| 配置项 | 默认 | 说明 |
+|---|---|---|
+| `max_connections` | 32 | 并发 TCP 连接/处理线程上限，超出返回 503 |
+| `max_ws_clients` | 8 | 并发 WebSocket 客户端上限 |
+| `http_read_timeout` | 15 | HTTP 读超时（秒） |
+| `ws_idle_timeout` | 60 | WebSocket 空闲超时（秒） |
+| `ws_max_duration` | 3600 | 单 WebSocket 连接最长时长（秒） |
+| `max_connection_seconds` | 3600 | 单 HTTP 连接最长时长（秒） |
+| `ws_max_frame_bytes` | 1 MiB | WebSocket 单帧上限，超限以 1009 关闭且不分配载荷 |
+| `http_max_body` | 32 MiB | HTTP 请求体上限，超限返回 413 |
+| `rate_limit_per_second` / `rate_limit_burst` | 20 / 60 | 每客户端 HTTP/WS 握手令牌桶 |
+| `ws_rate_limit_per_second` / `ws_rate_limit_burst` | 50 / 100 | 每客户端 WebSocket 消息速率 |
+
+### 串口白名单与独占
+
+- `serial_allow` 支持精确路径或 glob；打开前对设备做 `realpath` 规范化并严格匹配 allowlist，
+  同时校验字符设备类型与 tty 主次设备号，拒绝路径穿越、非 allowlist 路径和非 tty 设备。
+- 同一时间只允许一个串口会话：同一设备重复打开只增加 `refs` 引用计数（默认上限 `serial_max_refs: 16`），
+  不同设备并发打开会被拒绝；打开时设置 `TIOCEXCL`。
+- 关闭时 join 读线程并关闭 fd，使用 generation 标记防止旧读线程复活或发布旧数据；写入在生命周期锁内完成。
+- 旧的 `serial:data` 广播语义保留（事件带 `dev`），桌面端仍通过 `device:serial:*` 使用。
 
 ---
 
 ## API
 
-所有请求走 `http://<host>:9400`，带 `Authorization: Bearer <token>` 或 `?token=`。
+所有请求走 `http://<host>:9400`（TLS 时为 `https://` / `wss://`），必须带
+`Authorization: Bearer <token>`；不接受 `?token=` 查询参数。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/status` | 设备状态 + 能力表 |
 | GET | `/api/caps` | 仅能力表 |
 | POST | `/api/command` | `{"cmd": "...", "args": {...}}` |
-| GET | `/ws` | WebSocket：命令上行、事件下行 |
+| GET | `/ws` | WebSocket：命令上行、事件下行（握手同样用 `Authorization` 头） |
 
 ### 命令一览
 
@@ -159,6 +212,9 @@ python3 -m seelelink_agent --name dev --port 9400 --token test
 # 只看能力探测结果
 python3 -m seelelink_agent --print-caps
 
-# 测试
-python3 -m unittest discover -s tests
+# 测试（在 agent/ 目录下）
+python3 -m unittest discover -s tests -v
 ```
+
+本地开发默认绑定 `127.0.0.1`，可直接用 `curl -H "Authorization: Bearer test" http://127.0.0.1:9400/api/status`。
+以 root 运行时需显式加 `--allow-root`。
