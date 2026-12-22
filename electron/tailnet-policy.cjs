@@ -1,0 +1,211 @@
+/**
+ * Tailnet target allow/pairing policy for network serial endpoints (C-01).
+ *
+ * Allowed targets:
+ *   - Tailscale CGNAT IPv4: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+ *   - MagicDNS names: *.ts.net (valid DNS hostname)
+ *   - optionally restricted to paired/verified peers or an explicit allowlist
+ *
+ * Rejected by default:
+ *   - loopback (127.0.0.0/8, ::1, localhost)
+ *   - link-local (169.254.0.0/16, fe80::/10)
+ *   - cloud metadata (169.254.169.254, 169.254.170.2, fd00:ec2::254, metadata hosts)
+ *   - multicast / broadcast / unspecified / private LAN / public addresses
+ *   - any hostname that is not MagicDNS *.ts.net
+ *   - scheme/userinfo/path/query/whitespace/control characters
+ *
+ * Pure CJS and side-effect free: this module never probes or scans the network.
+ */
+'use strict';
+
+const net = require('net');
+
+const CLOUD_METADATA_V4 = new Set(['169.254.169.254', '169.254.170.2']);
+const CLOUD_METADATA_V6 = new Set(['fd00:ec2::254']);
+const CLOUD_METADATA_HOSTNAMES = new Set(['metadata', 'metadata.google.internal', 'metadata.azure.internal']);
+
+function normalizeHostInput(host) {
+  if (typeof host !== 'string') return { ok: false, reason: 'invalid-host', error: 'host must be a string' };
+  if (host.length === 0) return { ok: false, reason: 'invalid-host', error: 'host required' };
+  if (host.length > 253) return { ok: false, reason: 'invalid-host', error: 'host too long' };
+  if (host !== host.trim()) return { ok: false, reason: 'invalid-host', error: 'host must not contain leading/trailing whitespace' };
+  // Reject scheme, userinfo, path, query, fragment, backslash, whitespace, NUL/CR/LF/control.
+  if (host.includes('://') || /[/\\?#@\s\u0000-\u001f\u007f]/.test(host)) {
+    return { ok: false, reason: 'invalid-host', error: 'host must be a bare hostname or IP address' };
+  }
+  return { ok: true, host };
+}
+
+function parseIPv4(host) {
+  return host.split('.').map((p) => Number(p));
+}
+
+function isIPv4(host) {
+  return net.isIP(host) === 4;
+}
+
+function isTailnetIPv4(host) {
+  if (!isIPv4(host)) return false;
+  const [a, b] = parseIPv4(host);
+  return a === 100 && b >= 64 && b <= 127;
+}
+
+/** Valid DNS hostname (labels 1-63, total <=253), no scheme/path. */
+function isValidHostname(host) {
+  if (typeof host !== 'string' || !host || host.length > 253) return false;
+  if (host.includes('://') || /[/\\?#@\s\u0000-\u001f\u007f]/.test(host)) return false;
+  if (host.startsWith('[') || host.endsWith(']')) return false;
+  if (/^[0-9.]+$/.test(host)) return isIPv4(host);
+  const labels = host.split('.');
+  return labels.every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+}
+
+/** MagicDNS name: at least <host>.<tailnet>.ts.net (or <host>.ts.net). */
+function isMagicDnsHost(host) {
+  if (typeof host !== 'string') return false;
+  const h = host.toLowerCase();
+  if (!h.endsWith('.ts.net')) return false;
+  if (!isValidHostname(h)) return false;
+  const labels = h.split('.');
+  // Need at least one label before "ts.net" -> e.g. foo.ts.net is 3 labels.
+  if (labels.length < 3) return false;
+  return labels[labels.length - 2] === 'ts' && labels[labels.length - 1] === 'net';
+}
+
+function classifyForbiddenIPv4(host) {
+  if (!isIPv4(host)) return null;
+  const [a, b] = parseIPv4(host);
+  if (host === '255.255.255.255') return 'broadcast';
+  if (host === '0.0.0.0' || a === 0) return 'unspecified';
+  if (a === 127) return 'loopback';
+  if (CLOUD_METADATA_V4.has(host)) return 'cloud-metadata';
+  if (a === 169 && b === 254) return 'link-local';
+  if (a >= 224 && a <= 239) return 'multicast';
+  if (a >= 240) return 'reserved';
+  if (a === 10) return 'private-lan';
+  if (a === 172 && b >= 16 && b <= 31) return 'private-lan';
+  if (a === 192 && b === 168) return 'private-lan';
+  return null;
+}
+
+function classifyForbiddenIPv6(host) {
+  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (net.isIP(bare) !== 6) return null;
+  const lower = bare.toLowerCase();
+  if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') return 'loopback';
+  if (lower === '::') return 'unspecified';
+  if (CLOUD_METADATA_V6.has(lower)) return 'cloud-metadata';
+  if (/^fe[89ab][0-9a-f]:/.test(lower)) return 'link-local';
+  if (/^ff[0-9a-f]{2}:/.test(lower)) return 'multicast';
+  return 'non-tailnet-ipv6';
+}
+
+function isValidPort(port) {
+  let n = port;
+  if (typeof n === 'string') {
+    if (!/^\d+$/.test(n)) return false;
+    n = Number(n);
+  }
+  return Number.isInteger(n) && n >= 1 && n <= 65535;
+}
+
+/**
+ * Validate a network serial target against the tailnet policy.
+ *
+ * options:
+ *   - peers: array of paired/verified peer records ({ip, dnsName, hostname, addresses})
+ *   - requirePaired: when true, target must match a record in peers
+ *   - allowlist: optional explicit host allowlist; when non-empty, target must be listed
+ */
+function validateTailnetTarget(host, port, options = {}) {
+  const norm = normalizeHostInput(host);
+  if (!norm.ok) {
+    return { allowed: false, reason: norm.reason, error: norm.error, host: null, port: null };
+  }
+  if (!isValidPort(port)) {
+    return { allowed: false, reason: 'invalid-port', error: 'port must be an integer 1-65535', host: norm.host, port: null };
+  }
+  const portNum = Number(port);
+  const h = norm.host;
+  const lower = h.toLowerCase();
+  const bareIp = h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h;
+
+  const allowlist = Array.isArray(options.allowlist)
+    ? options.allowlist.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const inAllowlist = (candidate) => allowlist.length === 0 || allowlist.includes(candidate);
+  const peers = Array.isArray(options.peers) ? options.peers.filter(Boolean) : [];
+  const requirePaired = options.requirePaired === true || options.requirePeer === true;
+  const findPeer = (predicate) => peers.find(predicate);
+
+  const family = net.isIP(bareIp);
+  if (family === 4) {
+    const forbidden = classifyForbiddenIPv4(bareIp);
+    if (forbidden) {
+      return { allowed: false, reason: forbidden, error: `target address rejected (${forbidden}): ${h}`, host: null, port: portNum };
+    }
+    if (!isTailnetIPv4(bareIp)) {
+      return { allowed: false, reason: 'non-tailnet-public', error: `target address is not in 100.64.0.0/10: ${h}`, host: null, port: portNum };
+    }
+    if (!inAllowlist(bareIp) && !inAllowlist(lower)) {
+      return { allowed: false, reason: 'not-in-allowlist', error: `target is not in the allowlist: ${h}`, host: null, port: portNum };
+    }
+    if (requirePaired) {
+      const peer = findPeer((p) => p.ip === bareIp || (Array.isArray(p.addresses) && p.addresses.includes(bareIp)));
+      if (!peer) {
+        return { allowed: false, reason: 'unpaired-peer', error: `target is not a paired/verified tailnet peer: ${h}`, host: null, port: portNum };
+      }
+      return { allowed: true, reason: null, error: null, host: bareIp, port: portNum, kind: 'tailnet-ipv4', endpoint: `${bareIp}:${portNum}`, peer };
+    }
+    return { allowed: true, reason: null, error: null, host: bareIp, port: portNum, kind: 'tailnet-ipv4', endpoint: `${bareIp}:${portNum}` };
+  }
+
+  if (family === 6) {
+    const forbidden = classifyForbiddenIPv6(bareIp);
+    return {
+      allowed: false,
+      reason: forbidden || 'non-tailnet-ipv6',
+      error: `target address rejected (${forbidden || 'non-tailnet-ipv6'}): ${h}`,
+      host: null,
+      port: portNum,
+    };
+  }
+
+  if (!isValidHostname(h)) {
+    return { allowed: false, reason: 'invalid-host', error: `invalid target host: ${h}`, host: null, port: portNum };
+  }
+  if (CLOUD_METADATA_HOSTNAMES.has(lower)) {
+    return { allowed: false, reason: 'cloud-metadata', error: `target address rejected (cloud-metadata): ${h}`, host: null, port: portNum };
+  }
+  if (lower === 'localhost' || lower.endsWith('.localhost')) {
+    return { allowed: false, reason: 'loopback', error: `target address rejected (loopback): ${h}`, host: null, port: portNum };
+  }
+  if (!isMagicDnsHost(lower)) {
+    return { allowed: false, reason: 'non-tailnet-hostname', error: `only MagicDNS *.ts.net hosts are allowed: ${h}`, host: null, port: portNum };
+  }
+  if (!inAllowlist(lower) && !inAllowlist(h)) {
+    return { allowed: false, reason: 'not-in-allowlist', error: `target is not in the allowlist: ${h}`, host: null, port: portNum };
+  }
+  if (requirePaired) {
+    const peer = findPeer((p) => {
+      const dns = p.dnsName ? String(p.dnsName).toLowerCase() : '';
+      const hostname = p.hostname ? String(p.hostname).toLowerCase() : '';
+      return dns === lower || hostname === lower;
+    });
+    if (!peer) {
+      return { allowed: false, reason: 'unpaired-peer', error: `target is not a paired/verified tailnet peer: ${h}`, host: null, port: portNum };
+    }
+    return { allowed: true, reason: null, error: null, host: lower, port: portNum, kind: 'magicdns', endpoint: `${lower}:${portNum}`, peer };
+  }
+  return { allowed: true, reason: null, error: null, host: lower, port: portNum, kind: 'magicdns', endpoint: `${lower}:${portNum}` };
+}
+
+module.exports = {
+  CLOUD_METADATA_V4,
+  CLOUD_METADATA_V6,
+  isTailnetIPv4,
+  isMagicDnsHost,
+  isValidHostname,
+  isValidPort,
+  validateTailnetTarget,
+};

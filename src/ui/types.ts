@@ -462,7 +462,7 @@ export interface WindowAPI {
   onSshData: (connId: string, callback: (data: string) => void) => void;
   
   // Serial
-  serialConnect: (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
+  serialConnect: (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
   serialList: () => Promise<ComPortInfo[]>;
@@ -638,7 +638,7 @@ export interface WindowAPI {
   logOpenFolder: (logId: string | null) => Promise<void>;
 
   // ── WebBridge management ─────────────────────────────────────────────
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<{ ok: boolean; error?: string }>;

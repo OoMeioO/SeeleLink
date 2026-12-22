@@ -3,12 +3,16 @@
 > **更新时间：** 2026-12-02
 > **端口：** `9380`（TCP JSON，换行分隔）
 >
-> 本文为中文翻译，部分表格可能滞后；**权威命令清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 126 条）。
+> 本文为中文翻译，部分表格可能滞后；**权威命令清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 128 条）。
 > 截图命令基于应用窗口 `webContents.capturePage()`，返回 `screen:"app"`，不是系统全屏。
 
 ## 概述
 
 Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleLink。默认监听 `127.0.0.1:9380`（可通过设置配置）。
+
+> **安全边界（C-01）**：Control API **无认证**，默认只绑定回环 `127.0.0.1`（本机任意进程均可调用）。绑定非回环地址必须显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`，届时网络上的任意主机都将获得完全控制权，不建议开启。`serial:release` 为本地专用命令，WebBridge 与远程 Control API 默认拒绝。
+>
+> **网络串口目标策略**：`serial:connect` 支持可选 `transport`（默认 `local`，旧 payload 兼容）；`transport:'tcp'` 使用 `host` + `tcpPort`（或 `port:'host:port'`），目标仅允许 tailnet（`100.64.0.0/10` 或 MagicDNS `*.ts.net`），拒绝回环/link-local/云元数据/私网 LAN/公网地址；不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers`。
 
 **协议：** TCP JSON，每行一个 JSON 对象（换行终止）
 
@@ -155,8 +159,15 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 
 | 命令 | 参数 | 说明 |
 |---------|------|-------------|
-| `serial:list` | — | 列出可用 COM 端口 |
-| `serial:execute` | `[{connId,data}]` | 向串口连接发送数据 |
+| `serial:list` | — | 列出本机可用 COM/设备端口 |
+| `serial:connect` | `[{connId,port,baudRate?,transport?,host?,tcpPort?}]` 或 `[connId,port,baudRate?]` | 连接本地串口（默认 `transport:'local'`）或 tailnet TCP 串口桥（`transport:'tcp'`，受目标策略约束） |
+| `serial:execute` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据 |
+| `serial:send` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据（MCP/WebBridge 共用） |
+| `serial:disconnect` | `[connId]` 或 `[{connId}]` | 断开串口 |
+| `serial:detectBaud` | `[{port,force?}]` 或 `[port]` | 本地波特率探测（仅本地路径；WebBridge 拒绝） |
+| `serial:state` | — | 串口连接状态（含 `transport`） |
+| `serial:release` | `[{port}]` 或 `[port]` | 强制释放卡住的本地句柄（**仅本地**；WebBridge/远程 Control API 拒绝） |
+| `serial:presets:get/save` | `[{connId}]` / `[connId]` | 串口预设按钮 |
 
 ### PowerShell
 

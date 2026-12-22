@@ -36,6 +36,26 @@ const {
 } = require('./utils.cjs');
 const { createUpdater } = require('./updater.cjs');
 const { logMcpToolCall } = require('./log-redact.cjs');
+const {
+  DEFAULT_CONTROL_API_CONFIG,
+  DEFAULT_MCP_CONFIG,
+  DEFAULT_WEB_BRIDGE_CONFIG,
+  DEFAULT_NET_SERIAL_CONFIG,
+  isLoopbackAddress,
+  validateControlApiBindConfig,
+  validateWebBridgeBindConfig,
+  isWebBridgeActionDenied,
+  authorizeWebBridgeInvoke,
+  authorizeControlAction,
+  WEB_BRIDGE_DENIED_ACTIONS,
+} = require('./control-policy.cjs');
+const {
+  normalizeSerialConnectRequest,
+  createLocalSerialTransport,
+  createTcpSerialTransport,
+  resolveNetworkBaud,
+} = require('./serial-transport.cjs');
+const { findLocalIpForTarget } = require('./android-network.cjs');
 
 // ============================================================
 // Config Management — 统一用户配置文件 ~/.seelelink/config.yaml
@@ -50,9 +70,10 @@ const legacyConnsPath = path.join(os.homedir(), '.seelelink', 'connections.json'
 const WORKSPACE_ITEMS = ['logs', 'ftp', 'tmp', 'screenshots'];
 const defaultWorkspaceItem = { mode: 'workspace', path: '' }; // mode: workspace|custom
 const defaultConfig = {
-  controlApi: { enabled: true, host: '127.0.0.1', port: 9380 },
-  mcpApi: { enabled: false, host: '127.0.0.1', port: 9381, token: null },
-  webBridge: { enabled: true, host: '0.0.0.0', port: 9382 },
+  controlApi: { ...DEFAULT_CONTROL_API_CONFIG },
+  mcpApi: { ...DEFAULT_MCP_CONFIG },
+  webBridge: { ...DEFAULT_WEB_BRIDGE_CONFIG },
+  netSerial: { ...DEFAULT_NET_SERIAL_CONFIG, allowlist: [], peers: [] },
   log: { enabled: true, path: null },
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
   // Background-mode / tray / auto-start behavior
@@ -146,6 +167,12 @@ function loadConfig() {
     controlApi: { ...defaultConfig.controlApi, ...s.controlApi },
     mcpApi: { ...defaultConfig.mcpApi, ...s.mcpApi },
     webBridge: { ...defaultConfig.webBridge, ...s.webBridge },
+    netSerial: {
+      ...defaultConfig.netSerial,
+      ...(s.netSerial || {}),
+      allowlist: Array.isArray(s.netSerial && s.netSerial.allowlist) ? s.netSerial.allowlist : [],
+      peers: Array.isArray(s.netSerial && s.netSerial.peers) ? s.netSerial.peers : [],
+    },
     log: { ...defaultConfig.log, ...s.log },
     windowCapture: { ...defaultConfig.windowCapture, ...s.windowCapture },
     startup: { ...defaultConfig.startup, ...s.startup },
@@ -1859,7 +1886,7 @@ function trackSerialPort(portPath, sp) {
 function activeSerialPortObjects(portPath) {
   const active = new Set();
   for (const info of serialConnections.values()) {
-    if (info.portPath === portPath && info.port) active.add(info.port);
+    if (info.portPath === portPath && info.port) active.add(info.port.raw || info.port);
   }
   for (const s of irBoardOps.sessions.values()) {
     if (s.port === portPath && s.sp) active.add(s.sp);
@@ -1934,6 +1961,131 @@ function tryForceCloseSerialPort(sp, portPath) {
   });
 }
 
+/** Shared serial data/error forwarding for local and network transports. */
+function attachSerialForwarders(sp, connId, portPath, logId) {
+  sp.on('data', (data) => {
+    const text = decodeTermData(connId, data);
+    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
+    sendToWebBridgeByConnId(connId, 'data', text);
+    if (logId) writeSessionLog(logId, 'receive', text);
+    recordOutput(connId, text);
+  });
+  sp.on('error', (e) => {
+    log('Serial error on', portPath, ':', e.message);
+    const msg = e.disconnected
+      ? '[Device disconnected (hot unplug)]\r\n'
+      : '[Error] ' + e.message + '\r\n';
+    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+    sendToWebBridgeByConnId(connId, 'data', msg);
+  });
+}
+
+function getNetSerialPolicyOptions() {
+  const cfg = (appConfig && appConfig.netSerial) || {};
+  return {
+    allowlist: Array.isArray(cfg.allowlist) ? cfg.allowlist : [],
+    requirePaired: cfg.requirePaired === true,
+    peers: Array.isArray(cfg.peers) ? cfg.peers : [],
+  };
+}
+
+/** Normalize a serial:connect payload from any entry point (legacy local default). */
+function normalizeSerialRequest(params) {
+  return normalizeSerialConnectRequest(params, { policy: getNetSerialPolicyOptions() });
+}
+
+/**
+ * Connect using a normalized request. Local transports keep the existing
+ * SerialPort path/baud-detection; network transports skip local baud probing
+ * and go through the tailnet-policy-enforcing TCP adapter.
+ */
+async function connectSerialFromRequest(connId, request, opts = {}) {
+  if (!request || request.ok !== true) {
+    throw new Error((request && request.error) || 'invalid serial request');
+  }
+  if (request.transport === 'local') {
+    const resolvedBaud = await resolveSerialBaud(request.port, request.baudRate, opts.notify || null);
+    const message = await connectSerial(connId, request.port, resolvedBaud);
+    return { port: request.port, portPath: request.port, baudRate: resolvedBaud, transport: 'local', message };
+  }
+  if (request.transport === 'tcp') {
+    const baud = resolveNetworkBaud(request.baudRate);
+    const message = await connectNetSerial(connId, { ...request, baudRate: baud });
+    return { port: request.displayPort, portPath: request.displayPort, baudRate: baud, transport: 'tcp', message };
+  }
+  throw new Error('unsupported serial transport: ' + request.transport);
+}
+
+/**
+ * Network serial connection over the unified transport interface. Target
+ * validation (tailnet-only) happens in normalizeSerialRequest and again in
+ * createTcpSerialTransport before any socket is created.
+ */
+function connectNetSerial(connId, request) {
+  if (!request || request.transport !== 'tcp') return Promise.reject(new Error('invalid network serial request'));
+  if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
+  const portPath = request.displayPort || `${request.host}:${request.tcpPort}`;
+  for (const info of serialConnections.values()) {
+    if (info.portPath === portPath && info.transport === 'tcp') {
+      return Promise.reject(new Error('serial endpoint already connected: ' + portPath));
+    }
+  }
+
+  let transport;
+  try {
+    transport = createTcpSerialTransport({
+      host: request.host,
+      port: request.tcpPort,
+      policy: getNetSerialPolicyOptions(),
+      timeoutMs: 10000,
+    });
+  } catch (e) {
+    return Promise.reject(e);
+  }
+
+  const logId = createSessionLog('serial', `${portPath}_${request.baudRate}`, {
+    Transport: 'tcp', Host: request.host, TcpPort: String(request.tcpPort), BaudRate: String(request.baudRate),
+  });
+  attachSerialForwarders(transport, connId, portPath, logId);
+  const info = {
+    port: transport, portPath, connId, baudRate: request.baudRate, logId, transport: 'tcp', shared: false,
+  };
+  serialConnections.set(connId, info);
+  serialPortRefCount.set(portPath, 1);
+
+  transport.on('close', (hadError) => {
+    log('Serial network close event for', portPath, 'hadError:', hadError);
+    for (const [cid, cur] of serialConnections) {
+      if (cur.portPath === portPath && cur.port === transport) {
+        if (mainWindow) {
+          const msg = hadError ? '[Disconnected due to error]\r\n' : '[Device disconnected]\r\n';
+          mainWindow.webContents.send('serial:data:' + cid, msg);
+          sendToWebBridgeByConnId(cid, 'data', msg);
+        }
+        if (cur.logId) closeSessionLog(cur.logId);
+        serialConnections.delete(cid);
+        utf8Decoders.delete(cid);
+        clearOutputBuffer(cid);
+      }
+    }
+    if (![...serialConnections.values()].some((i) => i.portPath === portPath)) serialPortRefCount.delete(portPath);
+  });
+
+  return transport.open().then(() => {
+    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + portPath + ' at ' + request.baudRate + ']\r\n');
+    return 'connected';
+  }).catch((e) => {
+    const cur = serialConnections.get(connId);
+    if (cur && cur.port === transport) serialConnections.delete(connId);
+    if (serialPortRefCount.get(portPath) === 1) serialPortRefCount.delete(portPath);
+    if (logId) closeSessionLog(logId);
+    utf8Decoders.delete(connId);
+    clearOutputBuffer(connId);
+    try { transport.close(() => {}); } catch (err) { /* ignore */ }
+    throw e;
+  });
+}
+
 function connectSerial(connId, port, baudRate = 115200) {
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
@@ -1947,23 +2099,7 @@ function connectSerial(connId, port, baudRate = 115200) {
   const isNewPort = existingCount === 0;
 
   // Per-tab data + error forwarding (attached for both fresh and shared handles)
-  const attachForwarders = (sp) => {
-    sp.on('data', (data) => {
-      const text = decodeTermData(connId, data);
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
-      sendToWebBridgeByConnId(connId, 'data', text);
-      if (logId) writeSessionLog(logId, 'receive', text);
-      recordOutput(connId, text);
-    });
-    sp.on('error', (e) => {
-      log('Serial error on', port, ':', e.message);
-      const msg = e.disconnected
-        ? '[Device disconnected (hot unplug)]\r\n'
-        : '[Error] ' + e.message + '\r\n';
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
-      sendToWebBridgeByConnId(connId, 'data', msg);
-    });
-  };
+  const attachForwarders = (sp) => attachSerialForwarders(sp, connId, port, logId);
 
   if (!isNewPort) {
     // Port already open by another tab: reuse the shared handle instead of
@@ -1976,7 +2112,7 @@ function connectSerial(connId, port, baudRate = 115200) {
       return Promise.reject(new Error('serial refcount mismatch for ' + port));
     }
     const sp = existing.port;
-    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true });
+    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true, transport: 'local' });
     serialPortRefCount.set(port, existingCount + 1);
     attachForwarders(sp);
     if (sp.isOpen) {
@@ -1998,8 +2134,6 @@ function connectSerial(connId, port, baudRate = 115200) {
   }
 
   return (async () => {
-    const { SerialPort } = require('serialport');
-
     // 上一次 close 报错可能留下僵尸句柄:先强关再开,否则必然 Access denied
     const stale = suspectSerialPorts.get(port);
     if (stale) {
@@ -2018,16 +2152,18 @@ function connectSerial(connId, port, baudRate = 115200) {
       await releaseSerialPortInstances(port);
 
       try {
-        sp = new SerialPort({
-          path: port, baudRate: parseInt(baudRate), dataBits: 8, parity: 'none', stopBits: 1,
+        // Unified transport interface; SerialPort specifics stay in serial-transport.cjs.
+        sp = createLocalSerialTransport({
+          path: port, baudRate: parseInt(baudRate), autoOpen: true,
         });
       } catch (e) {
         if (logId) closeSessionLog(logId);
         throw e;
       }
-      trackSerialPort(port, sp);
-      lastSerialPortByPath.set(port, sp);
-      serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId });
+      const rawSp = sp.raw || sp;
+      trackSerialPort(port, rawSp);
+      lastSerialPortByPath.set(port, rawSp);
+      serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, transport: 'local' });
       serialPortRefCount.set(port, 1);
 
       // Physical port lifecycle: notify ALL connIds sharing this port and clear.
@@ -2036,7 +2172,7 @@ function connectSerial(connId, port, baudRate = 115200) {
         // close 报错时 OS 句柄可能没有真正释放(如 PL2303 SetCommTimeouts error 22),
         // 必须保留引用,否则就只能重启进程才能解开。
         if (hadError) {
-          suspectSerialPorts.set(port, sp);
+          suspectSerialPorts.set(port, rawSp);
           log('Serial close reported error; keeping handle for release:', port);
         } else {
           suspectSerialPorts.delete(port);
@@ -2212,13 +2348,13 @@ function disconnectSerialByConnId(connId) {
         info.port.close((err) => {
           if (err) {
             log('Serial close failed for', portPath, ':', err.message);
-            suspectSerialPorts.set(portPath, info.port);
+            if (info.transport !== 'tcp') suspectSerialPorts.set(portPath, info.port.raw || info.port);
           }
         });
       }
     } catch (e) {
       log('Serial close threw for', portPath, ':', e.message);
-      suspectSerialPorts.set(portPath, info.port);
+      if (info.transport !== 'tcp') suspectSerialPorts.set(portPath, info.port.raw || info.port);
     }
   } else {
     serialPortRefCount.set(portPath, remaining);
@@ -2844,15 +2980,18 @@ function startControlServer(cfg) {
   // The Control API has no authentication. Binding it to a non-loopback
   // address gives every LAN host full control (adb, files, automation), so
   // require an explicit opt-in for that dangerous configuration.
-  const loopbackHost = ['127.0.0.1', 'localhost', '::1'].includes(String(cfg.host || '').toLowerCase());
-  if (!loopbackHost && process.env.SEELELINK_ALLOW_REMOTE_CONTROL !== '1') {
-    log('Control API: refusing non-loopback bind without SEELELINK_ALLOW_REMOTE_CONTROL=1');
+  const bind = validateControlApiBindConfig(cfg, process.env);
+  if (!bind.allowed) {
+    log('Control API: refusing to bind:', bind.error);
     return;
   }
+  const controlHost = bind.host;
+  const controlPort = bind.port;
 
   const server = net.createServer(async (socket) => {
     const remoteAddr = socket.remoteAddress;
-    log('Control API: client connected from', remoteAddr);
+    const remote = !isLoopbackAddress(remoteAddr);
+    log('Control API: client connected from', remoteAddr, remote ? '(remote, unauthenticated)' : '(loopback)');
     let buffer = '';
     const MAX_BUFFER = 100 * 1024 * 1024; // 100MB max (needed for screenshot capture responses)
     socket.on('data', async (data) => {
@@ -2874,7 +3013,7 @@ function startControlServer(cfg) {
         if (!line.trim()) continue;
         try {
           const req = JSON.parse(line);
-          const result = await handleControlCommand(req, { channel: 'tcp' });
+          const result = await handleControlCommand(req, { channel: 'tcp', remote });
           // 归一化"双 ok":内层命令返回 {ok:false,error} 时,外层必须也是 ok:false,
           // 否则 AI 只看外层会误判成功。
           if (result && typeof result === 'object' && result.ok === false) {
@@ -2892,8 +3031,8 @@ function startControlServer(cfg) {
   });
 
   server.on('error', (e) => { log('Control API server error:', e.message); });
-  server.listen(cfg.port, cfg.host, () => {
-    log('Control API server listening on ' + cfg.host + ':' + cfg.port);
+  server.listen(controlPort, controlHost, () => {
+    log('Control API server listening on ' + controlHost + ':' + controlPort + (bind.remote ? ' (REMOTE: unauthenticated)' : ' (loopback, unauthenticated)'));
   });
   controlServer = server;
 }
@@ -3012,76 +3151,130 @@ function broadcastSwitchTab(tab) {
   }
 }
 
+let webBridgeHttpServer = null;
+
 function startWebBridgeServer(cfg) {
   if (webBridgeServer) {
     try { webBridgeServer.close(); } catch (e) {}
     webBridgeServer = null;
   }
-  if (!cfg || !cfg.enabled) { log('WebBridge: disabled'); return; }
+  if (webBridgeHttpServer) {
+    try { webBridgeHttpServer.close(); } catch (e) {}
+    webBridgeHttpServer = null;
+  }
+  if (!cfg || !cfg.enabled) { log('WebBridge: disabled'); return Promise.resolve(false); }
 
-  const host = cfg.host || '0.0.0.0';
-  const port = cfg.port || 9382;
+  // C-01: loopback by default. Non-loopback requires explicit opt-in AND a
+  // strong token (and should use TLS via webBridge.tls {cert,key} or a tunnel).
+  const bind = validateWebBridgeBindConfig(cfg, process.env);
+  if (!bind.allowed) {
+    log('WebBridge: refusing to start:', bind.error);
+    return Promise.resolve(false);
+  }
+  const host = bind.host;
+  const port = bind.port;
 
-  webBridgeServer = new WebSocketServer({ host, port });
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (ok) => { if (!settled) { settled = true; resolve(ok); } };
 
-  webBridgeServer.on('connection', (ws, req) => {
-    const clientId = webBridgeClientIdCounter++;
-    const ip = req.socket.remoteAddress || 'unknown';
-    log('WebBridge: client connected from', ip, 'id:', clientId);
+    const attachConnectionHandler = (wss) => {
+      wss.on('connection', (ws, req) => {
+        const clientId = webBridgeClientIdCounter++;
+        const ip = req.socket.remoteAddress || 'unknown';
+        log('WebBridge: client connected from', ip, 'id:', clientId);
 
-    webBridgeClients.set(clientId, { ws, ip, sessions: new Set(), connections: new Set(), authenticated: false });
+        webBridgeClients.set(clientId, { ws, ip, sessions: new Set(), connections: new Set(), authenticated: false });
 
-    ws.on('message', async (data) => {
-      try {
-        const msg = JSON.parse(data.toString());
-        await handleWebBridgeMessage(clientId, msg, ws);
-      } catch (e) {
-        log('WebBridge: message error:', e.message);
-        ws.send(JSON.stringify({ type: 'error', error: e.message }));
-      }
-    });
+        ws.on('message', async (data) => {
+          try {
+            const msg = JSON.parse(data.toString());
+            await handleWebBridgeMessage(clientId, msg, ws);
+          } catch (e) {
+            log('WebBridge: message error:', e.message);
+            ws.send(JSON.stringify({ type: 'error', error: e.message }));
+          }
+        });
 
-    ws.on('close', () => {
-      log('WebBridge: client disconnected', clientId);
-      // Release connections owned by this client (pty slots, ssh, serial...)
-      cleanupWebBridgeClientConnections(clientId);
-      // Clean up client sessions
-      const client = webBridgeClients.get(clientId);
-      if (client) {
-        for (const sessionId of client.sessions) {
-          const session = webBridgeSessions.get(sessionId);
-          if (session) {
-            session.viewers.delete(clientId);
-            if (session.ownerId === clientId) {
-              // Owner left, notify viewers or close session
-              for (const viewerId of session.viewers) {
-                const viewer = webBridgeClients.get(viewerId);
-                if (viewer && viewer.ws.readyState === 1) {
-                  viewer.ws.send(JSON.stringify({
-                    type: 'session:owner_left',
-                    sessionId,
-                    connId: session.connId,
-                  }));
+        ws.on('close', () => {
+          log('WebBridge: client disconnected', clientId);
+          // Release connections owned by this client (pty slots, ssh, serial...)
+          cleanupWebBridgeClientConnections(clientId);
+          // Clean up client sessions
+          const client = webBridgeClients.get(clientId);
+          if (client) {
+            for (const sessionId of client.sessions) {
+              const session = webBridgeSessions.get(sessionId);
+              if (session) {
+                session.viewers.delete(clientId);
+                if (session.ownerId === clientId) {
+                  // Owner left, notify viewers or close session
+                  for (const viewerId of session.viewers) {
+                    const viewer = webBridgeClients.get(viewerId);
+                    if (viewer && viewer.ws.readyState === 1) {
+                      viewer.ws.send(JSON.stringify({
+                        type: 'session:owner_left',
+                        sessionId,
+                        connId: session.connId,
+                      }));
+                    }
+                  }
+                  webBridgeSessions.delete(sessionId);
                 }
               }
-              webBridgeSessions.delete(sessionId);
             }
+            webBridgeClients.delete(clientId);
           }
-        }
-        webBridgeClients.delete(clientId);
+        });
+
+        ws.on('error', (e) => {
+          log('WebBridge: socket error:', e.message);
+        });
+      });
+    };
+
+    const onListenError = (e) => {
+      log('WebBridge server error:', e.message);
+      if (webBridgeServer) {
+        try { webBridgeServer.close(); } catch (err) { /* ignore */ }
+        webBridgeServer = null;
       }
-    });
+      if (webBridgeHttpServer) {
+        try { webBridgeHttpServer.close(); } catch (err) { /* ignore */ }
+        webBridgeHttpServer = null;
+      }
+      settle(false);
+    };
 
-    ws.on('error', (e) => {
-      log('WebBridge: socket error:', e.message);
-    });
+    if (bind.tls) {
+      try {
+        const https = require('https');
+        const key = fs.readFileSync(cfg.tls.key);
+        const cert = fs.readFileSync(cfg.tls.cert);
+        webBridgeHttpServer = https.createServer({ key, cert });
+      } catch (e) {
+        log('WebBridge TLS config error:', e.message);
+        settle(false);
+        return;
+      }
+      webBridgeServer = new WebSocketServer({ server: webBridgeHttpServer });
+      attachConnectionHandler(webBridgeServer);
+      webBridgeServer.on('error', onListenError);
+      webBridgeHttpServer.once('error', onListenError);
+      webBridgeHttpServer.listen(port, host, () => {
+        log('WebBridge server listening on wss://' + host + ':' + port);
+        settle(true);
+      });
+    } else {
+      webBridgeServer = new WebSocketServer({ host, port });
+      attachConnectionHandler(webBridgeServer);
+      webBridgeServer.on('error', onListenError);
+      webBridgeServer.on('listening', () => {
+        log('WebBridge server listening on ws://' + host + ':' + port + (bind.remote ? ' (REMOTE: explicit opt-in)' : ' (loopback)'));
+        settle(true);
+      });
+    }
   });
-
-  webBridgeServer.on('error', (e) => {
-    log('WebBridge server error:', e.message);
-  });
-
-  log('WebBridge server listening on ' + host + ':' + port);
 }
 
 function stopWebBridgeServer() {
@@ -3090,16 +3283,54 @@ function stopWebBridgeServer() {
     webBridgeServer = null;
     log('WebBridge server stopped');
   }
+  if (webBridgeHttpServer) {
+    try { webBridgeHttpServer.close(); } catch (e) {}
+    webBridgeHttpServer = null;
+  }
 }
 
 function generateToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
+/** Public WebBridge config snapshot shared by IPC and WebBridge invoke. */
+function getWebBridgePublicConfig() {
+  const cfg = appConfig.webBridge || {};
+  const bind = validateWebBridgeBindConfig(cfg, process.env);
+  const connectedIps = [];
+  for (const [, client] of webBridgeClients) {
+    if (client.authenticated) connectedIps.push(client.ip);
+  }
+  const nets = os.networkInterfaces();
+  let lanIp = '127.0.0.1';
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name]) {
+      if (net.family === 'IPv4' && !net.internal) {
+        lanIp = net.address;
+        break;
+      }
+    }
+    if (lanIp !== '127.0.0.1') break;
+  }
+  return {
+    enabled: cfg.enabled ?? true,
+    token: cfg.token ?? null,
+    port: cfg.port || 9382,
+    host: bind.host || cfg.host || DEFAULT_WEB_BRIDGE_CONFIG.host,
+    allowRemote: cfg.allowRemote === true,
+    remote: !!(bind.allowed && bind.remote),
+    loopbackOnly: !(bind.allowed && bind.remote),
+    listening: !!webBridgeServer,
+    bindError: bind.allowed ? null : bind.error,
+    connectedIps,
+    lanIp,
+  };
+}
+
 // ── Web UI HTTP Server (for browser access) ──────────────────────────────────
 let webUIServer = null;
 
-function startWebUIServer(port = 9383) {
+function startWebUIServer(port = 9383, host = '127.0.0.1') {
   if (webUIServer) {
     try { webUIServer.close(); } catch (e) {}
   }
@@ -3164,8 +3395,8 @@ function startWebUIServer(port = 9383) {
     log('Web UI server error:', e.message);
   });
 
-  webUIServer.listen(port, '0.0.0.0', () => {
-    log(`Web UI server listening on http://0.0.0.0:${port}`);
+  webUIServer.listen(port, host, () => {
+    log(`Web UI server listening on http://${host}:${port}`);
     log(`Open http://localhost:${port} in your browser to access SeeleLink`);
   });
 }
@@ -3178,17 +3409,27 @@ function stopWebUIServer() {
   }
 }
 
-// WebBridge 危险命令黑名单:持有 token 的 LAN 客户端不得通过这些控制面操作(模块级,避免 switch 内 TDZ)
-const WEB_BRIDGE_DENIED_CONTROL = new Set(['quit', 'app:quit', 'window:eval', 'plugin:uninstall']);
+// WebBridge 危险命令黑名单由 control-policy.cjs 统一维护（含 serial:release
+// 等高危/仅本地命令）；这里保留常量引用以兼容既有日志与检查。
+const WEB_BRIDGE_DENIED_CONTROL = WEB_BRIDGE_DENIED_ACTIONS;
 
 // Handle WebBridge invoke commands - route to appropriate connection handlers
 async function handleWebBridgeInvoke(clientId, action, data, ws) {
   const { connId, cmd, ...rest } = data || {};
 
-  // Deny dangerous commands before any explicit case (the old check only ran
-  // in the default branch, so explicit `app:quit` bypassed it).
-  if (WEB_BRIDGE_DENIED_CONTROL.has(action) || WEB_BRIDGE_DENIED_CONTROL.has(cmd)) {
-    return { ok: false, error: 'command denied over WebBridge' };
+  // Deny high-risk/local-only commands and enforce per-connection ownership
+  // before any explicit case (so explicit `app:quit` / `serial:disconnect`
+  // cannot bypass the policy).
+  const authz = authorizeWebBridgeInvoke({
+    action,
+    cmd,
+    data: data || (connId ? { connId } : null),
+    clientId,
+    ownedByClient: webBridgeOwnedConnections,
+  });
+  if (!authz.allowed) {
+    log('WebBridge: denied action via invoke:', action, '-', authz.error);
+    return { ok: false, error: authz.error };
   }
 
   // WebBridge is a public control path: apply the same OS-level automation
@@ -3322,13 +3563,24 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         // 浏览器模式拉串口列表必抛 ReferenceError
         return handleControlCommand({ cmd: 'serial:list', args: [] });
       case 'serial:connect': {
-        const resolvedBaud = await resolveSerialBaud(rest.port, rest.baudRate, null);
-        const r = await connectSerial(connId, rest.port, resolvedBaud);
-        trackWebBridgeConnection(clientId, connId);
+        if (!connId) return { ok: false, error: 'connId required' };
+        const existingOwner = webBridgeOwnedConnections.get(connId);
+        if (existingOwner && existingOwner !== clientId) {
+          return { ok: false, error: 'connection already owned by another client: ' + connId };
+        }
+        const request = normalizeSerialRequest({ ...rest, connId });
+        if (!request.ok) return { ok: false, error: request.error };
+        const result = await connectSerialFromRequest(connId, request, {});
+        if (result.message === 'connected') trackWebBridgeConnection(clientId, connId);
+        return result.message;
+      }
+      case 'serial:disconnect': {
+        const r = disconnectSerialByConnId(connId);
+        webBridgeOwnedConnections.delete(connId);
+        const client = webBridgeClients.get(clientId);
+        if (client) client.connections.delete(connId);
         return r;
       }
-      case 'serial:disconnect':
-        return disconnectSerialByConnId(connId);
       case 'serial:execute':
         const serialConn = serialConnections.get(connId);
         if (serialConn && serialConn.port && serialConn.port.isOpen) {
@@ -3343,8 +3595,13 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         trackWebBridgeConnection(clientId, connId);
         return r;
       }
-      case 'ws:disconnect':
-        return disconnectWebSocket(connId);
+      case 'ws:disconnect': {
+        const r = disconnectWebSocket(connId);
+        webBridgeOwnedConnections.delete(connId);
+        const wbClient = webBridgeClients.get(clientId);
+        if (wbClient) wbClient.connections.delete(connId);
+        return r;
+      }
       case 'ws:send':
         const wsConn = wsConnections.get(connId);
         if (wsConn && wsConn.ws && wsConn.ws.readyState === 1) {
@@ -3538,30 +3795,8 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return 'invalid id';
 
       // WebBridge config
-      case 'webBridge:getConfig': {
-        const connectedIps = [];
-        for (const [, cl] of webBridgeClients) {
-          if (cl.authenticated) connectedIps.push(cl.ip);
-        }
-        const nets2 = os.networkInterfaces();
-        let lanIp2 = '127.0.0.1';
-        for (const name of Object.keys(nets2)) {
-          for (const net of nets2[name]) {
-            if (net.family === 'IPv4' && !net.internal) {
-              lanIp2 = net.address;
-              break;
-            }
-          }
-          if (lanIp2 !== '127.0.0.1') break;
-        }
-        return {
-          enabled: appConfig.webBridge?.enabled ?? true,
-          token: appConfig.webBridge?.token ?? null,
-          port: appConfig.webBridge?.port || 9382,
-          connectedIps,
-          lanIp: lanIp2,
-        };
-      }
+      case 'webBridge:getConfig':
+        return getWebBridgePublicConfig();
       case 'webBridge:setEnabled': {
         // IPC: data is the boolean directly; WebBridge: data is wrapped in object
         const enabled = (typeof data === 'boolean') ? data : (data && typeof data.enabled === 'boolean' ? data.enabled : null);
@@ -3570,10 +3805,10 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         appConfig.webBridge.enabled = enabled;
         saveConfig(appConfig);
         if (enabled) {
-          startWebBridgeServer(appConfig.webBridge);
-        } else {
-          stopWebBridgeServer();
+          const started = await startWebBridgeServer(appConfig.webBridge);
+          return started ? { ok: true } : { ok: false, error: validateWebBridgeBindConfig(appConfig.webBridge, process.env).error || 'WebBridge failed to start' };
         }
+        stopWebBridgeServer();
         return { ok: true };
       }
       case 'webBridge:regenerateToken': {
@@ -3587,6 +3822,10 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         const t = (typeof data === 'string') ? data : (data && typeof data.token === 'string' ? data.token : null);
         if (!t || t.length < 8) return { ok: false, error: 'Token must be at least 8 characters' };
         if (!appConfig.webBridge) appConfig.webBridge = {};
+        const tokenBind = validateWebBridgeBindConfig({ ...appConfig.webBridge, token: t }, process.env);
+        if (!tokenBind.allowed && tokenBind.remote) {
+          return { ok: false, error: tokenBind.error };
+        }
         appConfig.webBridge.token = t;
         saveConfig(appConfig);
         return { ok: true };
@@ -3594,11 +3833,15 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
 
       // Control commands - delegate to handleControlCommand
       default:
-        if (WEB_BRIDGE_DENIED_CONTROL.has(action)) {
+        if (isWebBridgeActionDenied(action)) {
           log('WebBridge: denied control command via invoke:', action);
-          return { error: 'command denied over WebBridge: ' + action };
+          return { ok: false, error: 'command denied over WebBridge: ' + action };
         }
-        return handleControlCommand({ cmd: action, args: [data] }, { channel: 'webbridge' });
+        return handleControlCommand({ cmd: action, args: [data] }, {
+          channel: 'webbridge',
+          clientId,
+          ownedByClient: webBridgeOwnedConnections,
+        });
     }
   } catch (e) {
     log('WebBridge invoke error:', e.message);
@@ -3900,15 +4143,18 @@ function buildMcpTools() {
     },
     {
       name: 'serial_connect',
-      description: 'Connect to serial port',
+      description: 'Connect to a local serial port (default transport=local) or a tailnet TCP serial bridge (transport=tcp; only 100.64.0.0/10 or MagicDNS *.ts.net targets are allowed)',
       inputSchema: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Connection ID' },
-          port: { type: 'string', description: 'Serial port (e.g. COM3)' },
+          transport: { type: 'string', enum: ['local', 'tcp'], description: 'Transport (default: local)' },
+          port: { type: 'string', description: 'Local serial port path (e.g. COM3, /dev/cu.usbserial-1); legacy field, optional for transport=tcp when host+tcpPort are given' },
+          host: { type: 'string', description: 'Tailnet peer host for transport=tcp (100.64.0.0/10 or *.ts.net)' },
+          tcpPort: { type: 'number', description: 'TCP port for transport=tcp (1-65535)' },
           baudRate: { type: 'number', description: 'Baud rate', default: 115200 },
         },
-        required: ['id', 'port'],
+        required: ['id'],
       },
     },
     {
@@ -5200,7 +5446,7 @@ function buildMcpTools() {
 // only returned by the dedicated `mcpApi:getCopyConfig` channel on explicit
 // user action; it is never logged and never included in `mcpApi:getConfig`.
 // Validation/snippet logic lives in a standalone, unit-testable CJS module.
-const { isLoopbackMcpHost, validateMcpServerConfig, buildMcpCopyConfig } = require('./mcp-config.cjs');
+const { isLoopbackMcpHost, validateMcpServerConfig, isMcpOriginAllowed, buildMcpCopyConfig } = require('./mcp-config.cjs');
 
 async function startMcpServer(cfg) {
   // Always stop the previous HTTP server first so `listening` reflects the
@@ -5373,11 +5619,20 @@ async function startMcpServer(cfg) {
           }
 
           case 'serial_connect': {
+            if (!args.id) return { content: [{ type: 'text', text: 'id required' }], isError: true };
             if (serialConnections.has(args.id)) return { content: [{ type: 'text', text: 'connection exists' }], isError: true };
+            const request = normalizeSerialRequest({
+              connId: args.id,
+              transport: args.transport,
+              port: args.port,
+              host: args.host,
+              tcpPort: args.tcpPort,
+              baudRate: args.baudRate,
+            });
+            if (!request.ok) return { content: [{ type: 'text', text: request.error }], isError: true };
             try {
-              const resolvedBaud = await resolveSerialBaud(args.port, args.baudRate || 'auto', null);
-              await connectSerial(args.id, args.port, resolvedBaud);
-              return { content: [{ type: 'text', text: 'Serial ' + args.port + ' connected [' + args.id + '] at ' + resolvedBaud }] };
+              const result = await connectSerialFromRequest(args.id, request, {});
+              return { content: [{ type: 'text', text: 'Serial ' + result.port + ' connected [' + args.id + '] at ' + result.baudRate }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
             }
@@ -6362,10 +6617,14 @@ async function startMcpServer(cfg) {
               }
               if (lanIp !== '127.0.0.1') break;
             }
+            const wbPublic = getWebBridgePublicConfig();
             return ok({
               enabled: appConfig.webBridge?.enabled ?? true,
               token: appConfig.webBridge?.token ?? null,
               port: appConfig.webBridge?.port || 9382,
+              host: wbPublic.host,
+              allowRemote: appConfig.webBridge?.allowRemote === true,
+              remote: wbPublic.remote,
               connectedIps,
               lanIp,
             });
@@ -6374,8 +6633,15 @@ async function startMcpServer(cfg) {
             if (!appConfig.webBridge) appConfig.webBridge = {};
             appConfig.webBridge.enabled = !!args.enabled;
             saveConfig(appConfig);
-            if (appConfig.webBridge.enabled) startWebBridgeServer(appConfig.webBridge);
-            else stopWebBridgeServer();
+            if (appConfig.webBridge.enabled) {
+              const started = await startWebBridgeServer(appConfig.webBridge);
+              if (!started) {
+                const bind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
+                return fail(bind.error || 'WebBridge failed to start');
+              }
+            } else {
+              stopWebBridgeServer();
+            }
             return ok({ ok: true, enabled: appConfig.webBridge.enabled });
           }
           case 'web_bridge_regenerate_token': {
@@ -6388,6 +6654,8 @@ async function startMcpServer(cfg) {
           case 'web_bridge_set_token': {
             if (!args.token || args.token.length < 8) return fail('token must be at least 8 characters');
             if (!appConfig.webBridge) appConfig.webBridge = {};
+            const tokenBind = validateWebBridgeBindConfig({ ...appConfig.webBridge, token: args.token }, process.env);
+            if (!tokenBind.allowed && tokenBind.remote) return fail(tokenBind.error);
             appConfig.webBridge.token = args.token;
             saveConfig(appConfig);
             return ok({ ok: true });
@@ -6526,12 +6794,7 @@ async function startMcpServer(cfg) {
 // are still allowed; a disallowed Origin is rejected before any tool runs,
 // not just stripped from the response (CORS alone does not stop side effects).
       const origin = req.headers.origin || '';
-      const allowedOrigins = Array.isArray(cfg.allowedOrigins) ? cfg.allowedOrigins : [];
-      const loopbackOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin);
-      const originAllowed = !origin
-        || allowedOrigins.includes('*')
-        || allowedOrigins.includes(origin)
-        || (allowedOrigins.length === 0 && isLoopbackHost && loopbackOrigin);
+      const originAllowed = isMcpOriginAllowed(cfg, origin);
       if (!originAllowed) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32003, message: 'Origin not allowed' } }));
@@ -6763,12 +7026,23 @@ async function handleControlCommand(req, context = {}) {
   // is unauthenticated (loopback by default), while WebBridge is token-gated.
   const channel = context.channel || 'tcp';
 
-  // SECURITY NOTE: No command whitelist is enforced here.
-  // All commands are allowed because handleControlCommand is called from
-  // LOCAL TCP connections only (127.0.0.1), not from remote clients.
-  // The Control API server itself enforces its own auth/rate-limit at the network layer.
+  // Control API is loopback-only + unauthenticated by default; non-loopback
+  // binds require SEELELINK_ALLOW_REMOTE_CONTROL=1. Per-action policy still
+  // enforces local-only high-risk commands (serial:release) and WebBridge
+  // ownership even when a caller reaches this shared handler directly.
   if (typeof cmd !== 'string') {
     return { error: 'command must be a string' };
+  }
+  const actionAuthz = authorizeControlAction({
+    action: cmd,
+    channel,
+    remote: !!context.remote,
+    data: args[0],
+    clientId: context.clientId,
+    ownedByClient: context.ownedByClient,
+  });
+  if (!actionAuthz.allowed) {
+    return { ok: false, error: actionAuthz.error };
   }
   if (AUTOMATION_CONTROL_COMMANDS.has(cmd)) {
     const automation = automationGate();
@@ -6843,6 +7117,7 @@ async function handleControlCommand(req, context = {}) {
       const port = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
       const force = typeof args[0] === 'object' ? !!(args[0] && args[0].force) : false;
       if (!port) return { ok: false, error: 'port required' };
+      if (!isValidSerialPort(port)) return { ok: false, error: 'invalid serial port' };
       try {
         const r = await detectSerialBaud(port, {
           force,
@@ -6859,7 +7134,7 @@ async function handleControlCommand(req, context = {}) {
     case 'serial:state': {
       return {
         connections: Array.from(serialConnections.values()).map(i => ({
-          connId: i.connId, port: i.portPath, isOpen: !!(i.port && i.port.isOpen), shared: !!i.shared,
+          connId: i.connId, port: i.portPath, transport: i.transport || 'local', isOpen: !!(i.port && i.port.isOpen), shared: !!i.shared,
         })),
         refCounts: Object.fromEntries(serialPortRefCount),
         suspects: Array.from(suspectSerialPorts.keys()),
@@ -6967,20 +7242,33 @@ async function handleControlCommand(req, context = {}) {
     }
 
     case 'serial:connect': {
-      let [connId, port, baudRate = 'auto'] = args;
-      if (typeof connId === 'object') { port = connId.port; baudRate = connId.baudRate || 'auto'; connId = connId.connId; }
-      if (!connId) connId = 'serial-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+      const request = normalizeSerialRequest(args);
+      if (!request.ok) return { connected: false, error: request.error };
+      const connId = request.connId || ('serial-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7));
       try {
-        const resolvedBaud = await resolveSerialBaud(port, baudRate, null);
-        const r = await connectSerial(connId, port, resolvedBaud);
-        return { connected: true, connId, port, baudRate: resolvedBaud, message: r };
+        const result = await connectSerialFromRequest(connId, request, {});
+        return {
+          connected: true,
+          connId,
+          port: result.port,
+          baudRate: result.baudRate,
+          transport: result.transport,
+          message: result.message,
+        };
       } catch (e) {
         return { connected: false, error: e.message };
       }
     }
 
     case 'serial:send': {
-      const [connId, data] = args;
+      let connId, data;
+      if (args[0] && typeof args[0] === 'object' && !Array.isArray(args[0])) {
+        connId = args[0].connId;
+        data = args[0].data;
+      } else {
+        [connId, data] = args;
+      }
+      if (!connId) return { ok: false, error: 'connId required' };
       for (const [, info] of serialConnections) {
         if (info.connId === connId) { info.port.write(encodeSerialOutbound(connId, data)); return { ok: true, connId, sent: data }; }
       }
@@ -7003,7 +7291,9 @@ async function handleControlCommand(req, context = {}) {
     }
 
     case 'serial:disconnect': {
-      const [connId] = args;
+      let connId = args[0];
+      if (connId && typeof connId === 'object') connId = connId.connId;
+      if (!connId) return { ok: false, error: 'connId required' };
       return await disconnectSerialByConnId(connId);
     }
 
@@ -7955,14 +8245,15 @@ async function handleControlCommand(req, context = {}) {
       } catch (e) { return { ok: false, error: e.message }; }
     }
     case 'android:scanNetwork': {
+      // F-01: ipcMain has no invoke(); call the shared implementation directly.
       try {
-        const result = await ipcMain.invoke('android:scanNetwork', args[0] || {});
+        const result = await scanAndroidNetwork(args[0] || {});
         return result;
       } catch (e) { return { ok: false, error: e.message }; }
     }
     case 'android:getLocalIpForTarget': {
       try {
-        const result = await ipcMain.invoke('android:getLocalIpForTarget', args[0] || '');
+        const result = await getLocalIpForTarget(args[0] || '');
         return result;
       } catch (e) { return { ok: false, error: e.message }; }
     }
@@ -8017,7 +8308,10 @@ async function handleControlCommand(req, context = {}) {
       return cmdConnections.has(arg.connId) ? 'ready' : 'not connected';
     }
     case 'serial:execute': {
-      const arg = args[0] && typeof args[0] === 'object' ? args[0] : {};
+      let arg = args[0];
+      if (!arg || typeof arg !== 'object' || Array.isArray(arg)) {
+        arg = { connId: args[0], data: args[1] };
+      }
       const info = serialConnections.get(arg.connId);
       if (!info || !info.port || !info.port.isOpen) return 'not connected';
       try { info.port.write(encodeSerialOutbound(arg.connId, arg.data)); return 'sent'; }
@@ -8093,7 +8387,7 @@ app.whenReady().then(() => {
   log('App ready');
 
   // Ensure WebBridge token exists (generate on first run)
-  if (!appConfig.webBridge) appConfig.webBridge = { enabled: true, host: '0.0.0.0', port: 9382 };
+  if (!appConfig.webBridge) appConfig.webBridge = { ...DEFAULT_WEB_BRIDGE_CONFIG };
   if (!appConfig.webBridge.token) {
     appConfig.webBridge.token = generateToken();
     saveConfig(appConfig);
@@ -8134,7 +8428,10 @@ app.whenReady().then(() => {
   startControlServer(appConfig.controlApi);
   startMcpServer(appConfig.mcpApi);
   startWebBridgeServer(appConfig.webBridge);
-  startWebUIServer(9383);
+  // Web UI static server follows WebBridge exposure: loopback by default, only
+  // binds the remote host when WebBridge itself was explicitly opted in.
+  const webUiBind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
+  startWebUIServer(9383, webUiBind.allowed && webUiBind.remote ? webUiBind.host : '127.0.0.1');
 
   // Background mode: system tray keeps the app alive in the background.
   // The tray also re-creates the window on click if it was destroyed.
@@ -8296,24 +8593,29 @@ ipcMain.handle('cmd:disconnect', async (event, connId) => {
 
 // Serial
 ipcMain.handle('serial:connect', async (event, params) => {
-  const validationError = validateParams(params, ['connId', 'port']);
-  if (validationError) return 'error: ' + validationError;
-  const { connId, port, baudRate } = params;
-  log('Serial connect requested:', connId, port, baudRate);
-  // 同一实例里 IR 遥控器仍占着这个口时给出明确提示,而不是裸的 Access denied
-  const irHolder = [...irBoardOps.sessions.values()].find(s => s.port === port);
-  if (irHolder) {
-    const msg = `[Port ${port} is in use by the IR remote; close the IR tab first]\r\n`;
-    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
-    return 'error: ' + msg.trim();
+  if (!params || typeof params !== 'object' || !params.connId) return 'error: connId required';
+  const request = normalizeSerialRequest(params);
+  if (!request.ok) return 'error: ' + request.error;
+  const { connId } = request;
+  log('Serial connect requested:', connId, request.displayPort, request.baudRate, 'transport:', request.transport);
+  if (request.transport === 'local') {
+    // 同一实例里 IR 遥控器仍占着这个口时给出明确提示,而不是裸的 Access denied
+    const irHolder = [...irBoardOps.sessions.values()].find(s => s.port === request.port);
+    if (irHolder) {
+      const msg = `[Port ${request.port} is in use by the IR remote; close the IR tab first]\r\n`;
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+      return 'error: ' + msg.trim();
+    }
   }
   try {
-    const resolvedBaud = await resolveSerialBaud(port, baudRate, (msg) => {
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+    const result = await connectSerialFromRequest(connId, request, {
+      notify: (msg) => {
+        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
+      },
     });
-    return await connectSerial(connId, port, resolvedBaud);
+    return result.message;
   } catch (e) {
-    const friendly = friendlySerialError(port, e);
+    const friendly = request.transport === 'local' ? friendlySerialError(request.port, e) : e.message;
     log('Serial connect error:', e.message);
     return 'error: ' + friendly;
   }
@@ -8323,6 +8625,7 @@ ipcMain.handle('serial:connect', async (event, params) => {
 ipcMain.handle('serial:detectBaud', async (event, params) => {
   const port = params && params.port;
   if (!port) return { ok: false, error: 'port required' };
+  if (!isValidSerialPort(port)) return { ok: false, error: 'invalid serial port' };
   try {
     const r = await detectSerialBaud(port, {
       force: !!(params && params.force),
@@ -9137,33 +9440,7 @@ ipcMain.handle('adb:getStatus', async () => {
 // ============================================================
 
 ipcMain.handle('webBridge:getConfig', async () => {
-  // Collect connected client IPs
-  const connectedIps = [];
-  for (const [, client] of webBridgeClients) {
-    if (client.authenticated) {
-      connectedIps.push(client.ip);
-    }
-  }
-  // Get LAN IP
-  const nets = os.networkInterfaces();
-  let lanIp = '127.0.0.1';
-  for (const name of Object.keys(nets)) {
-    for (const net of nets[name]) {
-      if (net.family === 'IPv4' && !net.internal) {
-        lanIp = net.address;
-        break;
-      }
-    }
-    if (lanIp !== '127.0.0.1') break;
-  }
-
-  return {
-    enabled: appConfig.webBridge?.enabled ?? true,
-    token: appConfig.webBridge?.token ?? null,
-    port: appConfig.webBridge?.port || 9382,
-    connectedIps,
-    lanIp,
-  };
+  return getWebBridgePublicConfig();
 });
 
 ipcMain.handle('webBridge:setEnabled', async (event, enabled) => {
@@ -9173,7 +9450,11 @@ ipcMain.handle('webBridge:setEnabled', async (event, enabled) => {
   saveConfig(appConfig);
 
   if (enabled) {
-    startWebBridgeServer(appConfig.webBridge);
+    const started = await startWebBridgeServer(appConfig.webBridge);
+    if (!started) {
+      const bind = validateWebBridgeBindConfig(appConfig.webBridge, process.env);
+      return { ok: false, error: bind.error || 'WebBridge failed to start' };
+    }
   } else {
     stopWebBridgeServer();
   }
@@ -9197,6 +9478,10 @@ ipcMain.handle('webBridge:setToken', async (event, token) => {
   }
   log('webBridge:setToken');
   if (!appConfig.webBridge) appConfig.webBridge = {};
+  const tokenBind = validateWebBridgeBindConfig({ ...appConfig.webBridge, token: t }, process.env);
+  if (!tokenBind.allowed && tokenBind.remote) {
+    return { ok: false, error: tokenBind.error };
+  }
   appConfig.webBridge.token = t;
   saveConfig(appConfig);
   return { ok: true };
@@ -9318,37 +9603,17 @@ ipcMain.handle('android:getLocalIp', async () => {
 });
 
 // Get the local IP that would be used to reach an Android device at given IP
-ipcMain.handle('android:getLocalIpForTarget', async (event, targetIp) => {
+// Shared implementation for IPC and Control API (F-01: no ipcMain.invoke).
+async function getLocalIpForTarget(targetIp) {
   try {
-    const interfaces = os.networkInterfaces();
-    const targetParts = targetIp.split('.').map(Number);
-    const targetSubnet = targetParts.slice(0, 3).join('.');
-
-    for (const [name, addrs] of Object.entries(interfaces)) {
-      if (!addrs) continue;
-      for (const addr of addrs) {
-        if (addr.family === 'IPv4' && !addr.internal) {
-          const localParts = addr.address.split('.').map(Number);
-          const localSubnet = localParts.slice(0, 3).join('.');
-          if (localSubnet === targetSubnet) {
-            return { ok: true, localIp: addr.address, interface: name };
-          }
-        }
-      }
-    }
-    // Fallback: return first non-internal IPv4
-    for (const [, addrs] of Object.entries(interfaces)) {
-      if (!addrs) continue;
-      for (const addr of addrs) {
-        if (addr.family === 'IPv4' && !addr.internal) {
-          return { ok: true, localIp: addr.address, interface: 'fallback' };
-        }
-      }
-    }
-    return { ok: false, error: 'No suitable network interface found' };
+    return findLocalIpForTarget(targetIp);
   } catch (e) {
     return { ok: false, error: e.message };
   }
+}
+
+ipcMain.handle('android:getLocalIpForTarget', async (event, targetIp) => {
+  return getLocalIpForTarget(targetIp);
 });
 
 // Scan LAN for Android devices via port 5555 + ADB mDNS discovery

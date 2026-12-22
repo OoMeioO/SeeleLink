@@ -15,9 +15,13 @@
 | IPC handler | 主进程 + 各模块共约 160 个 `ipcMain.handle/on` 注册 |
 | 连接管理 | 7 种协议的连接池（ssh/ps/cmd/serial/ws/android/ftp） |
 | 会话日志 | ANSI 脱色，4KB/100ms 缓冲写入 |
-| Control API | TCP JSON 服务器（端口 9380，126 条命令） |
+| Control API | TCP JSON 服务器（端口 9380，128 条命令） |
 | MCP Server | HTTP+SSE 服务器（端口 9381，162 个工具） |
 | 设备 Agent 客户端 | `electron/device-ipc.cjs`：UDP 9399 发现、HTTP 9400 命令、WebSocket 事件 |
+| 控制面暴露/权限策略 | `electron/control-policy.cjs`：WebBridge/Control API 默认回环、远程 opt-in+强 token、per-action 拒绝表与 WebBridge 连接所有权、`serial:release` 仅本地 |
+| Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单 |
+| 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket）+ `serial:connect` payload 规范化（旧 payload 默认 local） |
+| Android 网络辅助 | `electron/android-network.cjs`：`findLocalIpForTarget` 纯函数（IPC/Control API 共用） |
 
 ### 连接池 Map
 

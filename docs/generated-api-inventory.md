@@ -1,9 +1,9 @@
 # 自动生成的 API 清单(勿手改)
 
-> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-06。
+> 由 `scripts/gen-api-inventory.cjs` 从 `electron/main.cjs` 提取生成,日期 2026-12-22。
 > 修改命令/工具后请重跑: `node scripts/gen-api-inventory.cjs`
 
-## Control API 命令(126)
+## Control API 命令(128)
 
 ```
 adb-bridge:delete-tunnel
@@ -82,6 +82,8 @@ log:openFolder
 log:setConfig
 mcpApi:findAvailablePort
 mcpApi:getConfig
+mcpApi:getCopyConfig
+mcpApi:restart
 mcpApi:setConfig
 ping
 plugin:disable

@@ -44,7 +44,7 @@ interface WebAPI {
 
   // --- Serial ---
   serialList: () => Promise<ComPortInfo[]>;
-  serialConnect: (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
+  serialConnect: (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
   onSerialData: (connId: string, cb: (data: string) => void) => void;
@@ -225,7 +225,7 @@ interface WebAPI {
   isConnected: () => boolean;
 
   // --- WebBridge ---
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<void>;
@@ -583,7 +583,7 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'serial:list', {});
   }
 
-  async serialConnect(config: { connId: string; port: string; baudRate: string }): Promise<void> {
+  async serialConnect(config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }): Promise<void> {
     return this.sendMessage('invoke', 'serial:connect', config);
   }
 

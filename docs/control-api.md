@@ -5,13 +5,14 @@
 
 ## 与代码对齐说明(2026-12-02)
 
-- **权威命令清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 Control API 命令(当前 **126** 个,含本文未写的 `ps:connect/send`、`ssh:connect/send`、`serial:connect/send`、`ws:connect/send`、全部 **18** 条 android、`terminal:output`、`app:show`、`quit` 等)。
+- **权威命令清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 Control API 命令(当前 **128** 个,含本文未写的 `ps:connect/send`、`ssh:connect/send`、`serial:connect/send`、`ws:connect/send`、全部 **18** 条 android、`terminal:output`、`app:show`、`quit` 等)。
 - **本文表格是常用命令子集,不是完整清单**;新增命令请以 `generated-api-inventory.md` 为准。
 - **args 双形态**:位置数组 `[x,y]` 与对象 `{x,y}` 均可,各命令内部按需读取。
 - **响应语义**:命令失败会让外层返回 `{"ok":false,"error":...}`(不再出现"外层 ok:true、内层 ok:false"的双 ok);`ping` 返回字符串 `"pong"`。
 - **截图语义修正**:`control:screen:capture/captureRegion/captureWindow` 基于 **应用窗口** `webContents.capturePage()`,返回 `screen:"app"`(不是系统全屏)。
 - `window:eval` 仅开发模式可用。
-- **安全**:Control API 默认只绑定 `127.0.0.1`;绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`。
+- **安全**:Control API **默认只绑定 `127.0.0.1` 且没有认证**(本机任意进程可调用,这就是无认证边界);绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`(不推荐,远程暴露等于把整机控制权交给网络)。`serial:release` 为本地专用高风险命令:远程 Control API(`SEELELINK_ALLOW_REMOTE_CONTROL=1` 且非回环连接)与 WebBridge 默认均拒绝。
+- **网络串口目标策略(C-01)**:`serial:connect` 新增可选 `transport` 字段(默认 `local`,旧 payload 完全兼容);`transport: 'tcp'` 时使用 `host` + `tcpPort`(或 `port: 'host:port'`)。目标仅允许 tailnet:IPv4 `100.64.0.0/10` 或 MagicDNS `*.ts.net`;拒绝 loopback(`127.0.0.0/8`/`::1`/`localhost`)、link-local(`169.254.0.0/16`/`fe80::/10`)、云元数据(`169.254.169.254` 等)、组播/广播、私网 LAN 与公网地址;不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers` 进一步收紧。
 
 ## Overview
 
@@ -163,8 +164,15 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 
 | Command | Args | Description |
 |---------|------|-------------|
-| `serial:list` | — | List available COM ports |
-| `serial:execute` | `[{connId,data}]` | Send data to serial connection |
+| `serial:list` | — | List available COM ports (local SerialPort.list) |
+| `serial:connect` | `[{connId,port,baudRate?,transport?,host?,tcpPort?}]` 或 `[connId,port,baudRate?]` | Connect local serial (default `transport:'local'`) or tailnet TCP serial bridge (`transport:'tcp'`; target policy enforced) |
+| `serial:execute` | `[{connId,data}]` 或 `[connId,data]` | Send data to serial connection |
+| `serial:send` | `[{connId,data}]` 或 `[connId,data]` | Send data to serial connection (alias used by MCP/WebBridge) |
+| `serial:disconnect` | `[connId]` 或 `[{connId}]` | Disconnect serial connection |
+| `serial:detectBaud` | `[{port,force?}]` 或 `[port]` | Local baud-rate probe (local paths only; denied over WebBridge) |
+| `serial:state` | — | Serial connection state (includes `transport`) |
+| `serial:release` | `[{port}]` 或 `[port]` | Force-release a stuck local handle (**local-only**; denied over WebBridge/remote Control API) |
+| `serial:presets:get/save` | `[{connId}]` / `[connId]` | Serial preset buttons |
 
 ### PowerShell
 

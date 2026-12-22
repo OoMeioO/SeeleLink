@@ -96,7 +96,7 @@ export interface ElectronAPI {
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
   serialDetectBaud: (port: string, opts?: { force?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
-  serialConnect:   (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
+  serialConnect:   (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<void>;
   serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
@@ -287,7 +287,7 @@ export interface ElectronAPI {
   onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
 
   // --- WebBridge ---
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<void>;

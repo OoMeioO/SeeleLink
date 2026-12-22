@@ -262,5 +262,5 @@ main.cjs 内的插件管理
 
 | Port | Service | Description |
 |------|---------|-------------|
-| 9382 | WebBridge | WebSocket relay, browser remote access |
+| 9382 | WebBridge | WebSocket relay, browser remote access (default binds `127.0.0.1`; non-loopback requires explicit opt-in + strong token/TLS) |
 | 9383 | Web UI | HTTP server, browser UI access |

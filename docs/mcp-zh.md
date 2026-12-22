@@ -61,10 +61,10 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 | `ssh_connect` | `{id,host,username,password}` | — | 连接 SSH |
 | `ssh_execute` | `{id,command}` | string | 执行 SSH 命令 |
 | `ssh_disconnect` | `{id}` | — | 断开 SSH |
-| `serial_connect` | `{id,port,baudRate?}` | — | 连接串口 |
-| `serial_execute` | `{id,data,newline?}` | string | 向串口发送数据 |
+| `serial_connect` | `{id,port?,baudRate?,transport?,host?,tcpPort?}` | — | 连接本地串口（默认 `transport:'local'`，旧 `port` payload 兼容）或 tailnet TCP 桥（`transport:'tcp'`；仅允许 `100.64.0.0/10` / MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/公网） |
+| `serial_send` | `{id,data,newline?}` | string | 向串口发送数据（同样支持 `transport:'tcp'`） |
 | `serial_disconnect` | `{id}` | — | 断开串口 |
-| `serial_list` | — | `string[]` | 列出 COM 端口 |
+| `serial_list` | — | `string[]` | 列出本机 COM 端口 |
 | `ws_connect` | `{id,url}` | — | 连接 WebSocket |
 | `ws_send` | `{id,data}` | — | 向 WebSocket 发送 |
 | `ws_disconnect` | `{id}` | — | 断开 WebSocket |

@@ -1992,6 +1992,9 @@ function WebBridgeSettings() {
   const [tokenInput, setTokenInput] = React.useState<string>('');
   const [connectedIps, setConnectedIps] = React.useState<string[]>([]);
   const [lanIp, setLanIp] = React.useState<string>('');
+  const [wbHost, setWbHost] = React.useState<string>('127.0.0.1');
+  const [wbRemote, setWbRemote] = React.useState<boolean>(false);
+  const [wbBindError, setWbBindError] = React.useState<string | null>(null);
   const [wsConnected, setWsConnected] = React.useState(false);
   const [copied, setCopied] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -2005,6 +2008,9 @@ function WebBridgeSettings() {
         setWbToken(cfg.token ?? '');
         setConnectedIps(cfg.connectedIps ?? []);
         setLanIp(cfg.lanIp ?? '');
+        setWbHost(cfg.host ?? '127.0.0.1');
+        setWbRemote(!!cfg.remote);
+        setWbBindError(cfg.bindError ?? null);
       }
     } catch (e) { /* ignore */ }
   }, []);
@@ -2089,7 +2095,9 @@ function WebBridgeSettings() {
   };
 
   const localHttp = `http://localhost:9383/?token=${wbToken}`;
-  const lanHttp = lanIp ? `http://${lanIp}:9383/?token=${wbToken}` : null;
+  // Loopback-only by default (C-01). Only advertise the LAN URL when the
+  // server was explicitly configured to bind a non-loopback host.
+  const lanHttp = (wbRemote && lanIp) ? `http://${lanIp}:9383/?token=${wbToken}` : null;
   const statusOk = wbEnabled && wsConnected;
   const statusWarn = wbEnabled && !wsConnected;
   const statusOff = !wbEnabled;
@@ -2193,6 +2201,16 @@ function WebBridgeSettings() {
             直接粘贴上方地址到浏览器即可访问，token 已包含在地址中
           </div>
         )}
+        {!wbRemote && (
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+            当前仅绑定本机回环（{wbHost}）；局域网访问需在 config.yaml 配置 webBridge.host/allowRemote 并使用强 token（建议 TLS）。
+          </div>
+        )}
+        {wbBindError && (
+          <div style={{ fontSize: 10, color: '#f87171', marginTop: 4 }}>
+            {wbBindError}
+          </div>
+        )}
       </div>
 
       {/* Token 管理 */}
@@ -2203,7 +2221,7 @@ function WebBridgeSettings() {
             type="text"
             value={tokenInput}
             onChange={e => setTokenInput(e.target.value)}
-            placeholder="输入 token（至少 8 个字符）"
+            placeholder="输入 token（至少 8 个字符；非回环需 ≥24）"
             style={{
               flex: 1,
               padding: '4px 8px',
@@ -2397,7 +2415,8 @@ function BackgroundModeSettings() {
       if (cfg) setStartup(cfg);
       const wb = await window.electronAPI?.webBridgeGetConfig?.();
       if (wb && wb.enabled && wb.token) {
-        setLanUrl(`http://${wb.lanIp || '127.0.0.1'}:9383/?token=${wb.token}`);
+        const host = wb.remote ? (wb.lanIp || wb.host || '127.0.0.1') : '127.0.0.1';
+        setLanUrl(`http://${host}:9383/?token=${wb.token}`);
       }
     } catch (e) { /* ignore */ }
   }, []);

@@ -64,10 +64,11 @@
 
 | preload API | main handler | 方向 | 说明 |
 |------------|-------------|------|------|
-| `serialList()` | `ipcMain.handle('serial:list')` | invoke | 列出 COM 口 |
-| `serialConnect(config)` | `ipcMain.handle('serial:connect')` | invoke | 连接串口 |
+| `serialList()` | `ipcMain.handle('serial:list')` | invoke | 列出本机 COM/设备口 |
+| `serialConnect(config)` | `ipcMain.handle('serial:connect')` | invoke | 连接串口；`config` 兼容旧 `{connId,port,baudRate}`（`transport` 默认 `local`），可选 `{transport:'tcp',host,tcpPort}` 连接 tailnet 目标（受目标策略约束） |
 | `serialExecute(connId, data)` | `ipcMain.handle('serial:execute')` | invoke | 发送数据 |
 | `serialDisconnect(connId)` | `ipcMain.handle('serial:disconnect')` | invoke | 断开串口 |
+| `serialDetectBaud(port, opts)` | `ipcMain.handle('serial:detectBaud')` | invoke | 本地波特率探测（仅本地路径） |
 | `onSerialData(connId, cb)` | `webContents.send('serial:data:' + connId)` | on | 接收数据 |
 
 ---

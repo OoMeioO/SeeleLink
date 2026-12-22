@@ -1,0 +1,148 @@
+/**
+ * Tailnet target policy tests (0.4 / C-01): only tailnet peers, 100.64.0.0/10
+ * and MagicDNS *.ts.net are allowed; loopback/link-local/cloud-metadata/public
+ * targets are rejected. No implicit network probing is performed.
+ */
+import { describe, it, expect } from 'vitest';
+import { createRequire } from 'module';
+
+const require = createRequire(import.meta.url);
+const {
+  validateTailnetTarget,
+  isTailnetIPv4,
+  isMagicDnsHost,
+} = require('../../electron/tailnet-policy.cjs');
+
+describe('100.64.0.0/10 tailnet IPv4', () => {
+  it('accepts the Tailscale CGNAT range boundaries', () => {
+    for (const ip of ['100.64.0.0', '100.64.0.1', '100.77.89.56', '100.127.255.254', '100.127.255.255']) {
+      expect(isTailnetIPv4(ip), ip).toBe(true);
+      const r = validateTailnetTarget(ip, 4001);
+      expect(r.allowed, ip).toBe(true);
+      expect(r.kind).toBe('tailnet-ipv4');
+      expect(r.endpoint).toBe(`${ip}:4001`);
+    }
+  });
+
+  it('rejects addresses just outside 100.64.0.0/10', () => {
+    for (const ip of ['100.63.255.255', '100.128.0.0', '100.0.0.1']) {
+      expect(isTailnetIPv4(ip), ip).toBe(false);
+      expect(validateTailnetTarget(ip, 4001).allowed, ip).toBe(false);
+    }
+  });
+});
+
+describe('MagicDNS *.ts.net', () => {
+  it('accepts valid MagicDNS names', () => {
+    for (const host of ['mac-studio.tailf91629.ts.net', 'tower.tailf91629.ts.net', 'host.ts.net', 'Host.Tailf91629.TS.NET']) {
+      expect(isMagicDnsHost(host), host).toBe(true);
+      const r = validateTailnetTarget(host, 4001);
+      expect(r.allowed, host).toBe(true);
+      expect(r.kind).toBe('magicdns');
+      expect(r.host).toBe(host.toLowerCase());
+    }
+  });
+
+  it('rejects lookalike / non-MagicDNS hostnames', () => {
+    for (const host of [
+      'ts.net',
+      '.ts.net',
+      'foo.ts.net.evil.com',
+      'foo.ts.net.',
+      'not-ts-net.com',
+      'foo.local',
+      'foo.lan',
+      'host.docker.internal',
+      'example.com',
+    ]) {
+      expect(validateTailnetTarget(host, 4001).allowed, host).toBe(false);
+    }
+  });
+});
+
+describe('rejects dangerous / non-tailnet addresses', () => {
+  const cases: Array<[string, string]> = [
+    ['127.0.0.1', 'loopback'],
+    ['127.1.2.3', 'loopback'],
+    ['localhost', 'loopback'],
+    ['::1', 'loopback'],
+    ['[::1]', 'loopback'],
+    ['169.254.169.254', 'cloud-metadata'],
+    ['169.254.170.2', 'cloud-metadata'],
+    ['metadata.google.internal', 'cloud-metadata'],
+    ['169.254.1.1', 'link-local'],
+    ['fe80::1', 'link-local'],
+    ['0.0.0.0', 'unspecified'],
+    ['224.0.0.1', 'multicast'],
+    ['239.255.255.250', 'multicast'],
+    ['255.255.255.255', 'broadcast'],
+    ['10.0.0.1', 'private-lan'],
+    ['172.16.0.1', 'private-lan'],
+    ['192.168.1.1', 'private-lan'],
+    ['8.8.8.8', 'non-tailnet-public'],
+    ['1.1.1.1', 'non-tailnet-public'],
+    ['93.184.216.34', 'non-tailnet-public'],
+    ['2001:db8::1', 'non-tailnet-ipv6'],
+  ];
+
+  it('rejects each forbidden target with a reason', () => {
+    for (const [host, expectedReason] of cases) {
+      const r = validateTailnetTarget(host, 4001);
+      expect(r.allowed, host).toBe(false);
+      expect(r.reason, host).toBe(expectedReason);
+      expect(r.error, host).toBeTruthy();
+    }
+  });
+
+  it('rejects scheme/userinfo/path/query/whitespace/control characters', () => {
+    for (const host of [
+      'http://100.77.89.56',
+      '100.77.89.56:4001',
+      'user@100.77.89.56',
+      '100.77.89.56/path',
+      '100.77.89.56?x=1',
+      '100.77.89.56#frag',
+      '100.77.89.56 ',
+      ' 100.77.89.56',
+      '100.77.89.56\r\n',
+      '100.77.89.56\u0000',
+      '',
+      null,
+      123,
+    ]) {
+      expect(validateTailnetTarget(host as never, 4001).allowed, String(host)).toBe(false);
+    }
+  });
+
+  it('validates ports as integers 1-65535', () => {
+    for (const port of [1, 4001, 65535, '4001']) {
+      expect(validateTailnetTarget('100.77.89.56', port).allowed, String(port)).toBe(true);
+    }
+    for (const port of [0, -1, 65536, 1.5, 'abc', null, undefined]) {
+      const r = validateTailnetTarget('100.77.89.56', port as never);
+      expect(r.allowed, String(port)).toBe(false);
+      expect(r.reason).toBe('invalid-port');
+    }
+  });
+});
+
+describe('pairing / allowlist', () => {
+  const peers = [
+    { ip: '100.77.89.56', dnsName: 'mac-studio.tailf91629.ts.net', hostname: 'mac-studio' },
+    { ip: '100.89.207.62', dnsName: 'tower.tailf91629.ts.net', hostname: 'tower' },
+  ];
+
+  it('requirePaired accepts matching IP / MagicDNS peers only', () => {
+    expect(validateTailnetTarget('100.77.89.56', 4001, { requirePaired: true, peers }).allowed).toBe(true);
+    expect(validateTailnetTarget('mac-studio.tailf91629.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(true);
+    expect(validateTailnetTarget('100.64.0.1', 4001, { requirePaired: true, peers }).allowed).toBe(false);
+    expect(validateTailnetTarget('unknown.tailf91629.ts.net', 4001, { requirePaired: true, peers }).allowed).toBe(false);
+  });
+
+  it('explicit allowlist restricts otherwise-valid tailnet targets', () => {
+    expect(validateTailnetTarget('100.77.89.56', 4001, { allowlist: ['100.77.89.56'] }).allowed).toBe(true);
+    const r = validateTailnetTarget('100.89.207.62', 4001, { allowlist: ['100.77.89.56'] });
+    expect(r.allowed).toBe(false);
+    expect(r.reason).toBe('not-in-allowlist');
+  });
+});
