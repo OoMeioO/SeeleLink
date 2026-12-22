@@ -197,7 +197,6 @@ const WEB_BRIDGE_DENIED_ACTIONS = new Set([
 // Read-only, non-secret MCP config actions that browser settings may call.
 const WEB_BRIDGE_ALLOWED_MCP_READONLY = new Set([
   'mcpApi:getConfig',
-  'mcpApi:findAvailablePort',
 ]);
 
 // Actions restricted to local callers on every channel.
@@ -229,6 +228,7 @@ const CONNECTION_SCOPED_ACTIONS = new Set([
   'ftp:delete',
   'ftp:upload',
   'ftp:download',
+  'ftp:cancel',
   'ftp:disconnect',
   'android:disconnect',
   'android:screenshot',

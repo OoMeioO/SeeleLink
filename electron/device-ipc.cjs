@@ -44,10 +44,24 @@ function formatUrlHost(host) {
  * Normalize per-request/global TLS option. Accepts boolean or an options
  * object ({ ca, cert, key, rejectUnauthorized, servername, minVersion }).
  */
+function normalizeDeviceTlsOption(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'string') {
+    const v = value.trim().toLowerCase();
+    if (v === 'true') return true;
+    if (v === 'false') return false;
+    // Unknown strings are not treated as truthy TLS config; fail closed to plain
+    // HTTP unless the operator explicitly configures true/object.
+    return false;
+  }
+  if (value && typeof value === 'object') return value;
+  return false;
+}
+
 function resolveDeviceTlsOption(params, tlsProvider) {
-  if (params && params.tls !== undefined) return params.tls;
+  if (params && params.tls !== undefined) return normalizeDeviceTlsOption(params.tls);
   if (typeof tlsProvider === 'function') {
-    try { return tlsProvider(); } catch { /* ignore */ }
+    try { return normalizeDeviceTlsOption(tlsProvider()); } catch { /* ignore */ }
   }
   return false;
 }

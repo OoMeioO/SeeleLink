@@ -350,8 +350,8 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   // 取消一个正在下载的任务(后端会关闭该下载自己的连接并清理 .part)
   const cancelTransfer = useCallback(async (id: string) => {
     setTransfers(prev => prev.map(t => (t.id === id ? { ...t, cancelling: true } : t)));
-    try { await window.electronAPI.ftpCancel?.(id); } catch (e) { /* ignore */ }
-  }, []);
+    try { await window.electronAPI.ftpCancel?.(id, connId); } catch (e) { /* ignore */ }
+  }, [connId]);
 
   const removeTransfer = useCallback((id: string) => {
     setTransfers(prev => prev.filter(t => t.id !== id));

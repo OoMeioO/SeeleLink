@@ -49,6 +49,12 @@ function classifyLanForbiddenIPv4(ip) {
   return null;
 }
 
+const FORBIDDEN_LAN_HOSTNAMES = new Set(['metadata', 'metadata.google.internal', 'metadata.azure.internal']);
+
+function isForbiddenLanHostname(lower) {
+  return lower === 'localhost' || lower.endsWith('.localhost') || FORBIDDEN_LAN_HOSTNAMES.has(lower);
+}
+
 function isValidHostname(host) {
   if (typeof host !== 'string' || !host || host.length > 253) return false;
   if (host.includes('://') || /[/\\?#@\s\u0000-\u001f\u007f]/.test(host)) return false;
@@ -87,6 +93,9 @@ function validateLanAllowlistEntry(host) {
   }
   if (family === 6) return { ok: false, error: `IPv6 LAN targets are not supported: ${h}` };
   if (!isValidHostname(h)) return { ok: false, error: `invalid host: ${h}` };
+  if (isForbiddenLanHostname(h.toLowerCase())) {
+    return { ok: false, error: `target host rejected: ${h}` };
+  }
   return { ok: true, host: h, normalized: h.toLowerCase() };
 }
 
@@ -147,6 +156,10 @@ async function resolveLanDeviceTarget(host, port, options = {}) {
   }
   if (!isValidHostname(h)) {
     return { allowed: false, reason: 'invalid-host', error: `invalid host: ${h}`, host: null, port: Number(port), connectHost: null };
+  }
+  if (isForbiddenLanHostname(lower)) {
+    const reason = lower === 'localhost' || lower.endsWith('.localhost') ? 'loopback' : 'cloud-metadata';
+    return { allowed: false, reason, error: `target host rejected (${reason}): ${h}`, host: null, port: Number(port), connectHost: null };
   }
 
   // Hostname: resolve once and require every resolved address to be private LAN.

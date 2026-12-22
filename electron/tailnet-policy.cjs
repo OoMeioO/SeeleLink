@@ -32,6 +32,33 @@ tailnetV4Block.addSubnet('100.64.0.0', 10, 'ipv4');
 const tailnetV6Block = new net.BlockList();
 tailnetV6Block.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
 
+function stripBrackets(host) {
+  const h = String(host || '').trim();
+  if (h.startsWith('[') && h.endsWith(']')) return h.slice(1, -1);
+  return h;
+}
+
+/** Canonical compressed lowercase IPv6 form (R2-06). */
+function normalizeIPv6(host) {
+  const bare = stripBrackets(host);
+  if (net.isIP(bare) !== 6) return bare;
+  try {
+    return new URL(`http://[${bare}]/`).hostname.replace(/^\[|\]$/g, '');
+  } catch (e) {
+    return bare.toLowerCase();
+  }
+}
+
+/** Canonical form for IP comparison: IPv6 compressed/lowercase, IPv4 as-is,
+ *  hostnames lowercased. Used for allowlist/peer/DNS-pin comparisons. */
+function canonicalizeHost(host) {
+  const raw = stripBrackets(host);
+  const family = net.isIP(raw);
+  if (family === 6) return normalizeIPv6(raw);
+  if (family === 4) return raw;
+  return raw.toLowerCase();
+}
+
 function normalizeHostInput(host) {
   if (typeof host !== 'string') return { ok: false, reason: 'invalid-host', error: 'host must be a string' };
   if (host.length === 0) return { ok: false, reason: 'invalid-host', error: 'host required' };
@@ -61,7 +88,7 @@ function isTailnetIPv4(host) {
 }
 
 function isTailnetIPv6(host) {
-  const bare = String(host || '').replace(/^\[|\]$/g, '');
+  const bare = normalizeIPv6(host);
   if (net.isIP(bare) !== 6) return false;
   try { return tailnetV6Block.check(bare, 'ipv6'); } catch (e) { return false; }
 }
@@ -105,16 +132,26 @@ function classifyForbiddenIPv4(host) {
 }
 
 function classifyForbiddenIPv6(host) {
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  const bare = normalizeIPv6(host);
   if (net.isIP(bare) !== 6) return null;
-  const lower = bare.toLowerCase();
-  if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') return 'loopback';
+  const lower = bare;
+  if (lower === '::1') return 'loopback';
   if (lower === '::') return 'unspecified';
   if (CLOUD_METADATA_V6.has(lower)) return 'cloud-metadata';
   if (/^fe[89ab][0-9a-f]:/.test(lower)) return 'link-local';
   if (/^ff[0-9a-f]{2}:/.test(lower)) return 'multicast';
   if (isTailnetIPv6(bare)) return null;
   return 'non-tailnet-ipv6';
+}
+
+function peerMatchesAddress(peer, address) {
+  const target = canonicalizeHost(address);
+  if (!target) return false;
+  if (typeof peer.ip === 'string' && peer.ip.trim() && canonicalizeHost(peer.ip) === target) return true;
+  if (Array.isArray(peer.addresses)) {
+    return peer.addresses.some((a) => typeof a === 'string' && a.trim() && canonicalizeHost(a) === target);
+  }
+  return false;
 }
 
 function isValidPort(port) {
@@ -148,9 +185,9 @@ function validateTailnetTarget(host, port, options = {}) {
   const bareIp = h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h;
 
   const allowlist = Array.isArray(options.allowlist)
-    ? options.allowlist.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+    ? options.allowlist.map((x) => canonicalizeHost(String(x || '').trim())).filter(Boolean)
     : [];
-  const inAllowlist = (candidate) => allowlist.length === 0 || allowlist.includes(candidate);
+  const inAllowlist = (candidate) => allowlist.length === 0 || allowlist.includes(canonicalizeHost(candidate));
   const peers = Array.isArray(options.peers) ? options.peers.filter(Boolean) : [];
   const requirePaired = options.requirePaired === true || options.requirePeer === true;
   const findPeer = (predicate) => peers.find(predicate);
@@ -164,11 +201,11 @@ function validateTailnetTarget(host, port, options = {}) {
     if (!isTailnetIPv4(bareIp)) {
       return { allowed: false, reason: 'non-tailnet-public', error: `target address is not in 100.64.0.0/10: ${h}`, host: null, port: portNum };
     }
-    if (!inAllowlist(bareIp) && !inAllowlist(lower)) {
+    if (!inAllowlist(bareIp)) {
       return { allowed: false, reason: 'not-in-allowlist', error: `target is not in the allowlist: ${h}`, host: null, port: portNum };
     }
     if (requirePaired) {
-      const peer = findPeer((p) => p.ip === bareIp || (Array.isArray(p.addresses) && p.addresses.includes(bareIp)));
+      const peer = findPeer((p) => peerMatchesAddress(p, bareIp));
       if (!peer) {
         return { allowed: false, reason: 'unpaired-peer', error: `target is not a paired/verified tailnet peer: ${h}`, host: null, port: portNum };
       }
@@ -178,7 +215,8 @@ function validateTailnetTarget(host, port, options = {}) {
   }
 
   if (family === 6) {
-    const forbidden = classifyForbiddenIPv6(bareIp);
+    const ipv6 = normalizeIPv6(bareIp);
+    const forbidden = classifyForbiddenIPv6(ipv6);
     if (forbidden) {
       return {
         allowed: false,
@@ -188,7 +226,7 @@ function validateTailnetTarget(host, port, options = {}) {
         port: portNum,
       };
     }
-    if (!isTailnetIPv6(bareIp)) {
+    if (!isTailnetIPv6(ipv6)) {
       return {
         allowed: false,
         reason: 'non-tailnet-ipv6',
@@ -197,22 +235,22 @@ function validateTailnetTarget(host, port, options = {}) {
         port: portNum,
       };
     }
-    if (!inAllowlist(bareIp) && !inAllowlist(lower)) {
+    if (!inAllowlist(ipv6)) {
       return { allowed: false, reason: 'not-in-allowlist', error: `target is not in the allowlist: ${h}`, host: null, port: portNum };
     }
     if (requirePaired) {
-      const peer = findPeer((p) => p.ip === bareIp || (Array.isArray(p.addresses) && p.addresses.includes(bareIp)));
+      const peer = findPeer((p) => peerMatchesAddress(p, ipv6));
       if (!peer) {
         return { allowed: false, reason: 'unpaired-peer', error: `target is not a paired/verified tailnet peer: ${h}`, host: null, port: portNum };
       }
       return {
-        allowed: true, reason: null, error: null, host: bareIp, port: portNum,
-        kind: 'tailnet-ipv6', endpoint: `[${bareIp}]:${portNum}`, peer,
+        allowed: true, reason: null, error: null, host: ipv6, port: portNum,
+        kind: 'tailnet-ipv6', endpoint: `[${ipv6}]:${portNum}`, peer,
       };
     }
     return {
-      allowed: true, reason: null, error: null, host: bareIp, port: portNum,
-      kind: 'tailnet-ipv6', endpoint: `[${bareIp}]:${portNum}`,
+      allowed: true, reason: null, error: null, host: ipv6, port: portNum,
+      kind: 'tailnet-ipv6', endpoint: `[${ipv6}]:${portNum}`,
     };
   }
 
@@ -228,7 +266,7 @@ function validateTailnetTarget(host, port, options = {}) {
   if (!isMagicDnsHost(lower)) {
     return { allowed: false, reason: 'non-tailnet-hostname', error: `only MagicDNS *.ts.net hosts are allowed: ${h}`, host: null, port: portNum };
   }
-  if (!inAllowlist(lower) && !inAllowlist(h)) {
+  if (!inAllowlist(lower)) {
     return { allowed: false, reason: 'not-in-allowlist', error: `target is not in the allowlist: ${h}`, host: null, port: portNum };
   }
   if (requirePaired) {
@@ -309,7 +347,9 @@ async function resolveTailnetTarget(host, port, options = {}) {
         connectHost: null,
       };
     }
-    resolved.push(addr);
+    // R2-06: store canonical form so expanded/uppercase DNS answers compare
+    // equal to compressed peer/allowlist entries.
+    resolved.push(check.host || canonicalizeHost(addr));
   }
   let pinned = resolved.find((addr) => net.isIP(addr) === 4) || resolved[0];
   if (base.peer) {
@@ -318,11 +358,11 @@ async function resolveTailnetTarget(host, port, options = {}) {
     // must be rejected rather than accepting any tailnet IP.
     const allowedPeerIps = [];
     if (typeof base.peer.ip === 'string' && base.peer.ip.trim()) {
-      allowedPeerIps.push(base.peer.ip.trim().replace(/^\[|\]$/g, ''));
+      allowedPeerIps.push(canonicalizeHost(base.peer.ip));
     }
     if (Array.isArray(base.peer.addresses)) {
       for (const a of base.peer.addresses) {
-        if (typeof a === 'string' && a.trim()) allowedPeerIps.push(a.trim().replace(/^\[|\]$/g, ''));
+        if (typeof a === 'string' && a.trim()) allowedPeerIps.push(canonicalizeHost(a));
       }
     }
     if (allowedPeerIps.length === 0) {
@@ -335,7 +375,7 @@ async function resolveTailnetTarget(host, port, options = {}) {
         connectHost: null,
       };
     }
-    const matched = allowedPeerIps.find((ip) => resolved.includes(ip));
+    const matched = allowedPeerIps.find((ip) => ip && resolved.includes(ip));
     if (!matched) {
       return {
         allowed: false,
@@ -354,6 +394,8 @@ async function resolveTailnetTarget(host, port, options = {}) {
 module.exports = {
   CLOUD_METADATA_V4,
   CLOUD_METADATA_V6,
+  normalizeIPv6,
+  canonicalizeHost,
   isTailnetIPv4,
   isTailnetIPv6,
   isMagicDnsHost,

@@ -92,6 +92,40 @@ describe('redactText (D-01 sink redaction)', () => {
     expect(nested2).not.toContain(SENTINEL);
   });
 
+  it('redacts R3 prefixed nested objects/arrays, deep escaped JSON, Unicode keys and headers', () => {
+    const iso = '2026-12-22T12:00:00.000Z';
+    const cases = [
+      `log: {"data":{"nested":"${SENTINEL}"}}`,
+      `log: {"payload":{"nested":"${SENTINEL}"}}`,
+      `log: {"transcript":{"nested":"${SENTINEL}"}}`,
+      `log: {"data":["${SENTINEL}"]}`,
+      `log: {"payload":[{"deep":"${SENTINEL}"}]}`,
+      iso + ' ' + formatLogArgs(['[exec:adb] args:', JSON.stringify({ data: { nested: SENTINEL } })]),
+      `log: {\\"data\\":\\"${SENTINEL}\\"}`,
+      `log: {\\\\"data\\\\":\\\\"${SENTINEL}\\\\\\"}`,
+      `log: {\\"data\\":{\\"nested\\":\\"${SENTINEL}\\"}}`,
+      `log: ${JSON.stringify(JSON.stringify(JSON.stringify({ data: SENTINEL })))}`,
+      `log: {"da\\u0074a":"${SENTINEL}"}`,
+      `prefix {"da\\u0074a":"${SENTINEL}"}`,
+      `prefix {"data":{"da\\u0074a":"${SENTINEL}"}}`,
+      `Cookie: session=${SENTINEL}`,
+      `Set-Cookie: session=${SENTINEL}; HttpOnly; Path=/`,
+      `credentials=${SENTINEL}`,
+      `credential: ${SENTINEL}`,
+      `log: {" data ":"${SENTINEL}"}`,
+    ];
+    for (const s of cases) {
+      const out = redactText(s);
+      expect(out, s).not.toContain(SENTINEL);
+    }
+    // 6 layers of stringified JSON through formatMcpToolCall.
+    let deep: unknown = { data: SENTINEL };
+    for (let i = 0; i < 6; i++) deep = JSON.stringify(deep);
+    expect(formatMcpToolCall('x', { foo: deep })).not.toContain(SENTINEL);
+    expect(redactText(JSON.stringify({ a: JSON.stringify({ data: { nested: SENTINEL } }) }))).not.toContain(SENTINEL);
+    expect(redactText(JSON.stringify({ a: JSON.stringify([{ data: SENTINEL }]) }))).not.toContain(SENTINEL);
+  });
+
   it('redacts PEM private key blocks', () => {
     const pem = `-----BEGIN RSA PRIVATE KEY-----\n${SENTINEL}\n-----END RSA PRIVATE KEY-----`;
     const out = redactText(`key: ${pem}`);
