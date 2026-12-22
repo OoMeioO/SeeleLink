@@ -18,6 +18,8 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 >
 > **网络串口目标策略**：`serial:connect` 支持可选 `transport`（默认 `local`，旧 payload 兼容）；`transport:'tcp'` 使用 `host` + `tcpPort`（或 `port:'host:port'`），目标仅允许 tailnet（`100.64.0.0/10` 或 MagicDNS `*.ts.net`），拒绝回环/link-local/云元数据/私网 LAN/公网地址；不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers`。
 >
+> **Device Agent 传输（阶段 2）**：`transport:'agent'` 走修复后的 Device Agent 协议：`GET /api/status` 握手 + WS `/ws`（`Authorization: Bearer` header，禁止 query token），8N1 + 显式 `baudRate`，可选 `device`（默认取 Agent 上报的第一个 allowlist 串口）。支持 WS ping/pong 心跳、超时、指数退避+抖动重连（默认最多 10 次，`reconnect:false` 关闭）、二进制帧、单帧/单次写/待确认写/背压上限；状态机 `idle → connecting → ready → reconnecting → closed/error`，通过 `serial:status` / `serial:state` 与事件 `serial:state:<connId>` 暴露。token 从 OS 密钥库读取（或请求内临时提供），绝不进 URL/日志/响应。默认明文（依赖 tailnet WireGuard）；可选 `tls:true`（https/wss，默认校验证书）。`device` 可填 `/dev/serial/by-id/...` 别名：客户端以 Agent 在 `device:serial:open` 返回的真实设备路径（realpath）过滤 RX 并暴露为 `device`（原请求路径在 `requestedDevice`），重连仍按请求别名重新打开；`serial:closed`（空闲/TTL 到期、热拔、读线程异常）会触发自动重连并重新 `device:serial:open`，异步写失败会反映到 `serial:send`/`serial:execute` 的返回。
+>
 > **凭据与日志（A-03 / D-01 / D-02）**：连接密码、WebBridge/MCP token、设备 token 由 Electron `safeStorage`（Keychain/DPAPI/libsecret）加密为 `safe:v1:` blob 存入 `config.yaml`（文件 `0600`、目录 `0700`）；密钥库不可用时明确报错，不回退明文。通用配置/连接查询只返回 `hasToken/tokenSet/hasPassword`；`mcpApi:getCopyConfig` 为显式一次性 reveal 且 TCP 拒绝。日志 sink 统一脱敏；会话日志默认只记元数据与字节长度（`log.transcript:false`），显式开启后写脱敏内容并受 `retentionDays` 限制；日志文件 `0600`、目录 `0700`。
 
 **协议：** TCP JSON，每行一个 JSON 对象（换行终止）

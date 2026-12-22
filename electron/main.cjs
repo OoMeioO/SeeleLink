@@ -2556,6 +2556,7 @@ function serialTransportStatusFields(status) {
     host: t.host || null,
     tcpPort: t.port != null ? t.port : null,
     device: t.device || null,
+    requestedDevice: t.requestedDevice || null,
     baudRate: t.baudRate != null ? t.baudRate : null,
     state: t.state || 'idle',
     isOpen: !!t.isOpen,
@@ -2577,6 +2578,7 @@ function serialConnectionStatus(info) {
       host: info && info.host,
       port: info && info.tcpPort,
       device: info && info.device,
+      requestedDevice: info && info.requestedDevice,
       baudRate: info && info.baudRate,
       state: info && info.port && info.port.isOpen ? 'ready' : (info && info.state) || 'idle',
       isOpen: !!(info && info.port && info.port.isOpen),
@@ -2592,6 +2594,7 @@ function serialConnectionStatus(info) {
     host: fields.host || info.host || null,
     tcpPort: fields.tcpPort != null ? fields.tcpPort : (info.tcpPort || null),
     device: fields.device || info.device || null,
+    requestedDevice: fields.requestedDevice || info.requestedDevice || null,
     baudRate: info.baudRate,
     state: fields.state,
     isOpen: !!(info.port && info.port.isOpen),
@@ -2601,6 +2604,33 @@ function serialConnectionStatus(info) {
     nextRetryMs: fields.nextRetryMs,
     lastError: fields.lastError,
   };
+}
+
+/**
+ * Write to a serial connection (sync local path, awaitable network path).
+ * P2-MED-04: network transports use writeAsync so Agent rejection / socket
+ * write errors are reflected in the IPC/Control/WebBridge/MCP response.
+ */
+async function writeSerialData(connId, data) {
+  const info = serialConnections.get(connId);
+  if (!info || !info.port) return { ok: false, error: 'not connected', code: 'NOT_CONNECTED' };
+  if (!info.port.isOpen) return { ok: false, error: 'not connected', code: 'NOT_CONNECTED' };
+  const payload = encodeSerialOutbound(connId, data);
+  try {
+    if (typeof info.port.writeAsync === 'function') {
+      await info.port.writeAsync(payload);
+    } else {
+      info.port.write(payload);
+    }
+    if (info.logId) writeSessionLog(info.logId, 'send', data);
+    return { ok: true };
+  } catch (e) {
+    return {
+      ok: false,
+      error: (e && e.message) || String(e),
+      code: (e && e.code) || 'WRITE_FAILED',
+    };
+  }
 }
 
 /** R2-02: Device Agent policy = tailnet policy + explicit LAN opt-in allowlist. */
@@ -2724,6 +2754,7 @@ function connectNetSerial(connId, request, opts = {}) {
     port: transport, portPath, portKey, connId, baudRate: request.baudRate, logId,
     transport: transportKind, shared: false, hub, generation: hub.generation,
     host: request.host, tcpPort: request.tcpPort, device: request.device || null,
+    requestedDevice: request.device || null,
     state: 'connecting', lastState: 'connecting', lastError: null,
   };
   addHubSession(hub, info);
@@ -4669,13 +4700,14 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         releaseWebBridgeOwnership(connId);
         return r;
       }
-      case 'serial:execute':
-        const serialConn = serialConnections.get(connId);
-        if (serialConn && serialConn.port && serialConn.port.isOpen) {
-          serialConn.port.write(encodeSerialOutbound(connId, rest.data));
-          return 'executed';
+      case 'serial:execute': {
+        const res = await writeSerialData(connId, rest.data);
+        if (!res.ok) {
+          if (res.code === 'NOT_CONNECTED') return 'not connected';
+          return { ok: false, error: res.error, code: res.code };
         }
-        return 'not connected';
+        return 'executed';
+      }
 
       // WebSocket
       case 'ws:connect': {
@@ -6905,16 +6937,12 @@ async function startMcpServer(cfg) {
           }
 
           case 'serial_send': {
-            const conn = serialConnections.get(args.id);
-            if (!conn || !conn.port || !conn.port.isOpen) return { content: [{ type: 'text', text: 'not connected' }], isError: true };
             const data = args.newline ? args.data + '\r\n' : args.data;
-            try {
-              conn.port.write(encodeSerialOutbound(args.id, data));
-              if (conn.logId) writeSessionLog(conn.logId, 'send', data);
-              return { content: [{ type: 'text', text: 'sent' }] };
-            } catch (e) {
-              return { content: [{ type: 'text', text: e.message }], isError: true };
+            const res = await writeSerialData(args.id, data);
+            if (!res.ok) {
+              return { content: [{ type: 'text', text: res.code === 'NOT_CONNECTED' ? 'not connected' : res.error }], isError: true };
             }
+            return { content: [{ type: 'text', text: 'sent' }] };
           }
 
           case 'serial_disconnect': {
@@ -8646,19 +8674,9 @@ async function handleControlCommand(req, context = {}) {
         [connId, data] = args;
       }
       if (!connId) return { ok: false, error: 'connId required' };
-      for (const [, info] of serialConnections) {
-        if (info.connId === connId) {
-          if (!info.port || !info.port.isOpen) return { ok: false, error: 'not connected' };
-          try {
-            info.port.write(encodeSerialOutbound(connId, data));
-            if (info.logId) writeSessionLog(info.logId, 'send', data);
-            return { ok: true, connId, sent: data };
-          } catch (e) {
-            return { ok: false, error: e.message, code: e.code || 'WRITE_FAILED' };
-          }
-        }
-      }
-      return { ok: false, error: 'not connected' };
+      const res = await writeSerialData(connId, data);
+      if (!res.ok) return { ok: false, error: res.error, code: res.code };
+      return { ok: true, connId, sent: data };
     }
 
     // 读取某连接最近输出(环形缓冲尾部),供 AI 执行命令后取回结果
@@ -9721,10 +9739,12 @@ async function handleControlCommand(req, context = {}) {
       if (!arg || typeof arg !== 'object' || Array.isArray(arg)) {
         arg = { connId: args[0], data: args[1] };
       }
-      const info = serialConnections.get(arg.connId);
-      if (!info || !info.port || !info.port.isOpen) return 'not connected';
-      try { info.port.write(encodeSerialOutbound(arg.connId, arg.data)); return 'sent'; }
-      catch (e) { return 'error: ' + e.message; }
+      const res = await writeSerialData(arg.connId, arg.data);
+      if (!res.ok) {
+        if (res.code === 'NOT_CONNECTED') return 'not connected';
+        return { ok: false, error: res.error, code: res.code };
+      }
+      return 'sent';
     }
     case 'ssh:execute': {
       const arg = args[0] && typeof args[0] === 'object' ? args[0] : {};
@@ -10072,18 +10092,14 @@ ipcMain.handle('serial:detectBaud', async (event, params) => {
 
 ipcMain.handle('serial:execute', async (event, { connId, data }) => {
   log('Serial execute for', connId, 'bytes:', Buffer.byteLength(String(data ?? ''), 'utf8'));
-  const conn = serialConnections.get(connId);
-  if (!conn || !conn.port || !conn.port.isOpen) return 'not connected';
-  try {
-    conn.port.write(encodeSerialOutbound(connId, data));
-    if (conn.logId) writeSessionLog(conn.logId, 'send', data);
-    log('Serial execute: written ok');
-    return 'executed';
+  const res = await writeSerialData(connId, data);
+  if (!res.ok) {
+    if (res.code === 'NOT_CONNECTED') return 'not connected';
+    log('Serial execute error:', res.error);
+    return 'error: ' + res.error;
   }
-  catch (e) {
-    log('Serial execute error:', e.message);
-    return 'error: ' + e.message;
-  }
+  log('Serial execute: written ok');
+  return 'executed';
 });
 
 ipcMain.handle('serial:disconnect', async (event, connId) => {

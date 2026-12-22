@@ -32,6 +32,7 @@
 const http = require('http');
 const https = require('https');
 const net = require('net');
+const path = require('path');
 const { EventEmitter } = require('events');
 const { validateTailnetTarget, resolveTailnetTarget } = require('./tailnet-policy.cjs');
 const { redactText } = require('./log-redact.cjs');
@@ -464,6 +465,21 @@ function toBuffer(data) {
   return Buffer.from(String(data), 'utf8');
 }
 
+/** Compare two POSIX device paths (agent host paths; no local fs realpath). */
+function sameDevicePath(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const norm = (value) => {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    let out = path.posix.normalize(trimmed.replace(/\/+/g, '/'));
+    if (out.length > 1 && out.endsWith('/')) out = out.slice(0, -1);
+    return out;
+  };
+  const na = norm(a);
+  const nb = norm(b);
+  return !!na && na === nb;
+}
+
 /**
  * Device Agent serial transport (HTTP/WS 9400 equivalent protocol).
  */
@@ -520,7 +536,13 @@ function createDeviceAgentTransport(options = {}) {
   let socketGeneration = 0;
   let socketReady = false;
   let resolveTargetResult = null;
+  // requestedDevice is the user path (may be a /dev/serial/by-id alias);
+  // currentDevice is the real path reported by the Agent after open.
+  let requestedDevice = deviceOption;
   let currentDevice = deviceOption;
+  let negotiatingDevice = false;
+  let earlyData = [];
+  let earlyDataBytes = 0;
   let helloResult = null;
   let lastError = null;
   let attempt = 0;
@@ -537,6 +559,45 @@ function createDeviceAgentTransport(options = {}) {
   let pendingWrites = 0;
   const pending = new Map(); // id -> { resolve, reject, timer, cmd }
 
+  function emitSerialData(buf) {
+    if (buf.length > 0 && emitter.listenerCount('data') > 0) emitter.emit('data', buf);
+  }
+
+  function clearEarlyData() {
+    earlyData = [];
+    earlyDataBytes = 0;
+  }
+
+  function bufferEarlyData(dev, buf) {
+    // A serial:data frame can race ahead of the device:serial:open reply
+    // (Agent starts the reader before the reply is queued). Buffer bounded
+    // frames until the Agent-reported realpath is known, then filter/flush.
+    const maxFrames = 64;
+    if (earlyData.length >= maxFrames) {
+      const dropped = earlyData.shift();
+      if (dropped) earlyDataBytes = Math.max(0, earlyDataBytes - dropped.buf.length);
+    }
+    if (earlyDataBytes + buf.length > limits.maxFrameBytes) return;
+    earlyData.push({ dev, buf });
+    earlyDataBytes += buf.length;
+  }
+
+  function flushEarlyData() {
+    const frames = earlyData;
+    earlyData = [];
+    earlyDataBytes = 0;
+    for (const frame of frames) {
+      if (!frame.dev || deviceMatches(frame.dev)) emitSerialData(frame.buf);
+    }
+  }
+
+  function deviceMatches(dev) {
+    if (typeof dev !== 'string' || !dev.trim()) return true;
+    if (currentDevice && sameDevicePath(dev, currentDevice)) return true;
+    if (requestedDevice && sameDevicePath(dev, requestedDevice)) return true;
+    return !currentDevice && !requestedDevice;
+  }
+
   function getStatus() {
     return {
       transport: 'agent',
@@ -545,6 +606,7 @@ function createDeviceAgentTransport(options = {}) {
       host: check.host,
       port,
       device: currentDevice || null,
+      requestedDevice: requestedDevice || null,
       baudRate,
       isOpen: state === NET_SERIAL_STATES.READY && !!ws && ws.readyState === 1,
       attempt,
@@ -713,7 +775,9 @@ function createDeviceAgentTransport(options = {}) {
       return;
     }
     if (msg.type === 'serial:data') {
-      if (currentDevice && typeof msg.dev === 'string' && msg.dev && msg.dev !== currentDevice) {
+      const dev = typeof msg.dev === 'string' ? msg.dev : '';
+      const mismatch = !!dev && !deviceMatches(dev);
+      if (mismatch && !negotiatingDevice) {
         return; // stale event from a previous session/device
       }
       const buf = decodeBase64Strict(msg.data, limits.maxFrameBytes);
@@ -721,7 +785,18 @@ function createDeviceAgentTransport(options = {}) {
         protocolFailure(gen, 'invalid or oversized serial:data frame');
         return;
       }
-      if (buf.length > 0 && emitter.listenerCount('data') > 0) emitter.emit('data', buf);
+      if (mismatch) {
+        bufferEarlyData(dev, buf);
+        return;
+      }
+      emitSerialData(buf);
+      return;
+    }
+    if (msg.type === 'serial:closed') {
+      const dev = typeof msg.dev === 'string' ? msg.dev : '';
+      if (dev && !deviceMatches(dev) && !negotiatingDevice) return; // stale close from another session/device
+      const reason = typeof msg.reason === 'string' && msg.reason ? scrubSecrets(msg.reason, secrets) : 'serial port closed';
+      handleDisconnect(gen, structuredError('SERIAL_CLOSED', `agent closed serial port (${reason})`, { retryable: true }));
       return;
     }
     if (msg.id !== undefined && msg.id !== null && pending.has(String(msg.id))) {
@@ -734,6 +809,8 @@ function createDeviceAgentTransport(options = {}) {
   function cleanupSocket() {
     stopHeartbeat();
     socketReady = false;
+    negotiatingDevice = false;
+    clearEarlyData();
     const old = ws;
     ws = null;
     if (old) {
@@ -975,7 +1052,7 @@ function createDeviceAgentTransport(options = {}) {
     }
 
     // 4) Resolve remote serial device (explicit or first port reported by agent).
-    if (!currentDevice) {
+    if (!requestedDevice && !currentDevice) {
       const ports = (helloResult && helloResult.caps && helloResult.caps.serial && Array.isArray(helloResult.caps.serial.ports))
         ? helloResult.caps.serial.ports
         : (statusPayload && statusPayload.caps && statusPayload.caps.serial && Array.isArray(statusPayload.caps.serial.ports)
@@ -989,21 +1066,82 @@ function createDeviceAgentTransport(options = {}) {
       if (!normalized.ok) {
         throw structuredError('PROTOCOL_ERROR', 'agent reported an invalid serial device path', { retryable: false });
       }
+      requestedDevice = normalized.device;
       currentDevice = normalized.device;
     }
 
     // 5) Open the remote serial port on this WS client (ownership is tied to
     //    the WS connection, released automatically by the agent on close).
+    //    Reconnect re-opens the user-requested path (so a /dev/serial/by-id
+    //    alias can follow a re-plugged device) and then adopts the real path
+    //    returned by the Agent for RX filtering / status (P2-BLK-01).
+    const openDevice = requestedDevice || currentDevice;
+    negotiatingDevice = true;
+    clearEarlyData();
+    let openResult;
     try {
-      await sendCommand('device:serial:open', { device: currentDevice, baud: baudRate }, timeouts.requestMs);
+      openResult = await sendCommand('device:serial:open', { device: openDevice, baud: baudRate }, timeouts.requestMs);
     } catch (e) {
+      negotiatingDevice = false;
+      clearEarlyData();
       const structured = classifyNetSerialError(e, { code: 'SERIAL_OPEN_FAILED', secrets });
       if (structured.code === 'AGENT_ERROR') {
-        const retryable = /busy|already open|owned by another|in use|temporar/i.test(structured.message);
-        throw structuredError('SERIAL_OPEN_FAILED', structured.message, { retryable });
+        const nonRetryable = /not in the allowlist|invalid serial device|unsupported baud|path traversal|not a tty|invalid baud/i.test(structured.message);
+        throw structuredError('SERIAL_OPEN_FAILED', structured.message, { retryable: !nonRetryable });
       }
       throw structured;
     }
+    const reportedDevice = openResult && typeof openResult === 'object' && typeof openResult.device === 'string'
+      ? openResult.device
+      : null;
+    if (reportedDevice) {
+      const normalized = normalizeRemoteSerialDevice(reportedDevice);
+      if (!normalized.ok) {
+        negotiatingDevice = false;
+        clearEarlyData();
+        throw structuredError('PROTOCOL_ERROR', 'agent reported an invalid serial device path', { retryable: false });
+      }
+      currentDevice = normalized.device;
+    } else if (!currentDevice) {
+      currentDevice = openDevice;
+    }
+    negotiatingDevice = false;
+    flushEarlyData();
+  }
+
+  function isSessionLostAgentError(message) {
+    return /serial port not open|port is not open|not open|owned by another|closed during write|device disconnected|no such device|input\/output error/i.test(String(message || ''));
+  }
+
+  function startWrite(data) {
+    if (state !== NET_SERIAL_STATES.READY || !ws || ws.readyState !== 1) {
+      throw structuredError('NOT_CONNECTED', 'agent serial transport is not ready', { retryable: true });
+    }
+    const buf = toBuffer(data);
+    if (buf.length === 0) return Promise.resolve();
+    if (buf.length > limits.maxWriteBytes) {
+      throw structuredError('PAYLOAD_TOO_LARGE', `serial write exceeds ${limits.maxWriteBytes} bytes`, { retryable: false });
+    }
+    const buffered = typeof ws.bufferedAmount === 'number' ? ws.bufferedAmount : 0;
+    if (pendingWrites >= limits.maxPendingWrites || buffered > limits.maxBufferedBytes) {
+      throw structuredError('BACKPRESSURE', 'agent connection is backpressured; retry later', { retryable: true });
+    }
+    const gen = socketGeneration;
+    pendingWrites += 1;
+    return sendCommand('device:serial:write', { data: buf.toString('base64') }, timeouts.writeTimeoutMs).then(
+      () => { pendingWrites = Math.max(0, pendingWrites - 1); },
+      (err) => {
+        pendingWrites = Math.max(0, pendingWrites - 1);
+        const structured = classifyNetSerialError(err, { code: 'WRITE_FAILED', secrets });
+        if (structured.code === 'AGENT_ERROR' && isSessionLostAgentError(structured.message)) {
+          // P2-BLK-02: an Agent session that vanished without a close event
+          // (idle/TTL/hot-unplug) is treated as a lost connection so the
+          // transport reconnects and re-opens the serial port.
+          handleDisconnect(gen, structuredError('SERIAL_CLOSED', structured.message, { retryable: true }));
+        }
+        throw structured;
+      },
+    );
   }
 
   const transport = {
@@ -1069,40 +1207,27 @@ function createDeviceAgentTransport(options = {}) {
     },
 
     write(data, cb) {
-      if (state !== NET_SERIAL_STATES.READY || !ws || ws.readyState !== 1) {
-        const err = structuredError('NOT_CONNECTED', 'agent serial transport is not ready', { retryable: true });
+      let promise;
+      try {
+        promise = startWrite(data);
+      } catch (err) {
         if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
         throw err;
       }
-      const buf = toBuffer(data);
-      if (buf.length === 0) {
-        if (typeof cb === 'function') { try { cb(null); } catch (e) { /* ignore */ } }
-        return true;
-      }
-      if (buf.length > limits.maxWriteBytes) {
-        const err = structuredError('PAYLOAD_TOO_LARGE', `serial write exceeds ${limits.maxWriteBytes} bytes`, { retryable: false });
-        if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
-        throw err;
-      }
-      const buffered = typeof ws.bufferedAmount === 'number' ? ws.bufferedAmount : 0;
-      if (pendingWrites >= limits.maxPendingWrites || buffered > limits.maxBufferedBytes) {
-        const err = structuredError('BACKPRESSURE', 'agent connection is backpressured; retry later', { retryable: true });
-        if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
-        throw err;
-      }
-      pendingWrites += 1;
-      sendCommand('device:serial:write', { data: buf.toString('base64') }, timeouts.writeTimeoutMs).then(
-        () => {
-          pendingWrites = Math.max(0, pendingWrites - 1);
-          if (typeof cb === 'function') { try { cb(null); } catch (e) { /* ignore */ } }
-        },
+      promise.then(
+        () => { if (typeof cb === 'function') { try { cb(null); } catch (e) { /* ignore */ } } },
         (err) => {
-          pendingWrites = Math.max(0, pendingWrites - 1);
           const structured = classifyNetSerialError(err, { code: 'WRITE_FAILED', secrets });
           if (typeof cb === 'function') { try { cb(structured); } catch (e) { /* ignore */ } }
-          else if (structured.code !== 'DISCONNECTED') emitError(structured);
+          else if (structured.code !== 'DISCONNECTED' && structured.code !== 'SERIAL_CLOSED') emitError(structured);
         },
       );
+      return true;
+    },
+
+    /** Awaitable write for API surfaces: resolves on Agent ack, rejects on failure. */
+    async writeAsync(data) {
+      await startWrite(data);
       return true;
     },
 
@@ -1170,5 +1295,6 @@ module.exports = {
   buildAgentConnectionConfig,
   agentHttpRequest,
   decodeBase64Strict,
+  sameDevicePath,
   createDeviceAgentTransport,
 };

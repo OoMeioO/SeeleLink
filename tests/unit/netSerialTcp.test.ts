@@ -30,6 +30,7 @@ class FakeSocket extends EventEmitter {
   ended = false;
   writableLength = 0;
   written: unknown[] = [];
+  writeError: any = null;
   constructor(public connectOk = true, autoConnect = true) {
     super();
     if (!autoConnect) return;
@@ -42,7 +43,7 @@ class FakeSocket extends EventEmitter {
   setKeepAlive() { /* noop */ }
   write(data: unknown, cb?: (err?: Error | null) => void) {
     this.written.push(data);
-    if (cb) cb(null);
+    if (cb) cb(this.writeError);
     return true;
   }
   end() { this.ended = true; this.destroy(); }
@@ -150,6 +151,21 @@ describe('createTcpSerialTransport — state machine and reconnect', () => {
     await waitFor(() => t.state === 'error');
     expect(errors.length).toBe(1);
     expect(closed).toEqual([true]);
+    await t.close();
+  });
+
+  it('writeAsync resolves on write callback and rejects on socket write error', async () => {
+    const sockets: FakeSocket[] = [];
+    const t = createTcpSerialTransport({
+      host: HOST, port: 4001,
+      connect: () => { const s = new FakeSocket(); sockets.push(s); return s; },
+      reconnect: false,
+    });
+    await t.open();
+    await expect(t.writeAsync('ok')).resolves.toBe(true);
+    expect(sockets[0].written).toEqual(['ok']);
+    sockets[0].writeError = Object.assign(new Error('EPIPE'), { code: 'EPIPE' });
+    await expect(t.writeAsync('fail')).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
     await t.close();
   });
 

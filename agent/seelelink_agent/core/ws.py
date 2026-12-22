@@ -10,6 +10,7 @@ length header.
 """
 
 import base64
+import collections
 import hashlib
 import socket
 import struct
@@ -25,6 +26,9 @@ OP_PING = 0x9
 OP_PONG = 0xA
 
 DEFAULT_MAX_FRAME_SIZE = 1024 * 1024
+DEFAULT_MAX_QUEUE_MESSAGES = 256
+DEFAULT_MAX_QUEUE_BYTES = 1024 * 1024
+CLOSE_FLUSH_TIMEOUT = 1.0
 
 
 def accept_key(key):
@@ -33,11 +37,28 @@ def accept_key(key):
 
 
 class WebSocket:
-    def __init__(self, sock, max_frame_size=DEFAULT_MAX_FRAME_SIZE):
+    def __init__(self, sock, max_frame_size=DEFAULT_MAX_FRAME_SIZE,
+                 max_queue_messages=DEFAULT_MAX_QUEUE_MESSAGES,
+                 max_queue_bytes=DEFAULT_MAX_QUEUE_BYTES):
         self.sock = sock
         self.max_frame_size = int(max_frame_size)
         self._send_lock = threading.Lock()
         self.closed = False
+        # P2-MED-03: bounded per-client outbound queue + sender thread so a
+        # slow reader can never block the serial read thread in sendall().
+        self._queue_cond = threading.Condition()
+        self._out_queue = collections.deque()
+        self._queued_bytes = 0
+        self._max_queue_messages = max(1, int(max_queue_messages))
+        self._max_queue_bytes = max(1, int(max_queue_bytes))
+        self._closing = False
+        self._sender_stop = False
+        self._socket_closed = False
+        self._closed_event = threading.Event()
+        self._sender_thread = threading.Thread(
+            target=self._sender_loop, name="ws-sender", daemon=True
+        )
+        self._sender_thread.start()
 
     # -- handshake ---------------------------------------------------------
     @staticmethod
@@ -118,38 +139,100 @@ class WebSocket:
             header += struct.pack(">Q", length)
         return bytes(header) + payload
 
-    def send(self, data, opcode=OP_TEXT):
-        if isinstance(data, str):
-            data = data.encode("utf-8")
-        if self.closed:
-            return
-        with self._send_lock:
-            try:
-                self.sock.sendall(self._frame(data, opcode))
-            except OSError:
-                self.closed = True
-
-    def send_text(self, text):
-        self.send(text, OP_TEXT)
-
-    def send_binary(self, data):
-        self.send(data, OP_BINARY)
-
-    def close(self, code=1000, reason=""):
-        if self.closed:
-            return
-        self.closed = True
-        payload = struct.pack(">H", int(code)) + reason.encode("utf-8")[:123]
+    def _sender_loop(self):
         try:
-            with self._send_lock:
-                self.sock.sendall(self._frame(payload, OP_CLOSE))
-        except OSError:
-            pass
+            while True:
+                with self._queue_cond:
+                    while (not self._out_queue and not self._closing
+                           and not self._sender_stop):
+                        self._queue_cond.wait(timeout=1.0)
+                    if self._out_queue:
+                        frame = self._out_queue.popleft()
+                        self._queued_bytes = max(0, self._queued_bytes - len(frame))
+                    elif self._sender_stop or self._closing:
+                        break
+                    else:
+                        continue
+                with self._send_lock:
+                    if self._socket_closed:
+                        break
+                    try:
+                        self.sock.sendall(frame)
+                    except OSError:
+                        with self._queue_cond:
+                            self.closed = True
+                            self._out_queue.clear()
+                            self._queued_bytes = 0
+                            self._sender_stop = True
+                        break
+        finally:
+            with self._queue_cond:
+                self._queue_cond.notify_all()
+            self._closed_event.set()
+
+    def _force_shutdown(self):
+        with self._queue_cond:
+            if self._socket_closed:
+                return
+            self._socket_closed = True
         try:
             self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
+        except (OSError, AttributeError):
             pass
         try:
             self.sock.close()
-        except OSError:
+        except (OSError, AttributeError):
             pass
+
+    def _enqueue(self, frame, force=False):
+        slow = False
+        with self._queue_cond:
+            if self.closed or self._sender_stop or self._socket_closed:
+                return False
+            if not force and (
+                len(self._out_queue) >= self._max_queue_messages
+                or self._queued_bytes + len(frame) > self._max_queue_bytes
+            ):
+                # Slow client: drop its backlog and disconnect it; never block
+                # the producer (serial read thread / broadcast caller).
+                self.closed = True
+                self._out_queue.clear()
+                self._queued_bytes = 0
+                self._sender_stop = True
+                self._queue_cond.notify_all()
+                slow = True
+            else:
+                self._out_queue.append(frame)
+                self._queued_bytes += len(frame)
+                self._queue_cond.notify()
+                return True
+        if slow:
+            self._force_shutdown()
+        return False
+
+    def send(self, data, opcode=OP_TEXT):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        with self._queue_cond:
+            if self.closed:
+                return False
+        return self._enqueue(self._frame(data, opcode))
+
+    def send_text(self, text):
+        return self.send(text, OP_TEXT)
+
+    def send_binary(self, data):
+        return self.send(data, OP_BINARY)
+
+    def close(self, code=1000, reason=""):
+        with self._queue_cond:
+            if self.closed:
+                return
+            self.closed = True
+            payload = struct.pack(">H", int(code)) + reason.encode("utf-8")[:123]
+            self._out_queue.append(self._frame(payload, OP_CLOSE))
+            self._queued_bytes += len(payload) + 4
+            self._closing = True
+            self._queue_cond.notify_all()
+        self._closed_event.wait(timeout=CLOSE_FLUSH_TIMEOUT)
+        self._force_shutdown()

@@ -571,6 +571,18 @@ function createTcpSerialTransport(options = {}) {
       }
       return socket.write(data, cb);
     },
+    writeAsync(data) {
+      return new Promise((resolve, reject) => {
+        try {
+          transport.write(data, (err) => {
+            if (err) reject(classifyNetSerialError(err, { code: 'WRITE_FAILED' }));
+            else resolve(true);
+          });
+        } catch (e) {
+          reject(classifyNetSerialError(e, { code: 'WRITE_FAILED' }));
+        }
+      });
+    },
     close(cb) {
       return new Promise((resolve) => {
         let settled = false;

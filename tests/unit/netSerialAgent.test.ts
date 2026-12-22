@@ -490,6 +490,116 @@ describe('createDeviceAgentTransport — protocol and lifecycle', () => {
     await mock.close();
   });
 
+  it('filters RX by the Agent-reported realpath, not only the requested alias (P2-BLK-01)', async () => {
+    const alias = '/dev/serial/by-id/usb-seele-test-1';
+    const real = '/dev/ttyUSB7';
+    const { mock, resolveTarget } = await setupMock({ deviceAliases: { [alias]: real }, ports: [alias] });
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, { device: alias });
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    const status = transport.getStatus();
+    expect(status.device).toBe(real);
+    expect(status.requestedDevice).toBe(alias);
+    expect(mock.sessions.get(Array.from(mock.clients)[0])).toEqual({ device: real, baud: 115200 });
+
+    mock.sendSerialData(Buffer.from('rx-through-alias'));
+    await waitFor(() => data.length === 1);
+    expect(data[0].toString()).toBe('rx-through-alias');
+
+    // Stale data for an unrelated device is still filtered out.
+    mock.sendSerialData(Buffer.from('wrong-device'), '/dev/ttyUSB9');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(data.length).toBe(1);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('buffers serial:data that races ahead of the open reply until realpath is known', async () => {
+    const alias = '/dev/serial/by-id/usb-seele-test-race';
+    const real = '/dev/ttyUSB6';
+    const { mock, resolveTarget } = await setupMock({
+      deviceAliases: { [alias]: real },
+      ports: [alias],
+      earlyDataOnOpen: 'early-before-open-reply',
+    });
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, { device: alias });
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    expect(transport.getStatus().device).toBe(real);
+    await waitFor(() => data.length === 1);
+    expect(data[0].toString()).toBe('early-before-open-reply');
+    mock.sendSerialData(Buffer.from('after-open'));
+    await waitFor(() => data.length === 2);
+    expect(data[1].toString()).toBe('after-open');
+    await transport.close();
+    await mock.close();
+  });
+
+  it('reconnects and re-opens the serial port on Agent serial:closed (P2-BLK-02)', async () => {
+    const alias = '/dev/serial/by-id/usb-seele-test-2';
+    const real = '/dev/ttyUSB8';
+    const { mock, resolveTarget } = await setupMock({ deviceAliases: { [alias]: real }, ports: [alias] });
+    const states: string[] = [];
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      device: alias,
+      reconnect: { initialDelayMs: 20, maxDelayMs: 50, factor: 1.5, jitter: 0, maxAttempts: 5 },
+    });
+    transport.on('state', (s: any) => states.push(s.state));
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    expect(mock.counts.openCommands).toBe(1);
+
+    mock.sendSerialClosed(real, 'idle timeout');
+    await waitFor(() => states.includes('reconnecting'), 2000);
+    await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
+    expect(transport.getStatus().device).toBe(real);
+    mock.sendSerialData(Buffer.from('after-idle-reopen'));
+    await waitFor(() => data.length === 1);
+    expect(data[0].toString()).toBe('after-idle-reopen');
+    await transport.close();
+    await mock.close();
+  });
+
+  it('writeAsync resolves on Agent ack and surfaces failures; session-lost triggers reconnect (P2-MED-04)', async () => {
+    const { mock, resolveTarget } = await setupMock();
+    const states: string[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      reconnect: { initialDelayMs: 20, maxDelayMs: 50, factor: 1.5, jitter: 0, maxAttempts: 5 },
+    });
+    transport.on('state', (s: any) => states.push(s.state));
+    await transport.open();
+    await expect(transport.writeAsync(Buffer.from('acked'))).resolves.toBe(true);
+    await waitFor(() => mock.writes.length === 1);
+    expect(mock.writes[0].toString()).toBe('acked');
+
+    mock.state.writeError = 'serial port not open';
+    await expect(transport.writeAsync(Buffer.from('lost'))).rejects.toMatchObject({ code: 'AGENT_ERROR' });
+    await waitFor(() => states.includes('reconnecting'), 2000);
+    mock.state.writeError = null;
+    await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
+    await expect(transport.writeAsync(Buffer.from('again'))).resolves.toBe(true);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('writeAsync rejects size/backpressure errors asynchronously', async () => {
+    const { mock, resolveTarget } = await setupMock({ withholdWrites: true });
+    const transport = makeTransport(mock, resolveTarget, {
+      limits: { maxWriteBytes: 4, maxPendingWrites: 1, maxBufferedBytes: 1024 * 1024 },
+    });
+    await transport.open();
+    await expect(transport.writeAsync(Buffer.from('12345'))).rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    const pendingWrite = transport.writeAsync(Buffer.from('ab')).then(() => null, (e: any) => e);
+    await expect(transport.writeAsync(Buffer.from('cd'))).rejects.toMatchObject({ code: 'BACKPRESSURE' });
+    await transport.close();
+    const pendingErr = await pendingWrite;
+    expect(['DISCONNECTED', 'CLOSED']).toContain(pendingErr && pendingErr.code);
+    await mock.close();
+  });
+
   it('reports REQUEST_TIMEOUT when the agent never answers status', async () => {
     const { mock, resolveTarget } = await setupMock();
     const t = createDeviceAgentTransport({
