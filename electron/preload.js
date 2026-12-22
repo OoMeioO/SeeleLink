@@ -81,6 +81,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   serialList: () => ipcRenderer.invoke('serial:list'),
   serialDetectBaud: (port, opts) => ipcRenderer.invoke('serial:detectBaud', { port, ...(opts || {}) }),
+  serialStatus: (connId) => ipcRenderer.invoke('serial:status', connId),
+  onSerialState: (connId, callback) => {
+    const channel = 'serial:state:' + connId;
+    ipcRenderer.removeAllListeners(channel);
+    ipcRenderer.on(channel, (_, data) => callback(data));
+  },
+  // Tailnet network serial pairing/discovery (local-only trust ops)
+  netSerialConfigGet: () => ipcRenderer.invoke('netSerial:config:get'),
+  netSerialPair: (params) => ipcRenderer.invoke('netSerial:pair', params),
+  netSerialUnpair: (params) => ipcRenderer.invoke('netSerial:unpair', params),
+  netSerialDiscover: () => ipcRenderer.invoke('netSerial:discover'),
   // Serial 预设指令按钮(按连接配置,存 config.yaml data.serialPresets)
   serialPresetsGet: (connId) => ipcRenderer.invoke('serial:presets:get', connId),
   serialPresetsSave: (connId, presets) => ipcRenderer.invoke('serial:presets:save', connId, presets),

@@ -187,6 +187,10 @@ const WEB_BRIDGE_DENIED_ACTIONS = new Set([
   'plugin:uninstall',
   'serial:release',
   'serial:detectBaud',
+  // Tailnet peer pairing / local tailscale status are local-only trust ops.
+  'netSerial:pair',
+  'netSerial:unpair',
+  'netSerial:discover',
   // F0-02 / R2-07: MCP secret reveal / config mutation / restart stay local-IPC
   // only. Read-only config queries (no token) are allowed for browser settings.
   'mcpApi:getCopyConfig',
@@ -200,7 +204,12 @@ const WEB_BRIDGE_ALLOWED_MCP_READONLY = new Set([
 ]);
 
 // Actions restricted to local callers on every channel.
-const LOCAL_ONLY_ACTIONS = new Set(['serial:release']);
+const LOCAL_ONLY_ACTIONS = new Set([
+  'serial:release',
+  'netSerial:pair',
+  'netSerial:unpair',
+  'netSerial:discover',
+]);
 
 // Actions that operate on an existing connection and therefore require the
 // WebBridge client to own that connId.

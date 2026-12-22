@@ -152,6 +152,33 @@ describe('createPortHub (B-01)', () => {
     expect(transport.listenerCount('close')).toBe(0);
   });
 
+  it('fans out transport state events to active sessions and detaches on close', () => {
+    const transport = new FakeTransport();
+    const sessions = new Map<string, any>();
+    const states: Array<[string, string]> = [];
+    const hub = createPortHub({
+      portKey: 'agent:100.77.89.56:9400',
+      portPath: '100.77.89.56:9400',
+      transport,
+      baudRate: 115200,
+      transportKind: 'agent',
+      generation: 1,
+      isCurrent: () => true,
+      getSessions: () => sessions,
+      onState: (cid: string, status: any) => states.push([cid, status.state]),
+      onClose: () => {},
+    });
+    const info = { connId: 'c1', hub, generation: 1, port: transport };
+    hub.sessions.set('c1', info);
+    sessions.set('c1', info);
+    expect(transport.listenerCount('state')).toBe(1);
+    transport.emit('state', { state: 'connecting' });
+    transport.emit('state', { state: 'ready' });
+    expect(states).toEqual([['c1', 'connecting'], ['c1', 'ready']]);
+    transport.emit('close', false);
+    expect(transport.listenerCount('state')).toBe(0);
+  });
+
   it('ignores sessions belonging to another hub/generation', () => {
     const { transport, sessions, addHub, addSession, events } = setup();
     const hub = addHub('COM7', 'COM7');

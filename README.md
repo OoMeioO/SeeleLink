@@ -12,7 +12,7 @@
 |------|------|
 | **多协议** | SSH · Serial · PowerShell · Bash · WebSocket · Android ADB · IR |
 | **FTP** | 双栏浏览、上传/下载、同名自动编号、随时取消、断线保活/重连 |
-| **外部控制** | Control API（126 命令，TCP `:9380`）· MCP Server（162 工具，HTTP `:9381`）|
+| **外部控制** | Control API（133 命令，TCP `:9380`）· MCP Server（163 工具，HTTP `:9381`）|
 | **设备 Agent** | 局域网自动发现 Linux 被控端：HDMI 画面/插拔、U 盘、UVC 摄像头、串口桥接、FTP（[agent/README.md](agent/README.md)）|
 | **窗口自动化** | 鼠标、键盘、截图、拖拽 — 绝对坐标控制（Windows） |
 | **AI 集成** | 原生 MCP/JSON-RPC 2.0 端点，OpenClaw 开箱即用 |

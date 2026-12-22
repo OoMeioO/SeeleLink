@@ -12,6 +12,84 @@ export interface ComPortInfo {
   productId?: string;
 }
 
+export type SerialTransportKind = 'local' | 'tcp' | 'agent';
+export type SerialConnectionState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'closed' | 'error';
+
+export interface SerialConnectConfig {
+  connId: string;
+  port?: string;
+  baudRate: string | number;
+  transport?: SerialTransportKind;
+  /** Tailnet target host for transport tcp/agent (100.64.0.0/10 or *.ts.net). */
+  host?: string;
+  /** TCP port for transport tcp/agent (agent default 9400). */
+  tcpPort?: number;
+  /** Remote serial device path on the Device Agent host (e.g. /dev/ttyUSB0). */
+  device?: string;
+  /** TLS for Device Agent (default false; tailnet WireGuard already encrypts). */
+  tls?: boolean | Record<string, unknown>;
+  /** Auto-reconnect with exponential backoff (default true for network transports). */
+  reconnect?: boolean | Record<string, unknown>;
+  /** Optional session token; when omitted main resolves the OS-keychain device token. */
+  token?: string;
+  allowProbe?: boolean;
+}
+
+export interface SerialConnectionStatus {
+  connId: string;
+  transport: SerialTransportKind;
+  port?: string;
+  endpoint?: string;
+  host?: string | null;
+  tcpPort?: number | null;
+  device?: string | null;
+  baudRate?: string | number;
+  state: SerialConnectionState;
+  isOpen: boolean;
+  shared: boolean;
+  generation?: number;
+  reconnectAttempt?: number;
+  nextRetryMs?: number | null;
+  lastError?: { code: string; message: string; retryable: boolean } | null;
+}
+
+export interface NetSerialPeer {
+  ip?: string;
+  dnsName?: string;
+  hostname?: string;
+  name?: string;
+  addresses?: string[];
+}
+
+export interface NetSerialConfig {
+  requirePaired: boolean;
+  allowlist: string[];
+  peers: NetSerialPeer[];
+}
+
+export interface TailnetPeerCandidate {
+  id: string;
+  hostname: string;
+  dnsName: string;
+  ips: string[];
+  hosts: string[];
+  online: boolean;
+  os: string;
+  tags: string[];
+}
+
+export interface TailnetDiscoverResult {
+  ok: boolean;
+  source: 'tailscale-status' | 'manual-fallback' | string;
+  reason?: string;
+  error?: string;
+  backendState?: string;
+  running?: boolean;
+  magicDnsSuffix?: string | null;
+  self?: TailnetPeerCandidate | null;
+  peers: TailnetPeerCandidate[];
+}
+
 export interface SavedConn {
   id: string;
   name: string;
@@ -467,13 +545,19 @@ export interface WindowAPI {
   onSshData: (connId: string, callback: (data: string) => void) => void;
   
   // Serial
-  serialConnect: (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
+  serialConnect: (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
   serialList: () => Promise<ComPortInfo[]>;
+  serialStatus?: (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   serialPresetsSave: (connId: string, presets: SerialPresetButton[]) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   onSerialData: (connId: string, callback: (data: string) => void) => void;
+  onSerialState?: (connId: string, callback: (status: SerialConnectionStatus) => void) => void;
+  netSerialConfigGet?: () => Promise<{ ok: boolean } & NetSerialConfig>;
+  netSerialPair?: (params: { host: string; port?: number; name?: string } | string) => Promise<{ ok: boolean; added?: boolean; peer?: NetSerialPeer; error?: string } & Partial<NetSerialConfig>>;
+  netSerialUnpair?: (params: { host: string } | string) => Promise<{ ok: boolean; removed?: boolean; error?: string } & Partial<NetSerialConfig>>;
+  netSerialDiscover?: () => Promise<TailnetDiscoverResult>;
   
   // WebSocket
   wsConnect: (connId: string, url: string) => Promise<void>;

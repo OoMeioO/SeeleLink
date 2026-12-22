@@ -9,7 +9,7 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, TailnetDiscoverResult } from './types.js';
 
 export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
@@ -44,10 +44,16 @@ interface WebAPI {
 
   // --- Serial ---
   serialList: () => Promise<ComPortInfo[]>;
-  serialConnect: (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
+  serialConnect: (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
+  serialStatus: (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   onSerialData: (connId: string, cb: (data: string) => void) => void;
+  onSerialState: (connId: string, cb: (status: SerialConnectionStatus) => void) => void;
+  netSerialConfigGet: () => Promise<{ ok: boolean } & NetSerialConfig>;
+  netSerialPair: (params: { host: string; port?: number; name?: string } | string) => Promise<{ ok: boolean; added?: boolean; peer?: unknown; error?: string } & Partial<NetSerialConfig>>;
+  netSerialUnpair: (params: { host: string } | string) => Promise<{ ok: boolean; removed?: boolean; error?: string } & Partial<NetSerialConfig>>;
+  netSerialDiscover: () => Promise<TailnetDiscoverResult>;
 
   // --- WebSocket ---
   wsConnect: (connId: string, url: string) => Promise<void>;
@@ -418,6 +424,19 @@ class WebAPIClient {
       return;
     }
 
+    // Handle structured connection state events (serial state machine / reconnect)
+    if (msg.type === 'state') {
+      const connId = msg.connId || msg.sessionId || '';
+      const keys = [`serial:state:${connId}`, `state:${connId}`, connId];
+      for (const key of keys) {
+        const handlers = this.dataHandlers.get(key);
+        if (handlers) {
+          for (const handler of handlers) handler(msg.data);
+        }
+      }
+      return;
+    }
+
     // Handle data events - try multiple key formats
     if (msg.type === 'data' || msg.type === 'session:data') {
       const connId = msg.connId || msg.sessionId || '';
@@ -583,7 +602,7 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'serial:list', {});
   }
 
-  async serialConnect(config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }): Promise<void> {
+  async serialConnect(config: SerialConnectConfig): Promise<void> {
     return this.sendMessage('invoke', 'serial:connect', config);
   }
 
@@ -593,6 +612,30 @@ class WebAPIClient {
 
   async serialExecute(connId: string, data: string): Promise<void> {
     return this.sendMessage('invoke', 'serial:execute', { connId, data });
+  }
+
+  async serialStatus(connId?: string): Promise<{ ok: boolean; connections: SerialConnectionStatus[] }> {
+    return this.sendMessage('invoke', 'serial:status', connId ? { connId } : {});
+  }
+
+  onSerialState(connId: string, cb: (status: SerialConnectionStatus) => void): void {
+    this.onDataKey(`serial:state:${connId}`, cb);
+  }
+
+  async netSerialConfigGet(): Promise<{ ok: boolean } & NetSerialConfig> {
+    return this.sendMessage('invoke', 'netSerial:list', {});
+  }
+
+  async netSerialPair(params: { host: string; port?: number; name?: string } | string): Promise<{ ok: boolean; added?: boolean; peer?: unknown; error?: string } & Partial<NetSerialConfig>> {
+    return this.sendMessage('invoke', 'netSerial:pair', typeof params === 'string' ? { host: params } : params);
+  }
+
+  async netSerialUnpair(params: { host: string } | string): Promise<{ ok: boolean; removed?: boolean; error?: string } & Partial<NetSerialConfig>> {
+    return this.sendMessage('invoke', 'netSerial:unpair', typeof params === 'string' ? { host: params } : params);
+  }
+
+  async netSerialDiscover(): Promise<TailnetDiscoverResult> {
+    return this.sendMessage('invoke', 'netSerial:discover', {});
   }
 
   async serialPresetsGet(connId: string): Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }> {

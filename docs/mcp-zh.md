@@ -4,7 +4,7 @@
 > **端口：** `9381`（HTTP + SSE）
 > **协议：** JSON-RPC 2.0 over HTTP POST
 >
-> 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 162 个）。
+> 本文为中文翻译，部分工具表可能滞后；**权威工具清单**见 [generated-api-inventory.md](generated-api-inventory.md)（当前 163 个）。
 > 绑定非回环地址时必须配置 token；鼠标/键盘自动化工具在 macOS 上返回“未实现”（设计如此，`features.automation=false`）。MCP 键盘工具与 Control API 共用同一能力门禁，不会绕过。
 
 ## 概述
@@ -43,7 +43,7 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 
 ---
 
-## MCP 工具（162 个）
+## MCP 工具（163 个）
 
 工具使用 `snake_case` 命名法。参数作为对象传递。
 
@@ -61,12 +61,13 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 | `ssh_connect` | `{id,host,username,password}` | — | 连接 SSH |
 | `ssh_execute` | `{id,command}` | string | 执行 SSH 命令 |
 | `ssh_disconnect` | `{id}` | — | 断开 SSH |
-| `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?}` | — | 连接本地串口（默认 `transport:'local'`，旧 `port` payload 兼容）或 tailnet TCP 桥（`transport:'tcp'`；仅允许 `100.64.0.0/10` / MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/公网）。共享端口要求相同波特率；自动波特率探测需 `allowProbe:true`（或 `settings.serial.autoProbe=true`） |
+| `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?,device?,tls?,reconnect?}` | — | 连接本地串口（默认 `transport:'local'`，旧 `port` payload 兼容）、tailnet TCP 桥（`transport:'tcp'`）或 tailnet Device Agent（`transport:'agent'`，默认端口 9400；`device` 可选，token 由 OS 密钥库经 Authorization header 发送）。仅允许 `100.64.0.0/10` / MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/公网。共享端口要求相同波特率；自动波特率探测需 `allowProbe:true`（或 `settings.serial.autoProbe=true`） |
+| `serial_status` | `{id?}` | JSON | 结构化串口连接状态（`state` idle/connecting/ready/reconnecting/closed/error、transport、endpoint、device、reconnectAttempt/nextRetryMs、脱敏 lastError；不含 token） |
 
 > **凭据/日志**：MCP token、WebBridge token、连接密码、设备 token 使用 Electron `safeStorage` 加密存储（`safe:v1:` blob，`config.yaml` `0600`/目录 `0700`）；`mcp_api_get_config`/`web_bridge_get_config` 仅返回 `tokenSet`/`hasToken`，不返回 token；工具调用日志脱敏 token/password/`data`/`payload`/`command`/`cmd`/`text`/`script`/`query`，URL 查询值统一掩码；会话日志默认只记元数据与长度（`log.transcript:false`）。
 >
 > **Device/扫描**：`device_*` 工具走 tailnet/白名单/配对策略（默认 `requirePaired:true`，支持双栈 IPv4/IPv6 ULA；MagicDNS 解析后固定已验证 IP，peer 仅 `dnsName` 会被拒绝）；既有 LAN Device Agent 需 `settings.device.allowLocalNetwork:true` + `device.lanAllowlist`（仅私网 LAN IPv4，侧栏可手动添加/信任）；Device Agent 客户端支持 TLS（https/wss + 证书校验/自定义 CA）；`android_scan_network` 默认禁止隐式 `/24` 扫描，需 `targetIp` 或 `allowSubnetScan:true`。
-| `serial_send` | `{id,data,newline?}` | string | 向串口发送数据（同样支持 `transport:'tcp'`） |
+| `serial_send` | `{id,data,newline?}` | string | 向串口发送数据（同样支持 `transport:'tcp'` / `'agent'`） |
 | `serial_disconnect` | `{id}` | — | 断开串口 |
 | `serial_list` | — | `string[]` | 列出本机 COM 端口 |
 | `ws_connect` | `{id,url}` | — | 连接 WebSocket |

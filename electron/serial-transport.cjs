@@ -21,8 +21,20 @@ const net = require('net');
 const { EventEmitter } = require('events');
 const { isValidSerialPort } = require('./utils.cjs');
 const { validateTailnetTarget, resolveTailnetTarget } = require('./tailnet-policy.cjs');
+const {
+  NET_SERIAL_STATES,
+  DEFAULT_AGENT_PORT,
+  createDeviceAgentTransport,
+  normalizeRemoteSerialDevice,
+  isValidTokenString,
+  normalizeReconnectOptions,
+  computeReconnectDelay,
+  normalizeNetSerialLimits,
+  classifyNetSerialError,
+  structuredError,
+} = require('./net-serial.cjs');
 
-const SERIAL_TRANSPORTS = new Set(['local', 'tcp']);
+const SERIAL_TRANSPORTS = new Set(['local', 'tcp', 'agent']);
 const DEFAULT_NETWORK_BAUD = 115200;
 
 function isAutoBaud(baudRate) {
@@ -101,22 +113,68 @@ function normalizeSerialConnectRequest(params, opts = {}) {
     };
   }
 
-  // Network transport (tcp): only tailnet peers / 100.64.0.0/10 / *.ts.net.
+  // Network transports (tcp / agent): only tailnet peers / 100.64.0.0/10 / *.ts.net.
   let host = raw.host;
   let tcpPort = raw.tcpPort !== undefined ? raw.tcpPort : raw.portNumber;
-  if ((host === undefined || host === null || host === '') && typeof raw.port === 'string') {
-    const parsed = parseHostPortEndpoint(raw.port);
+  let device = raw.device !== undefined ? raw.device
+    : (raw.serialDevice !== undefined ? raw.serialDevice : raw.remoteDevice);
+  if ((host === undefined || host === null || host === '') && typeof raw.endpoint === 'string') {
+    const parsed = parseHostPortEndpoint(raw.endpoint);
     if (parsed) {
       host = parsed.host;
       if (tcpPort === undefined || tcpPort === null || tcpPort === '') tcpPort = parsed.port;
     }
   }
+  if (typeof raw.port === 'string') {
+    if (transport === 'agent' && raw.port.startsWith('/dev/') && (device === undefined || device === null || device === '')) {
+      device = raw.port;
+    } else if (host === undefined || host === null || host === '' || tcpPort === undefined || tcpPort === null || tcpPort === '') {
+      const parsed = parseHostPortEndpoint(raw.port);
+      if (parsed) {
+        if (host === undefined || host === null || host === '') host = parsed.host;
+        if (tcpPort === undefined || tcpPort === null || tcpPort === '') tcpPort = parsed.port;
+      }
+    }
+  }
+  if (transport === 'agent' && (tcpPort === undefined || tcpPort === null || tcpPort === '')) {
+    tcpPort = DEFAULT_AGENT_PORT;
+  }
   const policy = opts.policy && typeof opts.policy === 'object' ? opts.policy : {};
   const check = validateTailnetTarget(host, tcpPort, policy);
   if (!check.allowed) return { ok: false, error: check.error || 'target not allowed', reason: check.reason };
+  if (transport === 'tcp') {
+    return {
+      ok: true,
+      transport: 'tcp',
+      connId,
+      port: check.endpoint,
+      portPath: check.endpoint,
+      displayPort: check.endpoint,
+      host: check.host,
+      tcpPort: check.port,
+      baudRate,
+      allowProbe,
+      target: check,
+      reconnect: raw.reconnect,
+    };
+  }
+  // Device Agent transport: remote serial device + optional token/TLS.
+  const deviceCheck = normalizeRemoteSerialDevice(device);
+  if (!deviceCheck.ok) return { ok: false, error: deviceCheck.error };
+  if (!isValidTokenString(raw.token)) return { ok: false, error: 'invalid token' };
+  let tls = false;
+  if (raw.tls === true) tls = true;
+  else if (raw.tls && typeof raw.tls === 'object') {
+    const out = {};
+    for (const key of ['ca', 'cert', 'key', 'rejectUnauthorized', 'servername', 'minVersion', 'ciphers', 'pfx', 'passphrase']) {
+      if (raw.tls[key] !== undefined) out[key] = raw.tls[key];
+    }
+    tls = out;
+  }
+  const token = typeof raw.token === 'string' && raw.token ? raw.token : undefined;
   return {
     ok: true,
-    transport: 'tcp',
+    transport: 'agent',
     connId,
     port: check.endpoint,
     portPath: check.endpoint,
@@ -126,6 +184,11 @@ function normalizeSerialConnectRequest(params, opts = {}) {
     baudRate,
     allowProbe,
     target: check,
+    device: deviceCheck.device,
+    token,
+    hasToken: !!token,
+    tls,
+    reconnect: raw.reconnect,
   };
 }
 
@@ -191,103 +254,314 @@ function createLocalSerialTransport(options = {}) {
 /**
  * TCP transport over Node net.Socket. The tailnet target policy is enforced
  * BEFORE any socket is created; there is no probing/scanning.
+ *
+ * State machine: idle -> connecting -> ready -> reconnecting -> closed/error.
+ * Heartbeat for raw TCP is OS-level keepalive only (never injects bytes into
+ * the serial stream); unexpected close triggers exponential-backoff reconnect.
  */
 function createTcpSerialTransport(options = {}) {
-  const { host, port, policy = {}, connect, timeoutMs = 10000, localAddress, lookup } = options;
+  const {
+    host, port, policy = {}, connect, timeoutMs = 10000, localAddress, lookup,
+    reconnect, limits: limitsOpt,
+  } = options;
   const check = validateTailnetTarget(host, port, policy);
   if (!check.allowed) {
-    const err = new Error(check.error || 'target not allowed');
-    err.code = 'TAILNET_TARGET_REJECTED';
+    const err = structuredError('TAILNET_TARGET_REJECTED', check.error || 'target not allowed', {
+      retryable: false,
+      reason: check.reason,
+    });
     err.reason = check.reason;
     throw err;
   }
   const connectFn = typeof connect === 'function'
     ? connect
     : (opts) => net.connect(opts);
+  const reconnectOpts = normalizeReconnectOptions(reconnect);
+  const limits = normalizeNetSerialLimits(limitsOpt);
   const emitter = new EventEmitter();
   let socket = null;
-  let state = 'idle'; // idle | connecting | open | closed
+  let state = NET_SERIAL_STATES.IDLE;
+  let generation = 0;
+  let target = check;
+  let attempt = 0;
+  let nextRetryMs = null;
+  let retryTimer = null;
+  let connectPromise = null;
+  let abortHandshake = null;
+  let manualClose = false;
+  let closeEmitted = false;
+  let lastError = null;
+
+  function getStatus() {
+    return {
+      transport: 'tcp',
+      state,
+      endpoint: (target && target.endpoint) || check.endpoint,
+      host: check.host,
+      port: check.port,
+      isOpen: state === NET_SERIAL_STATES.READY && !!socket && !socket.destroyed,
+      attempt,
+      nextRetryMs,
+      reconnectEnabled: reconnectOpts.enabled,
+      lastError: lastError
+        ? { code: lastError.code || 'ERROR', message: lastError.message, retryable: !!lastError.retryable }
+        : null,
+    };
+  }
+
+  function emitState() {
+    const status = getStatus();
+    if (emitter.listenerCount('state') > 0) {
+      try { emitter.emit('state', status); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function emitError(err) {
+    if (emitter.listenerCount('error') > 0) {
+      try { emitter.emit('error', err); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function emitCloseOnce(hadError) {
+    if (closeEmitted) return;
+    closeEmitted = true;
+    if (emitter.listenerCount('close') > 0) {
+      try { emitter.emit('close', !!hadError); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function cleanupSocket() {
+    const old = socket;
+    socket = null;
+    if (old) {
+      try {
+        if (!old.destroyed && typeof old.destroy === 'function') old.destroy();
+      } catch (e) { /* ignore */ }
+    }
+  }
+
+  function terminalError(err) {
+    lastError = classifyNetSerialError(err, { code: 'NETWORK_ERROR' });
+    state = NET_SERIAL_STATES.ERROR;
+    nextRetryMs = null;
+    emitState();
+    emitError(lastError);
+    emitCloseOnce(true);
+  }
+
+  function terminalClosed(causeErr) {
+    if (causeErr) {
+      terminalError(causeErr);
+      return;
+    }
+    state = NET_SERIAL_STATES.CLOSED;
+    nextRetryMs = null;
+    emitState();
+    emitCloseOnce(false);
+  }
+
+  function scheduleRetry(causeErr) {
+    if (manualClose) return;
+    const structured = classifyNetSerialError(causeErr, { code: 'NETWORK_ERROR' });
+    lastError = structured;
+    if (!reconnectOpts.enabled || !structured.retryable) {
+      terminalClosed(structured);
+      return;
+    }
+    if (attempt >= reconnectOpts.maxAttempts) {
+      const exhausted = structuredError('MAX_RETRIES', `reconnect failed after ${attempt} attempt(s): ${structured.message}`, { retryable: false });
+      exhausted.reason = structured.code;
+      terminalError(exhausted);
+      return;
+    }
+    attempt += 1;
+    const delay = computeReconnectDelay(attempt, reconnectOpts);
+    nextRetryMs = delay;
+    state = NET_SERIAL_STATES.RECONNECTING;
+    emitState();
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(async () => {
+      retryTimer = null;
+      if (manualClose) return;
+      try {
+        await connectOnce();
+        if (manualClose) { cleanupSocket(); return; }
+        attempt = 0;
+        nextRetryMs = null;
+        lastError = null;
+        state = NET_SERIAL_STATES.READY;
+        emitState();
+      } catch (e) {
+        if (manualClose) return;
+        cleanupSocket();
+        scheduleRetry(e);
+      }
+    }, delay);
+    if (typeof retryTimer.unref === 'function') retryTimer.unref();
+  }
+
+  function handleDisconnect(gen, causeErr) {
+    if (gen !== generation) return;
+    generation += 1;
+    cleanupSocket();
+    if (manualClose) {
+      state = NET_SERIAL_STATES.CLOSED;
+      nextRetryMs = null;
+      emitState();
+      emitCloseOnce(false);
+      return;
+    }
+    if (state === NET_SERIAL_STATES.CLOSED || state === NET_SERIAL_STATES.ERROR) return;
+    if (state === NET_SERIAL_STATES.READY) {
+      scheduleRetry(causeErr || structuredError('NETWORK_ERROR', 'serial connection closed', { retryable: true }));
+    }
+  }
+
+  async function connectOnce() {
+    const gen = ++generation;
+    let resolved;
+    try {
+      resolved = await resolveTailnetTarget(host, port, { ...policy, ...(lookup ? { lookup } : {}) });
+    } catch (e) {
+      throw classifyNetSerialError(e, { code: 'DNS_ERROR' });
+    }
+    if (manualClose) throw structuredError('CLOSED', 'connection closed during open', { retryable: false });
+    if (!resolved || !resolved.allowed) {
+      const err = structuredError('TAILNET_TARGET_REJECTED', (resolved && resolved.error) || 'target not allowed', {
+        retryable: false,
+        reason: resolved && resolved.reason,
+      });
+      err.reason = resolved && resolved.reason;
+      throw err;
+    }
+    target = resolved;
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const finish = (err) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        if (abortHandshake === abortThis) abortHandshake = null;
+        if (err) reject(classifyNetSerialError(err, { code: 'NETWORK_ERROR' }));
+        else resolve();
+      };
+      const abortThis = (err) => finish(err);
+      abortHandshake = abortThis;
+      timer = setTimeout(() => {
+        try { if (socket) socket.destroy(); } catch (e) { /* ignore */ }
+        finish(structuredError('CONNECT_TIMEOUT', 'serial connection timeout', { retryable: true }));
+      }, timeoutMs);
+      if (typeof timer.unref === 'function') timer.unref();
+      try {
+        const connectOpts = { host: resolved.connectHost, port: resolved.port };
+        if (localAddress) connectOpts.localAddress = localAddress;
+        socket = connectFn(connectOpts);
+      } catch (e) {
+        finish(e);
+        return;
+      }
+      if (socket && typeof socket.setNoDelay === 'function') {
+        try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
+      }
+      if (socket && typeof socket.setKeepAlive === 'function') {
+        try { socket.setKeepAlive(true, 30000); } catch (e) { /* ignore */ }
+      }
+      socket.once('connect', () => {
+        if (gen !== generation) return;
+        finish(null);
+      });
+      socket.on('error', (e) => {
+        if (gen !== generation) return;
+        const err = classifyNetSerialError(e, { code: 'NETWORK_ERROR' });
+        if (!settled) finish(err);
+        else handleDisconnect(gen, err);
+      });
+      socket.on('data', (chunk) => {
+        if (gen !== generation) return;
+        if (emitter.listenerCount('data') > 0) emitter.emit('data', chunk);
+      });
+      socket.on('close', () => {
+        if (gen !== generation) return;
+        const err = structuredError('NETWORK_ERROR', 'serial connection closed', { retryable: true });
+        if (!settled) finish(err);
+        else handleDisconnect(gen, err);
+      });
+    });
+  }
 
   const transport = {
     kind: 'tcp',
     endpoint: check.endpoint,
     host: check.host,
     port: check.port,
-    target: check,
-    get isOpen() { return !!socket && !socket.destroyed && state === 'open'; },
+    get target() { return target; },
+    get state() { return state; },
+    get isOpen() { return state === NET_SERIAL_STATES.READY && !!socket && !socket.destroyed; },
+    getStatus,
     open() {
-      if (state === 'open') return Promise.resolve();
-      if (state === 'connecting') return Promise.reject(new Error('serial transport already connecting'));
-      state = 'connecting';
-      return (async () => {
-        // F0-09: resolve MagicDNS once and validate every resolved address;
-        // pin the validated IP for the actual connection (no DNS rebinding).
-        let target;
+      if (state === NET_SERIAL_STATES.READY && socket && !socket.destroyed) return Promise.resolve();
+      if (state === NET_SERIAL_STATES.CONNECTING && connectPromise) return connectPromise;
+      manualClose = false;
+      closeEmitted = false;
+      if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+      attempt = 0;
+      nextRetryMs = null;
+      lastError = null;
+      state = NET_SERIAL_STATES.CONNECTING;
+      emitState();
+      connectPromise = (async () => {
         try {
-          target = await resolveTailnetTarget(host, port, { ...policy, lookup });
+          await connectOnce();
+          if (manualClose) {
+            cleanupSocket();
+            throw structuredError('CLOSED', 'connection closed during open', { retryable: false });
+          }
+          state = NET_SERIAL_STATES.READY;
+          attempt = 0;
+          nextRetryMs = null;
+          lastError = null;
+          emitState();
         } catch (e) {
-          state = 'closed';
-          throw e;
+          const structured = classifyNetSerialError(e, { code: 'NETWORK_ERROR' });
+          if (manualClose || state === NET_SERIAL_STATES.CLOSED) {
+            generation += 1;
+            cleanupSocket();
+            throw structuredError('CLOSED', 'connection closed during open', { retryable: false });
+          }
+          generation += 1;
+          cleanupSocket();
+          lastError = structured;
+          state = NET_SERIAL_STATES.ERROR;
+          nextRetryMs = null;
+          emitState();
+          emitError(structured);
+          emitCloseOnce(true);
+          throw structured;
+        } finally {
+          connectPromise = null;
         }
-        if (!target.allowed) {
-          state = 'closed';
-          const err = new Error(target.error || 'target not allowed');
-          err.code = 'TAILNET_TARGET_REJECTED';
-          err.reason = target.reason;
-          throw err;
-        }
-        transport.target = target;
-        return await new Promise((resolve, reject) => {
-          let settled = false;
-          let timer = null;
-          const finish = (err) => {
-            if (settled) return;
-            settled = true;
-            if (timer) clearTimeout(timer);
-            if (err) {
-              state = 'closed';
-              reject(err);
-            } else {
-              state = 'open';
-              resolve();
-            }
-          };
-          timer = setTimeout(() => {
-            try { if (socket) socket.destroy(); } catch (e) { /* ignore */ }
-            finish(new Error('serial connection timeout'));
-          }, timeoutMs);
-          try {
-            const connectOpts = { host: target.connectHost, port: target.port };
-            if (localAddress) connectOpts.localAddress = localAddress;
-            socket = connectFn(connectOpts);
-          } catch (e) {
-            finish(e);
-            return;
-          }
-          if (socket && typeof socket.setNoDelay === 'function') {
-            try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
-          }
-          if (socket && typeof socket.setKeepAlive === 'function') {
-            try { socket.setKeepAlive(true, 30000); } catch (e) { /* ignore */ }
-          }
-          socket.once('connect', () => finish(null));
-          socket.once('error', (e) => {
-            if (!settled) {
-              finish(e);
-            } else if (emitter.listenerCount('error') > 0) {
-              emitter.emit('error', e);
-            }
-          });
-          socket.on('data', (chunk) => emitter.emit('data', chunk));
-          socket.on('close', (hadError) => {
-            state = 'closed';
-            emitter.emit('close', !!hadError);
-          });
-        });
       })();
+      return connectPromise;
     },
     write(data, cb) {
-      if (!transport.isOpen) throw new Error('serial transport is not open');
+      if (state !== NET_SERIAL_STATES.READY || !socket || socket.destroyed) {
+        const err = structuredError('NOT_CONNECTED', 'serial transport is not open', { retryable: true });
+        if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
+        throw err;
+      }
+      const size = typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : (data && data.length) || 0;
+      if (size > limits.maxWriteBytes) {
+        const err = structuredError('PAYLOAD_TOO_LARGE', `serial write exceeds ${limits.maxWriteBytes} bytes`, { retryable: false });
+        if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
+        throw err;
+      }
+      const buffered = typeof socket.writableLength === 'number' ? socket.writableLength : 0;
+      if (buffered > limits.maxBufferedBytes) {
+        const err = structuredError('BACKPRESSURE', 'serial connection is backpressured; retry later', { retryable: true });
+        if (typeof cb === 'function') { try { cb(err); } catch (e) { /* ignore */ } return false; }
+        throw err;
+      }
       return socket.write(data, cb);
     },
     close(cb) {
@@ -299,23 +573,48 @@ function createTcpSerialTransport(options = {}) {
           if (typeof cb === 'function') { try { cb(); } catch (e) { /* ignore */ } }
           resolve();
         };
-        if (!socket || socket.destroyed) {
-          state = 'closed';
+        manualClose = true;
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        nextRetryMs = null;
+        attempt = 0;
+        if (abortHandshake) {
+          const abort = abortHandshake;
+          abortHandshake = null;
+          try { abort(structuredError('CLOSED', 'connection closed during open', { retryable: false })); } catch (e) { /* ignore */ }
+        }
+        const s = socket;
+        const finishClose = () => {
+          const prevState = state;
+          socket = null;
+          state = NET_SERIAL_STATES.CLOSED;
+          lastError = null;
+          if (prevState !== NET_SERIAL_STATES.CLOSED) emitState();
+          emitCloseOnce(false);
           done();
+        };
+        if (!s || s.destroyed) {
+          generation += 1;
+          finishClose();
           return;
         }
         const timer = setTimeout(() => {
-          try { socket.destroy(); } catch (e) { /* ignore */ }
-          done();
+          try { s.destroy(); } catch (e) { /* ignore */ }
+          generation += 1;
+          finishClose();
         }, 1000);
-        socket.once('close', () => { clearTimeout(timer); done(); });
+        if (typeof timer.unref === 'function') timer.unref();
+        s.once('close', () => {
+          clearTimeout(timer);
+          finishClose();
+        });
         try {
-          if (typeof socket.end === 'function') socket.end();
-          else socket.destroy();
+          if (typeof s.end === 'function') s.end();
+          else s.destroy();
         } catch (e) {
           clearTimeout(timer);
-          try { socket.destroy(); } catch (e2) { /* ignore */ }
-          done();
+          try { s.destroy(); } catch (e2) { /* ignore */ }
+          generation += 1;
+          finishClose();
         }
       });
     },
@@ -330,9 +629,11 @@ function createTcpSerialTransport(options = {}) {
 module.exports = {
   SERIAL_TRANSPORTS,
   DEFAULT_NETWORK_BAUD,
+  DEFAULT_AGENT_PORT,
   isAutoBaud,
   resolveNetworkBaud,
   normalizeSerialConnectRequest,
   createLocalSerialTransport,
   createTcpSerialTransport,
+  createAgentSerialTransport: createDeviceAgentTransport,
 };

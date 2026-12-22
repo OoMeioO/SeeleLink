@@ -15,6 +15,9 @@ function detachPortHub(hub) {
   try { transport.off?.('data', listeners.onData); } catch (e) { /* ignore */ }
   try { transport.off?.('error', listeners.onError); } catch (e) { /* ignore */ }
   try { transport.off?.('close', listeners.onClose); } catch (e) { /* ignore */ }
+  if (listeners.onState) {
+    try { transport.off?.('state', listeners.onState); } catch (e) { /* ignore */ }
+  }
   hub.listeners = null;
 }
 
@@ -25,12 +28,13 @@ function detachPortHub(hub) {
  *   getSessions(hub) -> iterable of [connId, info]  (info.hub / info.generation)
  *   onData(connId, data, info, hub)
  *   onError(connId, error, info, hub)
+ *   onState(connId, status, info, hub)   (optional transport state events)
  *   onClose(hub, hadError)       (called after listeners are detached)
  */
 function createPortHub(options = {}) {
   const {
     portKey, portPath, transport, raw, baudRate, transportKind = 'local', generation,
-    isCurrent, getSessions, onData, onError, onClose,
+    isCurrent, getSessions, onData, onError, onState, onClose,
   } = options;
   if (!transport) throw new Error('serial-hub: transport required');
   const hub = {
@@ -67,6 +71,12 @@ function createPortHub(options = {}) {
       if (typeof onError === 'function') onError(cid, error, info, hub);
     }
   };
+  const onStateListener = (status) => {
+    if (!isAlive()) return;
+    for (const [cid, info] of activeInfos()) {
+      if (typeof onState === 'function') onState(cid, status, info, hub);
+    }
+  };
   const onCloseListener = (hadError) => {
     if (typeof isCurrent === 'function' && !isCurrent(hub)) return; // stale generation
     hub.closed = true;
@@ -74,6 +84,10 @@ function createPortHub(options = {}) {
     if (typeof onClose === 'function') onClose(hub, !!hadError);
   };
   hub.listeners = { onData: onDataListener, onError: onErrorListener, onClose: onCloseListener };
+  if (typeof onState === 'function') {
+    hub.listeners.onState = onStateListener;
+    if (typeof transport.on === 'function') transport.on('state', onStateListener);
+  }
   transport.on('data', onDataListener);
   transport.on('error', onErrorListener);
   transport.on('close', onCloseListener);
