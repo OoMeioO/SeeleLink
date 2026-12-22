@@ -150,6 +150,24 @@ async function createMockDeviceAgent(options = {}) {
   const heartbeatIntervalMs = Number(options.heartbeatIntervalMs) || 0;
   const heartbeatTimeoutMs = Number(options.heartbeatTimeoutMs) || 0;
   const heartbeatMissedLimit = Number(options.heartbeatMissedLimit) || 0;
+  const aliases = { ...(options.aliases || options.realpaths || {}) };
+  const secondsToMs = (value) => {
+    if (value === undefined || value === null || value === '') return 0;
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 1000) : 0;
+  };
+  const serialConfig = {
+    idleTimeoutMs: options.serialIdleTimeoutMs !== undefined
+      ? Number(options.serialIdleTimeoutMs)
+      : secondsToMs(options.serial_idle_timeout),
+    sessionTtlMs: options.serialSessionTtlMs !== undefined
+      ? Number(options.serialSessionTtlMs)
+      : secondsToMs(options.serial_session_ttl),
+    maxOutboundBytes: Number(options.maxOutboundBytes) || 0,
+    helloRace: !!options.helloRace,
+    helloDelayMs: Number(options.helloDelayMs) || 0,
+  };
+  const unpluggedDevices = new Set();
 
   const profileConfigs = options.profiles && typeof options.profiles === 'object'
     ? options.profiles
@@ -185,6 +203,11 @@ async function createMockDeviceAgent(options = {}) {
     heartbeatTimeouts: 0,
     flakyFailures: 0,
     rateLimited: 0,
+    idleExpirations: 0,
+    ttlExpirations: 0,
+    slowClientDrops: 0,
+    helloRaceFrames: 0,
+    serialClosedEvents: [],
     protocolErrors: [],
     errors: [],
     commands: [],
@@ -264,11 +287,23 @@ async function createMockDeviceAgent(options = {}) {
     return isLoopbackIp(ip);
   }
 
+  function resolveDevicePath(devicePath) {
+    if (typeof devicePath !== 'string') return devicePath;
+    const mapped = Object.prototype.hasOwnProperty.call(aliases, devicePath)
+      ? aliases[devicePath]
+      : devicePath;
+    if (profiles[mapped]) return mapped;
+    if (profiles[devicePath]) return devicePath;
+    return mapped;
+  }
+
   function capabilities() {
-    const ports = Object.keys(profiles).map((p) => ({
-      path: p,
-      description: profiles[p].description,
-    }));
+    const ports = Object.keys(profiles)
+      .filter((p) => !unpluggedDevices.has(p))
+      .map((p) => ({
+        path: p,
+        description: profiles[p].description,
+      }));
     return {
       serial: {
         ports,
@@ -304,19 +339,83 @@ async function createMockDeviceAgent(options = {}) {
     }
   }
 
+  function clearSessionTimer(timer) {
+    if (!timer) return;
+    clearTimeout(timer);
+    timers.delete(timer);
+  }
+
+  function clearSessionTimers(session) {
+    if (!session) return;
+    clearSessionTimer(session.idleTimer);
+    clearSessionTimer(session.ttlTimer);
+    session.idleTimer = null;
+    session.ttlTimer = null;
+  }
+
+  function armIdleTimer(session) {
+    if (!session) return;
+    clearSessionTimer(session.idleTimer);
+    session.idleTimer = null;
+    const ms = Number(serialConfig.idleTimeoutMs) || 0;
+    if (ms > 0 && serialSession === session && session.active) {
+      session.idleTimer = schedule(() => {
+        session.idleTimer = null;
+        expireSession(session, 'idle_timeout');
+      }, ms);
+    }
+  }
+
+  function armTtlTimer(session) {
+    if (!session) return;
+    clearSessionTimer(session.ttlTimer);
+    session.ttlTimer = null;
+    const ms = Number(serialConfig.sessionTtlMs) || 0;
+    if (ms > 0 && serialSession === session && session.active) {
+      session.ttlTimer = schedule(() => {
+        session.ttlTimer = null;
+        expireSession(session, 'session_ttl');
+      }, ms);
+    }
+  }
+
+  function touchSession(session) {
+    if (!session || serialSession !== session || !session.active) return;
+    session.lastActivityAt = Date.now();
+    armIdleTimer(session);
+  }
+
   function broadcastSerialData(devicePath, buf) {
     const data = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+    const resolved = resolveDevicePath(devicePath);
+    if (serialSession && serialSession.device === resolved) {
+      touchSession(serialSession);
+    }
     broadcast({
       type: 'serial:data',
-      dev: devicePath,
+      dev: resolved,
       data: data.toString('base64'),
     });
   }
 
   function disposeSession(session) {
     if (!session) return;
+    clearSessionTimers(session);
     session.active = false;
     try { session.profile.dispose(); } catch (e) { /* ignore */ }
+  }
+
+  function expireSession(session, reason) {
+    if (!session || serialSession !== session) return false;
+    clearSessionTimers(session);
+    serialSession = null;
+    disposeSession(session);
+    const event = { dev: session.device, reason, at: Date.now() };
+    stats.serialClosedEvents.push(event);
+    if (reason === 'idle_timeout') stats.idleExpirations += 1;
+    if (reason === 'session_ttl') stats.ttlExpirations += 1;
+    broadcast({ type: 'serial:closed', dev: session.device, reason });
+    return true;
   }
 
   function closeSerialSession() {
@@ -336,34 +435,48 @@ async function createMockDeviceAgent(options = {}) {
     if (session.refs <= 0) {
       serialSession = null;
       disposeSession(session);
+    } else {
+      touchSession(session);
     }
   }
 
   function openSerial(devicePath, baudRaw, clientId) {
     const baud = parseInt(baudRaw === undefined || baudRaw === null ? 115200 : baudRaw, 10);
     if (!Number.isFinite(baud) || baud <= 0) throw new Error(`invalid baud rate: ${baudRaw}`);
-    const cfg = profiles[devicePath];
-    if (!cfg) throw new Error(`serial device is not in the allowlist: ${devicePath}`);
+    const requestedDevice = devicePath;
+    const realDevice = resolveDevicePath(requestedDevice);
+    if (unpluggedDevices.has(realDevice) || unpluggedDevices.has(requestedDevice)) {
+      throw new Error(`serial device not found: ${realDevice}`);
+    }
+    const cfg = profiles[realDevice];
+    if (!cfg) throw new Error(`serial device is not in the allowlist: ${requestedDevice}`);
     if (serialSession) {
-      if (serialSession.device !== devicePath) {
+      if (serialSession.device !== realDevice) {
         throw new Error(`serial port busy: ${serialSession.device} is already open`);
       }
       if (serialSession.baud !== baud) {
-        throw new Error(`serial port ${devicePath} is already open at ${serialSession.baud} baud`);
+        throw new Error(`serial port ${realDevice} is already open at ${serialSession.baud} baud`);
       }
-      if (serialSession.refs >= maxRefs) throw new Error(`too many open references for ${devicePath}`);
+      if (serialSession.refs >= maxRefs) throw new Error(`too many open references for ${realDevice}`);
       serialSession.refs += 1;
       serialSession.owners.set(clientId, (serialSession.owners.get(clientId) || 0) + 1);
-      return { ok: true, device: devicePath, baud, refs: serialSession.refs };
+      touchSession(serialSession);
+      return { ok: true, device: realDevice, baud, refs: serialSession.refs };
     }
 
+    const now = Date.now();
     const session = {
-      device: devicePath,
+      device: realDevice,
+      requestedDevice,
       baud,
       refs: 1,
       owners: new Map([[clientId, 1]]),
       generation: ++sessionSeq,
       active: true,
+      openedAt: now,
+      lastActivityAt: now,
+      idleTimer: null,
+      ttlTimer: null,
       profile: null,
     };
     const io = {
@@ -383,12 +496,14 @@ async function createMockDeviceAgent(options = {}) {
       options: cfg.options || {},
     });
     serialSession = session;
+    armIdleTimer(session);
+    armTtlTimer(session);
     try {
       session.profile.onConnect();
     } catch (e) {
       stats.errors.push({ message: e && e.message ? e.message : String(e) });
     }
-    return { ok: true, device: devicePath, baud, refs: 1 };
+    return { ok: true, device: realDevice, baud, refs: 1 };
   }
 
   function writeSerial(dataB64, clientId) {
@@ -400,6 +515,7 @@ async function createMockDeviceAgent(options = {}) {
     const session = serialSession;
     if (!session || !session.active) throw new Error('serial port not open');
     if (!session.owners.has(clientId)) throw new Error('serial port is owned by another client');
+    touchSession(session);
     session.profile.onData(buf);
     return { ok: true, bytes: buf.length };
   }
@@ -412,10 +528,38 @@ async function createMockDeviceAgent(options = {}) {
     if (owned > 1) session.owners.set(clientId, owned - 1);
     else session.owners.delete(clientId);
     session.refs -= 1;
-    if (session.refs > 0) return { ok: true, refs: session.refs };
+    if (session.refs > 0) {
+      touchSession(session);
+      return { ok: true, refs: session.refs };
+    }
     serialSession = null;
     disposeSession(session);
     return { ok: true };
+  }
+
+  function hotUnplug(devicePath) {
+    const target = devicePath
+      ? resolveDevicePath(devicePath)
+      : ((serialSession && serialSession.device) || Object.keys(profiles)[0]);
+    unpluggedDevices.add(target);
+    if (serialSession && serialSession.device === target) {
+      expireSession(serialSession, 'hot_unplug');
+    }
+    return target;
+  }
+
+  function replug(devicePath) {
+    if (devicePath === undefined || devicePath === null) {
+      unpluggedDevices.clear();
+      return;
+    }
+    unpluggedDevices.delete(resolveDevicePath(devicePath));
+    unpluggedDevices.delete(devicePath);
+  }
+
+  function injectReadError(reason = 'read_error') {
+    if (!serialSession) return false;
+    return expireSession(serialSession, reason);
   }
 
   function dispatch(cmd, args, clientId) {
@@ -639,24 +783,50 @@ async function createMockDeviceAgent(options = {}) {
     dispatchWsOut(ws, frame);
   }
 
+  function dropSlowClient(ws) {
+    if (ws.slowDropped) return;
+    ws.slowDropped = true;
+    stats.slowClientDrops += 1;
+    try { ws.close(1008, 'slow client'); } catch (e) { resetSocket(ws.socket); }
+  }
+
   function dispatchWsOut(ws, frame) {
-    if (ws.closed || ws.socket.destroyed) return;
+    if (ws.closed || ws.closing || ws.socket.destroyed) return;
+    const limit = Number(serialConfig.maxOutboundBytes) || 0;
+    const queued = Number(ws.outQueueBytes) || 0;
+    const socketBuffered = typeof ws.socket.writableLength === 'number' ? ws.socket.writableLength : 0;
+    if (limit > 0) {
+      if (ws.paused) {
+        if ((ws.pausedBytes || 0) + frame.length > limit) {
+          dropSlowClient(ws);
+          return;
+        }
+        ws.pausedBytes = (ws.pausedBytes || 0) + frame.length;
+      } else if (queued + socketBuffered + frame.length > limit) {
+        dropSlowClient(ws);
+        return;
+      }
+    }
     const chunkSize = Math.max(0, Number(fault.writeChunkSize) || 0);
     if (chunkSize > 0 && frame.length > chunkSize) {
       for (let off = 0; off < frame.length; off += chunkSize) {
-        ws.outQueue.push(frame.subarray(off, Math.min(frame.length, off + chunkSize)));
+        const piece = frame.subarray(off, Math.min(frame.length, off + chunkSize));
+        ws.outQueue.push(piece);
+        ws.outQueueBytes = (ws.outQueueBytes || 0) + piece.length;
       }
     } else {
       ws.outQueue.push(frame);
+      ws.outQueueBytes = (ws.outQueueBytes || 0) + frame.length;
     }
     pumpWsOut(ws);
   }
 
   function pumpWsOut(ws) {
-    if (ws.closed || ws.closing || ws.outTimer) return;
+    if (ws.closed || ws.closing || ws.slowDropped || ws.outTimer) return;
     if (fault.writePaused) return;
     if (ws.outQueue.length === 0) return;
     const chunk = ws.outQueue.shift();
+    ws.outQueueBytes = Math.max(0, (ws.outQueueBytes || 0) - chunk.length);
     ws.writeNow(chunk);
     if (ws.outQueue.length > 0) {
       const delay = Math.max(0, Number(fault.writeDelayMs) || 0);
@@ -826,7 +996,13 @@ async function createMockDeviceAgent(options = {}) {
       timers.delete(ws.outTimer);
       ws.outTimer = null;
     }
+    if (ws.helloDelayTimer) {
+      clearTimeout(ws.helloDelayTimer);
+      timers.delete(ws.helloDelayTimer);
+      ws.helloDelayTimer = null;
+    }
     ws.outQueue = [];
+    ws.outQueueBytes = 0;
     clients.delete(ws);
     stats.activeWs = clients.size;
     releaseClient(ws.clientId);
@@ -876,7 +1052,12 @@ async function createMockDeviceAgent(options = {}) {
       fragBytes: 0,
       maxFrameSize: wsMaxFrameBytes,
       outQueue: [],
+      outQueueBytes: 0,
       outTimer: null,
+      paused: false,
+      pausedBytes: 0,
+      slowDropped: false,
+      helloDelayTimer: null,
       writeCalls: 0,
       closed: false,
       closing: false,
@@ -957,7 +1138,29 @@ async function createMockDeviceAgent(options = {}) {
       if (!ws.closed) cleanupWs(ws);
     });
 
-    ws.sendText(JSON.stringify({ type: 'hello', result: status() }));
+    if (serialConfig.helloRace) {
+      stats.helloRaceFrames += 1;
+      const dev = (serialSession && serialSession.device)
+        || Object.keys(profiles)[0]
+        || '/dev/ttySIM0';
+      ws.sendText(JSON.stringify({
+        type: 'serial:data',
+        dev,
+        data: Buffer.from('pre-hello').toString('base64'),
+      }));
+    }
+    const sendHello = () => {
+      if (ws.closed || ws.closing) return;
+      ws.sendText(JSON.stringify({ type: 'hello', result: status() }));
+    };
+    if (Number(serialConfig.helloDelayMs) > 0) {
+      ws.helloDelayTimer = schedule(() => {
+        ws.helloDelayTimer = null;
+        sendHello();
+      }, serialConfig.helloDelayMs);
+    } else {
+      sendHello();
+    }
     startHeartbeat(ws);
     if (head && head.length > 0) {
       ws.buf = Buffer.concat([ws.buf, head]);
@@ -1130,6 +1333,13 @@ async function createMockDeviceAgent(options = {}) {
     httpServer.listen(Number.isInteger(options.port) ? options.port : 0, host);
   });
 
+  function resolveClient(target) {
+    if (target && typeof target === 'object') return target;
+    const list = [...clients];
+    if (typeof target === 'number') return list[target] || null;
+    return list[0] || null;
+  }
+
   const agent = {
     host,
     port,
@@ -1140,12 +1350,43 @@ async function createMockDeviceAgent(options = {}) {
     fault,
     flap,
     profiles,
+    aliases,
+    serialConfig,
     sockets,
     clients,
     get session() { return serialSession; },
     dispatch,
     status,
     capabilities,
+    resolveDevicePath,
+    pauseClient(target) {
+      const ws = resolveClient(target);
+      if (!ws) return false;
+      ws.paused = true;
+      ws.pausedBytes = 0;
+      try { ws.socket.pause(); } catch (e) { /* ignore */ }
+      return true;
+    },
+    resumeClient(target) {
+      const ws = resolveClient(target);
+      if (!ws) return false;
+      ws.paused = false;
+      ws.pausedBytes = 0;
+      try { ws.socket.resume(); } catch (e) { /* ignore */ }
+      return true;
+    },
+    hotUnplug(devicePath) {
+      return hotUnplug(devicePath);
+    },
+    replug(devicePath) {
+      replug(devicePath);
+    },
+    injectReadError(reason = 'read_error') {
+      return injectReadError(reason);
+    },
+    expireSession(reason = 'manual') {
+      return serialSession ? expireSession(serialSession, reason) : false;
+    },
     setFault(patch = {}) {
       Object.assign(fault, patch);
       if (fault.writePaused === false) {
@@ -1205,7 +1446,12 @@ async function createMockDeviceAgent(options = {}) {
       broadcast(event);
     },
     sendSerialData(devicePath, buf) {
-      broadcastSerialData(devicePath, buf);
+      if (buf === undefined) {
+        const fallback = (serialSession && serialSession.device) || Object.keys(profiles)[0];
+        broadcastSerialData(fallback, devicePath);
+      } else {
+        broadcastSerialData(devicePath, buf);
+      }
     },
     sendLargeText(size = 1024) {
       const text = 'x'.repeat(Math.max(0, Number(size) || 0));
@@ -1241,7 +1487,13 @@ async function createMockDeviceAgent(options = {}) {
         return {
           residualConnections: sockets.size,
           residualWsClients: clients.size,
-          stats: { ...stats, protocolErrors: stats.protocolErrors.slice(), errors: stats.errors.slice(), commands: stats.commands.slice() },
+          stats: {
+            ...stats,
+            serialClosedEvents: stats.serialClosedEvents.slice(),
+            protocolErrors: stats.protocolErrors.slice(),
+            errors: stats.errors.slice(),
+            commands: stats.commands.slice(),
+          },
         };
       })();
       return closePromise;
@@ -1264,6 +1516,11 @@ function parseCliArgs(argv) {
     httpMaxBody: 32 * 1024 * 1024,
     heartbeatIntervalMs: 0,
     heartbeatTimeoutMs: 0,
+    serialIdleTimeoutMs: 0,
+    serialSessionTtlMs: 0,
+    maxOutboundBytes: 0,
+    aliases: {},
+    helloRace: false,
     help: false,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -1280,6 +1537,15 @@ function parseCliArgs(argv) {
     else if (a === '--http-max-body') args.httpMaxBody = Number(argv[++i]);
     else if (a === '--heartbeat-interval') args.heartbeatIntervalMs = Number(argv[++i]);
     else if (a === '--heartbeat-timeout') args.heartbeatTimeoutMs = Number(argv[++i]);
+    else if (a === '--serial-idle-timeout-ms') args.serialIdleTimeoutMs = Number(argv[++i]);
+    else if (a === '--serial-session-ttl-ms') args.serialSessionTtlMs = Number(argv[++i]);
+    else if (a === '--max-outbound-bytes') args.maxOutboundBytes = Number(argv[++i]);
+    else if (a === '--alias') {
+      const pair = String(argv[++i] || '');
+      const idx = pair.indexOf('=');
+      if (idx <= 0 || idx === pair.length - 1) throw new Error('--alias expects alias=realpath');
+      args.aliases[pair.slice(0, idx)] = pair.slice(idx + 1);
+    } else if (a === '--hello-race') args.helloRace = true;
     else throw new Error(`unknown argument: ${a}`);
   }
   return args;
@@ -1298,6 +1564,8 @@ async function main() {
       '  --max-connections 32 --max-ws-clients 8',
       '  --ws-max-frame-bytes 1048576 --http-max-body 33554432',
       '  --heartbeat-interval <ms> --heartbeat-timeout <ms>',
+      '  --serial-idle-timeout-ms <ms> --serial-session-ttl-ms <ms>',
+      '  --max-outbound-bytes <n> --alias <alias>=<realpath> --hello-race',
       '  --help',
       '',
     ].join('\n'));
@@ -1315,6 +1583,11 @@ async function main() {
     httpMaxBody: args.httpMaxBody,
     heartbeatIntervalMs: args.heartbeatIntervalMs,
     heartbeatTimeoutMs: args.heartbeatTimeoutMs,
+    serialIdleTimeoutMs: args.serialIdleTimeoutMs,
+    serialSessionTtlMs: args.serialSessionTtlMs,
+    maxOutboundBytes: args.maxOutboundBytes,
+    aliases: args.aliases,
+    helloRace: args.helloRace,
   });
   process.stdout.write(
     `[mock-device-agent] ${agent.url} profile=${args.profile} auth=${args.token ? 'bearer' : 'loopback-only'}\n`,

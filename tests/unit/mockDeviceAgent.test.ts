@@ -607,3 +607,172 @@ describe('mock Device Agent WebSocket', () => {
     expect(again).toBe(result);
   });
 });
+
+describe('mock Device Agent realism (realpath, lifecycle events, races, slow clients)', () => {
+  it('resolves /dev/serial/by-id aliases to realpaths on open and in serial:data', async () => {
+    const agent = await makeAgent({
+      token: TOKEN,
+      aliases: { '/dev/serial/by-id/usb-test': '/dev/ttySIM0' },
+    });
+    const ws = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(ws, (m) => m.type === 'hello', 1000, 'hello');
+
+    wsSendCommand(ws, 1, 'device:serial:open', { device: '/dev/serial/by-id/usb-test', baud: 115200 });
+    const openReply = await wsWaitMessage(ws, (m) => m.id === 1, 1000, 'alias open');
+    expect(openReply).toMatchObject({ ok: true, device: '/dev/ttySIM0', baud: 115200, refs: 1 });
+    expect(agent.session.device).toBe('/dev/ttySIM0');
+    expect(agent.session.requestedDevice).toBe('/dev/serial/by-id/usb-test');
+    expect(agent.capabilities().serial.open.device).toBe('/dev/ttySIM0');
+    expect(agent.capabilities().serial.ports.map((p: any) => p.path)).toContain('/dev/ttySIM0');
+
+    wsSendCommand(ws, 2, 'device:serial:write', { data: b64('alias-rx') });
+    const dataMsg = await wsWaitMessage(
+      ws,
+      (m) => m.type === 'serial:data' && Buffer.from(m.data, 'base64').toString() === 'alias-rx',
+      1000,
+      'alias rx',
+    );
+    expect(dataMsg.dev).toBe('/dev/ttySIM0');
+    ws.ws.close();
+  });
+
+  it('expires idle sessions, publishes serial:closed and allows reopen', async () => {
+    const agent = await makeAgent({ token: TOKEN, serialIdleTimeoutMs: 80 });
+    const ws = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(ws, (m) => m.type === 'hello', 1000, 'hello');
+    wsSendCommand(ws, 1, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    await wsWaitMessage(ws, (m) => m.id === 1, 1000, 'open');
+
+    const closed = await wsWaitMessage(ws, (m) => m.type === 'serial:closed', 1500, 'idle serial:closed');
+    expect(closed).toMatchObject({ dev: '/dev/ttySIM0', reason: 'idle_timeout' });
+    expect(agent.session).toBe(null);
+    expect(agent.stats.idleExpirations).toBe(1);
+    expect(agent.stats.serialClosedEvents.length).toBe(1);
+
+    wsSendCommand(ws, 2, 'device:serial:write', { data: b64('x') });
+    const writeErr = await wsWaitMessage(ws, (m) => m.id === 2, 1000, 'write after expiry');
+    expect(writeErr.ok).toBe(false);
+    expect(writeErr.error).toMatch(/not open/);
+
+    wsSendCommand(ws, 3, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    const reopened = await wsWaitMessage(ws, (m) => m.id === 3, 1000, 'reopen');
+    expect(reopened.ok).toBe(true);
+    ws.ws.close();
+  });
+
+  it('extends idle timeout on activity while session TTL expires regardless of activity', async () => {
+    const agent = await makeAgent({ token: TOKEN, serialIdleTimeoutMs: 120, serialSessionTtlMs: 5000 });
+    const ws = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(ws, (m) => m.type === 'hello', 1000, 'hello');
+    wsSendCommand(ws, 1, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    await wsWaitMessage(ws, (m) => m.id === 1, 1000, 'open');
+    for (let i = 0; i < 4; i++) {
+      await sleep(50);
+      wsSendCommand(ws, 10 + i, 'device:serial:write', { data: b64('a') });
+      const reply = await wsWaitMessage(ws, (m) => m.id === 10 + i, 1000, `write ${i}`);
+      expect(reply.ok).toBe(true);
+      expect(agent.session).not.toBe(null);
+    }
+    const idleClosed = await wsWaitMessage(ws, (m) => m.type === 'serial:closed', 1500, 'idle after activity');
+    expect(idleClosed.reason).toBe('idle_timeout');
+    ws.ws.close();
+
+    const ttlAgent = await makeAgent({ token: TOKEN, serialIdleTimeoutMs: 5000, serialSessionTtlMs: 120 });
+    const wsTtl = await wsConnect(ttlAgent, { token: TOKEN });
+    await wsWaitMessage(wsTtl, (m) => m.type === 'hello', 1000, 'ttl hello');
+    wsSendCommand(wsTtl, 1, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    await wsWaitMessage(wsTtl, (m) => m.id === 1, 1000, 'ttl open');
+    await sleep(50);
+    wsSendCommand(wsTtl, 2, 'device:serial:write', { data: b64('b') });
+    await wsWaitMessage(wsTtl, (m) => m.id === 2, 1000, 'ttl write');
+    const ttlClosed = await wsWaitMessage(wsTtl, (m) => m.type === 'serial:closed', 1500, 'ttl closed');
+    expect(ttlClosed).toMatchObject({ dev: '/dev/ttySIM0', reason: 'session_ttl' });
+    expect(ttlAgent.stats.ttlExpirations).toBe(1);
+    wsTtl.ws.close();
+  });
+
+  it('simulates reader errors and hot unplug with serial:closed; reopen is blocked until replug', async () => {
+    const agent = await makeAgent({ token: TOKEN });
+    const ws = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(ws, (m) => m.type === 'hello', 1000, 'hello');
+    wsSendCommand(ws, 1, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    await wsWaitMessage(ws, (m) => m.id === 1, 1000, 'open');
+
+    expect(agent.injectReadError()).toBe(true);
+    const readClosed = await wsWaitMessage(
+      ws,
+      (m) => m.type === 'serial:closed' && m.reason === 'read_error',
+      1000,
+      'read_error serial:closed',
+    );
+    expect(readClosed.dev).toBe('/dev/ttySIM0');
+    expect(agent.session).toBe(null);
+
+    wsSendCommand(ws, 2, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    expect((await wsWaitMessage(ws, (m) => m.id === 2, 1000, 'reopen after read error')).ok).toBe(true);
+
+    expect(agent.hotUnplug()).toBe('/dev/ttySIM0');
+    const unplugClosed = await wsWaitMessage(
+      ws,
+      (m) => m.type === 'serial:closed' && m.reason === 'hot_unplug',
+      1000,
+      'hot_unplug serial:closed',
+    );
+    expect(unplugClosed.dev).toBe('/dev/ttySIM0');
+    expect(agent.session).toBe(null);
+    expect(agent.capabilities().serial.ports.some((p: any) => p.path === '/dev/ttySIM0')).toBe(false);
+
+    wsSendCommand(ws, 3, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    const failed = await wsWaitMessage(ws, (m) => m.id === 3, 1000, 'open while unplugged');
+    expect(failed.ok).toBe(false);
+    expect(failed.error).toMatch(/not found/);
+
+    agent.replug();
+    wsSendCommand(ws, 4, 'device:serial:open', { device: '/dev/ttySIM0', baud: 115200 });
+    expect((await wsWaitMessage(ws, (m) => m.id === 4, 1000, 'open after replug')).ok).toBe(true);
+    ws.ws.close();
+  });
+
+  it('sends hello first by default and can simulate a pre-hello serial:data race', async () => {
+    const normal = await makeAgent({ token: TOKEN });
+    const wsNormal = await wsConnect(normal, { token: TOKEN });
+    await wsWaitMessage(wsNormal, (m) => m.type === 'hello', 1000, 'hello');
+    expect(wsNormal.messages[0].type).toBe('hello');
+    wsNormal.ws.close();
+
+    const racy = await makeAgent({ token: TOKEN, helloRace: true });
+    const wsRacy = await wsConnect(racy, { token: TOKEN });
+    await waitFor(() => wsRacy.messages.length >= 2, 1000, 'hello race frames');
+    expect(wsRacy.messages[0].type).toBe('serial:data');
+    expect(Buffer.from(wsRacy.messages[0].data, 'base64').toString()).toBe('pre-hello');
+    expect(wsRacy.messages[1].type).toBe('hello');
+    expect(racy.stats.helloRaceFrames).toBe(1);
+    wsRacy.ws.close();
+  });
+
+  it('drops slow clients when the bounded outbound queue overflows without affecting fast clients', async () => {
+    const agent = await makeAgent({ token: TOKEN, maxOutboundBytes: 2048 });
+    const slow = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(slow, (m) => m.type === 'hello', 1000, 'slow hello');
+    const fast = await wsConnect(agent, { token: TOKEN });
+    await wsWaitMessage(fast, (m) => m.type === 'hello', 1000, 'fast hello');
+
+    expect(agent.pauseClient(0)).toBe(true);
+    const chunk = 'x'.repeat(600);
+    for (let i = 0; i < 10; i++) {
+      agent.sendEvent({ type: 'chunk', seq: i, data: chunk });
+      await sleep(5);
+    }
+    await waitFor(() => slow.closed || slow.errors.length > 0, 1500, 'slow client dropped');
+    await waitFor(
+      () => fast.messages.filter((m) => m.type === 'chunk').length >= 10,
+      1500,
+      'fast client received all chunks',
+    );
+    expect(agent.stats.slowClientDrops).toBeGreaterThanOrEqual(1);
+    expect(slow.closed).toBe(true);
+    if (slow.closeCode !== null) expect(slow.closeCode).toBe(1008);
+    expect(fast.closed).toBe(false);
+    fast.ws.close();
+  });
+});
