@@ -278,6 +278,73 @@ class SerialSessionTests(unittest.TestCase):
         self.assertEqual(sorted(chunks), sorted(payloads))
         self.assertIsNone(backend.status()["open"])
 
+    def test_refs_bound_to_clients_and_non_owner_rejected(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        self.addCleanup(backend.stop)
+        self.assertEqual(
+            backend.open_port(self.path, 115200, client_id="ws:1")["refs"], 1
+        )
+        self.assertEqual(
+            backend.open_port(self.path, 115200, client_id="ws:2")["refs"], 2
+        )
+        payload = base64.b64encode(b"x").decode()
+        # A client without a reference cannot write or close another's session.
+        with self.assertRaises(ValueError):
+            backend.write_port(payload, client_id="ws:3")
+        with self.assertRaises(ValueError):
+            backend.close_port(client_id="ws:3")
+        self.assertEqual(backend.status()["open"]["refs"], 2)
+        self.assertEqual(backend.status()["open"]["clients"], 2)
+
+        self.assertEqual(backend.close_port(client_id="ws:2")["refs"], 1)
+        self.assertIsNotNone(backend.status()["open"])
+        self.assertTrue(backend.close_port(client_id="ws:1")["ok"])
+        self.assertIsNone(backend.status()["open"])
+
+    def test_release_client_drops_only_its_references(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        backend.open_port(self.path, 115200, client_id="ws:2")
+        backend.release_client("ws:unknown")
+        self.assertEqual(backend.status()["open"]["refs"], 2)
+        self.assertEqual(backend.release_client("ws:1")["refs"], 1)
+        self.assertIsNotNone(backend.status()["open"])
+        self.assertTrue(backend.release_client("ws:2")["ok"])
+        self.assertIsNone(backend.status()["open"])
+
+    def test_serial_session_ttl_expires_and_reclaims(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 0.3,
+             "serial_idle_timeout": 10.0}
+        )
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="http:127.0.0.1")
+        session = backend._session
+        self.assertIsNotNone(session)
+        deadline = time.monotonic() + 2.0
+        while backend.status()["open"] is not None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(backend.status()["open"])
+        self.assertFalse(session.thread.is_alive())
+
+    def test_serial_idle_timeout_expires_and_activity_extends(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 10.0,
+             "serial_idle_timeout": 0.35}
+        )
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        payload = base64.b64encode(b"a").decode()
+        for _ in range(3):
+            time.sleep(0.15)
+            backend.write_port(payload, client_id="ws:1")
+        self.assertIsNotNone(backend.status()["open"])
+        deadline = time.monotonic() + 2.0
+        while backend.status()["open"] is not None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(backend.status()["open"])
+
     def test_concurrent_open_close_stress_no_ebadf(self):
         backend = SerialBridgeBackend({"serial_allow": [self.path]})
         self.addCleanup(backend.stop)

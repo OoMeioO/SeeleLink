@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -51,6 +52,7 @@ class InstallScriptTests(unittest.TestCase):
         self.assertIn('chmod 600 "$CONFIG_FILE"', self.text)
         self.assertIn('chmod 700 "$CONFIG_DIR"', self.text)
         self.assertIn('chmod 700 "$STATE_DIR"', self.text)
+        self.assertIn('chmod 700 "$STATE_DIR" "$STATE_DIR/ftp"', self.text)
         self.assertIn('chown "$SERVICE_USER":"$SERVICE_USER" "$CONFIG_FILE"', self.text)
         # umask is set before the config file is created.
         self.assertLess(
@@ -58,12 +60,36 @@ class InstallScriptTests(unittest.TestCase):
             self.text.index('cat > "$CONFIG_FILE"'),
         )
 
+    def test_generated_config_disables_ftp_and_has_no_default_password(self):
+        self.assertIn('"ftp_enabled": false', self.text)
+        self.assertIn('"ftp_bind": "127.0.0.1"', self.text)
+        self.assertIn('"ftp_root": "/var/lib/seelelink-agent/ftp"', self.text)
+        self.assertIn('"ftp_password": null', self.text)
+        self.assertNotIn("FTP_PASSWORD", self.text)
+
     def test_systemd_unit_is_non_root_and_private_umask(self):
         with open(UNIT_FILE, "r", encoding="utf-8") as handle:
             unit = handle.read()
         self.assertIn("User=seelelink", unit)
         self.assertNotIn("User=root", unit)
         self.assertIn("UMask=0077", unit)
+        self.assertIn("ReadWritePaths=/var/lib/seelelink-agent", unit)
+
+    def test_usb_pid_and_log_are_inside_writable_state_dir(self):
+        from seelelink_agent.backends.usb.configfs import UsbGadgetBackend
+
+        with open(UNIT_FILE, "r", encoding="utf-8") as handle:
+            unit = handle.read()
+        self.assertIn("ReadWritePaths=/var/lib/seelelink-agent", unit)
+        tmpdir = tempfile.mkdtemp(prefix="seelelink-usbstate-")
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        with mock.patch.object(UsbGadgetBackend, "_ensure_device_mode"):
+            backend = UsbGadgetBackend({"state_dir": tmpdir})
+        self.assertTrue(backend.usb_net_pid.startswith(tmpdir + os.sep))
+        self.assertTrue(backend.usb_net_log.startswith(tmpdir + os.sep))
+        self.assertTrue(backend.usb_net_leases.startswith(tmpdir + os.sep))
+        self.assertNotIn("/run/", backend.usb_net_pid)
+        self.assertNotIn("/var/log/", backend.usb_net_log)
 
     def test_help_and_rejected_token_flag_do_not_echo_secret(self):
         if not shutil.which("bash"):

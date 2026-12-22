@@ -16,6 +16,7 @@ timeouts, WebSocket frame size limits, request body limits and per-client
 rate limits.
 """
 
+import inspect
 import json
 import logging
 import socket
@@ -25,7 +26,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .redact import sanitize_log_line
-from .security import build_ssl_context, validate_security
+from .security import build_ssl_context, parse_bool, validate_security
 from .ws import WebSocket, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT
 
 LOG = logging.getLogger("seelelink_agent.server")
@@ -68,6 +69,8 @@ class RateLimiter:
 class AgentHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    tls_context = None
+    handshake_timeout = 5.0
 
     def __init__(self, server_address, handler, max_connections=32):
         self._slots = threading.BoundedSemaphore(max(1, int(max_connections)))
@@ -75,18 +78,35 @@ class AgentHTTPServer(ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
-            try:
-                request.sendall(
-                    b"HTTP/1.1 503 Service Unavailable\r\n"
-                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-            except OSError:
-                pass
+            # Under TLS, do not answer in plaintext; just drop the connection.
+            if self.tls_context is None:
+                try:
+                    request.sendall(
+                        b"HTTP/1.1 503 Service Unavailable\r\n"
+                        b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                except OSError:
+                    pass
             try:
                 self.close_request(request)
             except OSError:
                 pass
             return
+        if self.tls_context is not None:
+            # Wrap without handshaking here: the accept loop must never block
+            # on a slow or silent TLS client.  Handshake happens per-connection
+            # in process_request_thread with a bounded timeout.
+            try:
+                request = self.tls_context.wrap_socket(
+                    request, server_side=True, do_handshake_on_connect=False
+                )
+            except Exception:
+                self._slots.release()
+                try:
+                    self.close_request(request)
+                except OSError:
+                    pass
+                return
         try:
             super().process_request(request, client_address)
         except Exception:
@@ -96,6 +116,21 @@ class AgentHTTPServer(ThreadingHTTPServer):
             except OSError:
                 pass
             raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            if self.tls_context is not None:
+                try:
+                    request.settimeout(self.handshake_timeout)
+                    request.do_handshake()
+                except (OSError, ValueError):
+                    return
+            try:
+                self.finish_request(request, client_address)
+            except Exception:
+                self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
 
     def shutdown_request(self, request):
         try:
@@ -139,6 +174,8 @@ class AgentServer:
 
         self.clients = set()
         self._clients_lock = threading.Lock()
+        self._client_seq = 0
+        self.tls_handshake_timeout = float(config.get("tls_handshake_timeout", 5.0))
 
         server_cls = AgentHTTPServer
         if ":" in self.bind:
@@ -147,16 +184,18 @@ class AgentServer:
                 (AgentHTTPServer,),
                 {"address_family": socket.AF_INET6},
             )
+        self._tls_context = (
+            build_ssl_context(config)
+            if parse_bool("tls_enabled", config.get("tls_enabled", False))
+            else None
+        )
         self._httpd = server_cls(
             (self.bind, self.port),
             _make_handler(self),
             max_connections=self.max_connections,
         )
-        self._tls_context = build_ssl_context(config) if config.get("tls_enabled") else None
-        if self._tls_context is not None:
-            self._httpd.socket = self._tls_context.wrap_socket(
-                self._httpd.socket, server_side=True
-            )
+        self._httpd.tls_context = self._tls_context
+        self._httpd.handshake_timeout = self.tls_handshake_timeout
         self._thread = None
 
     @property
@@ -199,6 +238,11 @@ class AgentServer:
                 ws.close()
             self.clients.clear()
 
+    def next_client_id(self, prefix):
+        with self._clients_lock:
+            self._client_seq += 1
+            return "%s:%d" % (prefix, self._client_seq)
+
     # -- websocket fan-out -------------------------------------------------
     def add_client(self, ws):
         with self._clients_lock:
@@ -219,6 +263,30 @@ class AgentServer:
         for ws in targets:
             if not ws.closed:
                 ws.send_text(message)
+
+
+def _call_dispatch(agent, cmd, args, client_id):
+    """Pass the server-assigned client identity when the agent supports it."""
+    dispatch = agent.dispatch
+    try:
+        params = inspect.signature(dispatch).parameters
+        accepts = "client_id" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+    except (TypeError, ValueError):
+        accepts = False
+    if accepts:
+        return dispatch(cmd, args, client_id=client_id)
+    return dispatch(cmd, args)
+
+
+def _release_client(agent, client_id):
+    release = getattr(agent, "release_client", None)
+    if callable(release):
+        try:
+            release(client_id)
+        except Exception:
+            LOG.exception("client release failed")
 
 
 def _make_handler(agent_server):
@@ -354,7 +422,9 @@ def _make_handler(agent_server):
             cmd = body.get("cmd") or ""
             args = body.get("args") or {}
             try:
-                result = agent_server.agent.dispatch(cmd, args)
+                result = _call_dispatch(
+                    agent_server.agent, cmd, args, "http:%s" % self._client_ip()
+                )
             except Exception:
                 LOG.exception("command dispatch failed")
                 return self._send_json({"ok": False, "error": "internal error"}, 500)
@@ -375,6 +445,7 @@ def _make_handler(agent_server):
             if not agent_server.add_client(ws):
                 ws.close(1013, "too many websocket clients")
                 return
+            client_id = agent_server.next_client_id("ws:%s" % self._client_ip())
             LOG.info("websocket client connected: %s", self._client_ip())
             deadline = time.monotonic() + agent_server.ws_max_duration
             try:
@@ -423,7 +494,9 @@ def _make_handler(agent_server):
                         cmd = msg.get("cmd") or ""
                         args = msg.get("args") or {}
                         try:
-                            reply = agent_server.agent.dispatch(cmd, args)
+                            reply = _call_dispatch(
+                                agent_server.agent, cmd, args, client_id
+                            )
                         except Exception:
                             LOG.exception("command dispatch failed")
                             reply = {"ok": False, "error": "internal error"}
@@ -436,6 +509,7 @@ def _make_handler(agent_server):
             finally:
                 agent_server.remove_client(ws)
                 ws.close()
+                _release_client(agent_server.agent, client_id)
                 LOG.info("websocket client disconnected: %s", self._client_ip())
 
     return Handler

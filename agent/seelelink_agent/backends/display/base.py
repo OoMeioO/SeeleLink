@@ -69,7 +69,7 @@ class DisplayBackend(Backend):
         }
 
     # -- dispatch ----------------------------------------------------------
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         if action == "status":
             return self.status()
         if action == "image":

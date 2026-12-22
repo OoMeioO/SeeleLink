@@ -5,6 +5,7 @@ of RFC 959 for file browsing and transfers.  A JSON ``list`` action is also
 provided so the UI can render a tree without opening a second connection.
 """
 
+import hmac
 import logging
 import os
 import socket
@@ -12,6 +13,7 @@ import threading
 import time
 
 from ...core.registry import Backend
+from ...core.security import ConfigError, parse_bool, validate_plaintext_bind
 
 LOG = logging.getLogger("seelelink_agent.ftp")
 
@@ -21,14 +23,19 @@ class FtpServerBackend(Backend):
 
     @classmethod
     def detect(cls, config):
-        return bool(config.get("ftp_enabled", True))
+        # Fail closed: FTP is disabled unless explicitly enabled; invalid
+        # boolean values raise (caught by Registry, leaving FTP unavailable).
+        return parse_bool("ftp_enabled", config.get("ftp_enabled", False))
 
     def __init__(self, config):
         super().__init__(config)
-        self.root = os.path.abspath(config.get("ftp_root") or "/")
-        self.port = int(config.get("ftp_port") or 2121)
+        self.root = os.path.abspath(config.get("ftp_root") or "/var/lib/seelelink-agent/ftp")
+        port = config.get("ftp_port")
+        self.port = 2121 if port is None else int(port)
+        self.bind = str(config.get("ftp_bind") or "127.0.0.1").strip()
         self.user = config.get("ftp_user") or "seelelink"
-        self.password = config.get("ftp_password") or "seelelink"
+        # No built-in default password: FTP must be explicitly configured.
+        self.password = config.get("ftp_password") or ""
         self._sock = None
         self._thread = None
         self._stop = threading.Event()
@@ -36,16 +43,31 @@ class FtpServerBackend(Backend):
 
     # -- lifecycle ---------------------------------------------------------
     def start(self):
+        if not self.password or self.password == "seelelink":
+            raise ValueError(
+                "ftp_enabled requires a non-default ftp_password (set a strong random secret)"
+            )
+        if self.root == os.sep:
+            raise ValueError(
+                "ftp_root must be a dedicated directory, not / (set ftp_root)"
+            )
+        try:
+            validate_plaintext_bind(self.bind, self.config, service="FTP")
+        except ConfigError as exc:
+            raise ValueError(str(exc))
         if not os.path.isdir(self.root):
             LOG.warning("ftp root %s missing, ftp disabled", self.root)
             return
-        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        family = socket.AF_INET6 if ":" in self.bind else socket.AF_INET
+        self._sock = socket.socket(family, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("0.0.0.0", self.port))
+        self._sock.bind((self.bind, self.port))
         self._sock.listen(8)
+        if self.port == 0:
+            self.port = self._sock.getsockname()[1]
         self._thread = threading.Thread(target=self._accept_loop, name="ftp", daemon=True)
         self._thread.start()
-        LOG.info("ftp server on 0.0.0.0:%d root=%s", self.port, self.root)
+        LOG.info("ftp server on %s:%d root=%s", self.bind, self.port, self.root)
 
     def stop(self):
         self._stop.set()
@@ -104,6 +126,7 @@ class FtpServerBackend(Backend):
     def capabilities(self):
         return {
             "root": self.root,
+            "bind": self.bind,
             "port": self.port,
             "user": self.user,
             "running": self._sock is not None,
@@ -113,11 +136,12 @@ class FtpServerBackend(Backend):
     def status(self):
         return {
             "root": self.root,
+            "bind": self.bind,
             "port": self.port,
             "running": self._sock is not None,
         }
 
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         if action == "status":
             return self.status()
         if action == "list":
@@ -157,9 +181,10 @@ class FtpSession(threading.Thread):
 
     def _open_pasv(self):
         self._close_pasv()
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        family = socket.AF_INET6 if ":" in self.server.bind else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("0.0.0.0", 0))
+        sock.bind((self.server.bind, 0))
         sock.listen(1)
         sock.settimeout(15)
         self.pasv_sock = sock
@@ -236,7 +261,13 @@ class FtpSession(threading.Thread):
             self.send("331 Password required")
             return True
         if cmd in ("PASS",):
-            if self.user == self.server.user and arg == self.server.password:
+            user_ok = hmac.compare_digest(
+                (self.user or "").encode("utf-8"), (self.server.user or "").encode("utf-8")
+            )
+            pass_ok = hmac.compare_digest(
+                arg.encode("utf-8"), (self.server.password or "").encode("utf-8")
+            )
+            if user_ok and pass_ok:
                 self.authed = True
                 self.send("230 Logged in")
             else:

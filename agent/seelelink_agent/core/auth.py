@@ -11,6 +11,8 @@ unless ``allow_remote_without_token`` was explicitly enabled.
 import hmac
 import ipaddress
 
+from .security import parse_bool
+
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
@@ -36,7 +38,9 @@ def _get_header(headers, name):
 class Auth:
     def __init__(self, token="", allow_remote_without_token=False):
         self.token = (token or "").strip()
-        self.allow_remote_without_token = bool(allow_remote_without_token)
+        self.allow_remote_without_token = parse_bool(
+            "allow_remote_without_token", allow_remote_without_token
+        )
 
     def check(self, headers, client_ip=None, query=None):
         # Query-string tokens are never accepted, even alongside a valid header.

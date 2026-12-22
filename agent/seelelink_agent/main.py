@@ -15,7 +15,7 @@ from .core.auth import Auth
 from .core.config import load_config, setup_logging
 from .core.discovery import DiscoveryBeacon
 from .core.registry import Registry
-from .core.security import ConfigError, ensure_not_root, validate_security
+from .core.security import ConfigError, ensure_not_root, parse_bool, validate_security
 from .core.server import AgentServer
 
 from .backends.display.x3_fb import X3FbDisplay
@@ -44,7 +44,9 @@ class Agent:
         self.started_at = time.time()
         self.auth = Auth(
             token=config.get("token"),
-            allow_remote_without_token=bool(config.get("allow_remote_without_token", False)),
+            allow_remote_without_token=parse_bool(
+                "allow_remote_without_token", config.get("allow_remote_without_token", False)
+            ),
         )
         self.registry = Registry(config, BACKEND_CLASSES, publisher=self.broadcast)
         self.server = AgentServer(self, config, self.auth)
@@ -91,7 +93,7 @@ class Agent:
     def capabilities(self):
         return self.registry.capabilities()
 
-    def dispatch(self, cmd, args):
+    def dispatch(self, cmd, args, client_id=None):
         if cmd in ("device:status", "status", ""):
             return {"ok": True, "result": self.status()}
         if cmd in ("device:caps", "caps"):
@@ -103,8 +105,11 @@ class Agent:
             if len(parts) < 3:
                 return {"ok": False, "error": "malformed command: %s" % cmd}
             _, namespace, action = parts
-            return self.registry.handle(namespace, action, args)
+            return self.registry.handle(namespace, action, args, client_id=client_id)
         return {"ok": False, "error": "unknown command: %s" % cmd}
+
+    def release_client(self, client_id):
+        self.registry.release_client(client_id)
 
     def broadcast(self, message):
         self.server.broadcast(message)
@@ -172,21 +177,31 @@ def main(argv=None):
     if args.allow_root:
         overrides["allow_root"] = True
 
-    config = load_config(args.config, overrides)
+    try:
+        config = load_config(args.config, overrides)
+    except ConfigError as exc:
+        print("seelelink-agent: %s" % exc, file=sys.stderr)
+        return 2
     setup_logging(
         config.get("log_level", "INFO"),
         secrets=[config.get("token"), config.get("ftp_password")],
     )
 
+    try:
+        ensure_not_root(config)
+        validate_security(config)
+    except ConfigError as exc:
+        LOG.error("startup refused: %s", exc)
+        return 2
+
     if args.print_caps:
-        registry = Registry(config, BACKEND_CLASSES)
+        # Probe capabilities without starting any network backends (FTP, etc.).
+        registry = Registry(config, BACKEND_CLASSES, start_backends=False)
         print(json.dumps(registry.capabilities(), ensure_ascii=False, indent=2))
         registry.stop()
         return 0
 
     try:
-        ensure_not_root(config)
-        validate_security(config)
         agent = Agent(config)
     except ConfigError as exc:
         LOG.error("startup refused: %s", exc)

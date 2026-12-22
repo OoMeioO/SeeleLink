@@ -31,6 +31,21 @@ class ConfigError(ValueError):
     """Raised when the configuration violates the startup security policy."""
 
 
+def parse_bool(key, value):
+    """Strict boolean parsing: accept bool or explicit "true"/"false" strings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        normalised = value.strip().lower()
+        if normalised == "true":
+            return True
+        if normalised == "false":
+            return False
+    raise ConfigError(
+        "invalid boolean value for %s: expected true/false, got %r" % (key, value)
+    )
+
+
 def _normalise_host(host):
     return str(host or "").strip().strip("[]").lower()
 
@@ -62,13 +77,37 @@ def is_tailnet_host(host):
     return addr in TAILNET_V6
 
 
+def validate_plaintext_bind(bind, config, service="service"):
+    """Allow plaintext only on loopback or an explicitly opted-in tailnet bind."""
+    if is_loopback_host(bind):
+        return
+    allow_plaintext = parse_bool(
+        "allow_insecure_plaintext", config.get("allow_insecure_plaintext", False)
+    )
+    if not allow_plaintext:
+        raise ConfigError(
+            "refusing plaintext %s on non-loopback bind %s: bind 127.0.0.1 "
+            "behind SSH/VPN, or enable TLS; for a tailnet bind set "
+            "allow_insecure_plaintext=true explicitly" % (service, bind)
+        )
+    if not is_tailnet_host(bind):
+        raise ConfigError(
+            "plaintext %s is only allowed on a tailnet address "
+            "(100.64.0.0/10 or fd7a:115c:a1e0::/48) or loopback, got %s" % (service, bind)
+        )
+
+
 def validate_security(config):
     """Validate the bind/auth/transport combination or raise ConfigError."""
     bind = str(config.get("bind") or "127.0.0.1").strip()
     token = str(config.get("token") or "").strip()
-    allow_remote = bool(config.get("allow_remote_without_token", False))
-    tls_enabled = bool(config.get("tls_enabled", False))
-    allow_plaintext = bool(config.get("allow_insecure_plaintext", False))
+    allow_remote = parse_bool(
+        "allow_remote_without_token", config.get("allow_remote_without_token", False)
+    )
+    tls_enabled = parse_bool("tls_enabled", config.get("tls_enabled", False))
+    allow_plaintext = parse_bool(
+        "allow_insecure_plaintext", config.get("allow_insecure_plaintext", False)
+    )
     loopback = is_loopback_host(bind)
 
     if not token and not allow_remote and not loopback:
@@ -114,7 +153,8 @@ def ensure_not_root(config):
     geteuid = getattr(os, "geteuid", None)
     if geteuid is None:
         return
-    if geteuid() == 0 and not bool(config.get("allow_root", False)):
+    allow_root = parse_bool("allow_root", config.get("allow_root", False))
+    if geteuid() == 0 and not allow_root:
         raise ConfigError(
             "refusing to run as root: run as the dedicated unprivileged user "
             "(see systemd unit / install.sh) or explicitly set allow_root=true"

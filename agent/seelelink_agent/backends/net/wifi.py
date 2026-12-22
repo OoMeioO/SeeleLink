@@ -258,7 +258,7 @@ class WifiBackend(Backend):
             "actions": ["status", "wifi:scan", "wifi:connect", "wifi:forget", "wifi:profiles"],
         }
 
-    def handle(self, action, args):
+    def handle(self, action, args, client_id=None):
         if action == "status":
             return self.status()
         if action == "wifi:scan":
