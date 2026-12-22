@@ -1,0 +1,254 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NODE_OPTIONS: '--max-old-space-size=4096'
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  verify:
+    name: Verify (supply chain / build / unit / offline)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies (official registry + locked integrity)
+        run: npm ci --no-fund
+      - name: Dependency provenance and install-script gate
+        run: npm run check:deps
+      - name: Production dependency audit (high/critical blocking)
+        run: npm run audit
+      - name: Full dependency audit report (dev included, informational)
+        run: |
+          npm audit --json > audit-report.json || true
+      - name: Secrets / public repository gate
+        run: npm run check:public
+      - name: Type check
+        run: npm run typecheck
+      - name: Build
+        run: npm run build
+      - name: Unit tests
+        run: npm run test:unit
+      - name: Offline loopback tests
+        run: npm run test:offline
+      - name: Generate SBOM (CycloneDX 1.5)
+        run: npm run sbom
+      - name: Upload supply-chain evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: supply-chain-evidence
+          path: |
+            sbom.cdx.json
+            audit-report.json
+          retention-days: 30
+
+  build-windows:
+    name: Build Windows (NSIS, signed)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --no-fund
+      - name: Install Electron binary (official checksums.json verification)
+        run: node node_modules/electron/install.js
+      - name: Require Windows code-signing secrets
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+        run: |
+          if [ -z "$CSC_LINK" ] || [ -z "$CSC_KEY_PASSWORD" ]; then
+            echo "ERROR: Windows code-signing certificate secrets are required (WIN_CSC_LINK/CSC_LINK and WIN_CSC_KEY_PASSWORD/CSC_KEY_PASSWORD)." >&2
+            exit 1
+          fi
+      - name: Build
+        run: npm run build
+      - name: Package NSIS (signed)
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+        run: npx electron-builder --win nsis --publish never
+      - name: Write SHA256 checksums
+        shell: bash
+        run: node scripts/generate-checksums.cjs release --out release/SHA256SUMS-windows.txt
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-release
+          path: |
+            release/*.exe
+            release/latest.yml
+            release/SHA256SUMS-windows.txt
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS (pkg + dmg, signed + notarized)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --no-fund
+      - name: Install Electron binary (official checksums.json verification)
+        run: node node_modules/electron/install.js
+      - name: Require macOS signing and notarization secrets
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CSC_LINK" ] || [ -z "$CSC_KEY_PASSWORD" ]; then
+            echo "ERROR: Developer ID Application certificate secrets are required (MAC_CSC_LINK/CSC_LINK and MAC_CSC_KEY_PASSWORD/CSC_KEY_PASSWORD)." >&2
+            exit 1
+          fi
+          if [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_ID" ] && [ -n "$APPLE_API_ISSUER" ]; then
+            echo "Notarization credentials: App Store Connect API key"
+          elif [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            echo "Notarization credentials: Apple ID"
+          else
+            echo "ERROR: notarization secrets are required (APPLE_API_KEY/APPLE_API_KEY_ID/APPLE_API_ISSUER or APPLE_ID/APPLE_APP_SPECIFIC_PASSWORD/APPLE_TEAM_ID)." >&2
+            exit 1
+          fi
+      - name: Build
+        run: npm run build
+      - name: Package pkg + dmg (signed + notarized)
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK || secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD || secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npx electron-builder --mac pkg dmg --publish never
+      - name: Write SHA256 checksums
+        shell: bash
+        run: node scripts/generate-checksums.cjs release --out release/SHA256SUMS-macos.txt
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-release
+          path: |
+            release/*.pkg
+            release/*.dmg
+            release/latest*.yml
+            release/SHA256SUMS-macos.txt
+          retention-days: 7
+
+  build-linux:
+    name: Build Linux (AppImage)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - name: Install dependencies
+        run: npm ci --no-fund
+      - name: Install Electron binary (official checksums.json verification)
+        run: node node_modules/electron/install.js
+      - name: Build
+        run: npm run build
+      - name: Package AppImage
+        run: npx electron-builder --linux AppImage --publish never
+      - name: Write SHA256 checksums
+        shell: bash
+        run: node scripts/generate-checksums.cjs release --out release/SHA256SUMS-linux.txt
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-release
+          path: |
+            release/*.AppImage
+            release/latest*.yml
+            release/SHA256SUMS-linux.txt
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Download supply-chain evidence
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: supply-chain-evidence
+          path: evidence
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-release
+          path: dist/windows
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: macos-release
+          path: dist/macos
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-release
+          path: dist/linux
+      - name: Verify release checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/generate-checksums.cjs dist/windows --verify --out dist/windows/SHA256SUMS-windows.txt
+          node scripts/generate-checksums.cjs dist/macos --verify --out dist/macos/SHA256SUMS-macos.txt
+          node scripts/generate-checksums.cjs dist/linux --verify --out dist/linux/SHA256SUMS-linux.txt
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cp evidence/sbom.cdx.json "dist/SeeleLink-${TAG}-sbom.cdx.json"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "SeeleLink $TAG" --notes "SeeleLink $TAG" --verify-tag
+          gh release upload "$TAG" \
+            dist/windows/* dist/macos/* dist/linux/* "dist/SeeleLink-${TAG}-sbom.cdx.json" \
+            --clobber
+          echo "Uploaded:"
+          find dist -maxdepth 2 -type f -print

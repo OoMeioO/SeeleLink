@@ -13,7 +13,9 @@ docs/
 ├── architecture.md            # Architecture overview (Chinese)
 ├── modules.md                 # Module deep dive (Chinese)
 ├── DEVELOPMENT.md             # Development guide (Chinese)
-├── RELEASE.md                 # Packaging, release and auto-update (Chinese)
+├── RELEASE.md                 # Packaging, release, signing and auto-update (Chinese)
+├── SUPPLY_CHAIN.md            # Dependency governance, CI, SBOM, update integrity (Chinese)
+├── ELECTRON_UPGRADE.md        # Electron 30 -> 45 upgrade assessment (Chinese)
 ├── macos.md                   # macOS install/permissions/build notes (Chinese)
 ├── TERMINAL.md                # Terminal mount-all design (Chinese)
 ├── IPC.md                     # IPC registry (core subset, Chinese)
@@ -47,7 +49,9 @@ docs/
 | [TERMINAL.md](TERMINAL.md) | Terminal system design |
 | [IPC.md](IPC.md) | IPC registry (core subset) |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Development guide |
-| [RELEASE.md](RELEASE.md) | Packaging, release and auto-update |
+| [RELEASE.md](RELEASE.md) | Packaging, release, signing and auto-update |
+| [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md) | Dependency governance, CI gates, SBOM, update verification |
+| [ELECTRON_UPGRADE.md](ELECTRON_UPGRADE.md) | Electron upgrade assessment and validation |
 | [macos.md](macos.md) | macOS install/permissions/build notes |
 | [TODO.md](TODO.md) | TODO and completed work |
 
@@ -63,12 +67,19 @@ docs/
 ## Common Commands
 
 ```bash
-npm install
+npm ci
+node node_modules/electron/install.js  # Electron 45 binary (checksums.json verified)
 npm run electron:dev   # development
 npm run build          # build only
 npm run dist:win       # Windows NSIS installer
 npm run dist:mac       # macOS pkg + dmg (arm64 + x64)
-npm test               # unit + offline/integration tests
+npm run test:unit      # Vitest unit tests
+npm run test:offline   # offline loopback gate
+npm run test:electron  # Electron E2E
+npm test               # unit + online integration (requires running 9380/9381)
+npm run check:deps     # registry/integrity/install-script gate
+npm run audit          # production dependency audit
+npm run sbom           # CycloneDX SBOM
 npm run check:public   # public-repo secret/vendor scan
 npm run gen:api        # regenerate generated-api-inventory.md
 ```

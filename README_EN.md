@@ -47,14 +47,17 @@ See [agent/README.md](agent/README.md).
 ## Quick Start
 
 ```bash
-npm install
+npm ci                  # Node >= 22.12; official registry + lockfile integrity
+node node_modules/electron/install.js  # download Electron 45 binary (checksums.json verified)
 npm run electron:dev   # development (build + launch)
 npm run build          # build only
+npm run test:offline    # offline loopback test gate
 npm run dist:win       # Windows installer (NSIS exe)
 npm run dist:mac       # macOS installer (pkg + dmg, arm64 + x64)
 ```
 
-> Release, auto-update and icon notes: [docs/RELEASE.md](docs/RELEASE.md).
+> Release, signing/notarization, auto-update and icon notes: [docs/RELEASE.md](docs/RELEASE.md).
+> Dependency governance, CI and SBOM: [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md).
 > macOS install, permissions (Screen Recording/Accessibility), Gatekeeper and build notes: [docs/macos.md](docs/macos.md).
 >
 > Screenshot black screen? Use `npm run electron:dev -- --debug-gpu` to disable hardware acceleration, or configure the capture mode in Settings (auto / foreground / gdi).
@@ -137,7 +140,7 @@ Legacy `config.json` / `connections.json` / `ir-data.json` are migrated on first
 | Platform | Status |
 |----------|--------|
 | Windows | ✅ Full (window automation, tray, NSIS) |
-| macOS | ✅ Core features (arm64 + x64, unsigned; automation limited — see [docs/macos.md](docs/macos.md)) |
+| macOS | ✅ Core features (arm64 + x64, macOS 13+; release builds signed/notarized, automation limited — see [docs/macos.md](docs/macos.md)) |
 | Linux | 🟡 Builds / functionality unverified |
 
 ---

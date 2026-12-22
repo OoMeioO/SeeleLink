@@ -160,7 +160,10 @@ function wsInvoke(port, token, action, data = {}) {
   try {
     app = await electron.launch({
       executablePath: ELECTRON,
-      args: ['.'],
+      // Isolate Chromium/Electron userData too: on macOS app.getPath('userData')
+      // uses NSHomeDirectory (ignores HOME), which would collide with a running
+      // SeeleLink instance's single-instance lock.
+      args: [`--user-data-dir=${path.join(home, 'electron-user-data')}`, '.'],
       cwd: REPO,
       env: { ...process.env, HOME: home, USERPROFILE: home },
       timeout: 30000,

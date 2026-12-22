@@ -36,3 +36,7 @@ coverage/
 # Python
 __pycache__/
 *.py[cod]
+
+# Generated SBOM / audit artifacts
+sbom.cdx.json
+audit-report.json

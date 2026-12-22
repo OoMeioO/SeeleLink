@@ -13,7 +13,9 @@ docs/
 ├── architecture.md            # 架构总览
 ├── modules.md                 # 模块详解
 ├── DEVELOPMENT.md             # 开发指南（Windows / macOS / Linux）
-├── RELEASE.md                 # 打包、发布与自动更新
+├── RELEASE.md                 # 打包、发布、签名与自动更新
+├── SUPPLY_CHAIN.md            # 依赖治理、CI、SBOM 与发布/更新完整性
+├── ELECTRON_UPGRADE.md        # Electron 30 → 45 升级评估与验证记录
 ├── macos.md                   # macOS 安装、权限、构建与已知限制
 ├── TERMINAL.md                # 终端 mount-all 设计
 ├── IPC.md                     # IPC 通道注册表（核心子集）
@@ -40,6 +42,8 @@ docs/
 | [modules.md](modules.md) | 模块详解 |
 | [DEVELOPMENT.md](DEVELOPMENT.md) | 开发、构建、调试与测试 |
 | [RELEASE.md](RELEASE.md) | 打包、发布、更新与签名 |
+| [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md) | 依赖治理、CI 门禁、SBOM、更新校验 |
+| [ELECTRON_UPGRADE.md](ELECTRON_UPGRADE.md) | Electron 升级评估与验证记录 |
 | [macos.md](macos.md) | macOS 安装/权限/构建/已知限制 |
 | [api-reference.md](api-reference.md) | API 覆盖矩阵（English） |
 | [api-reference-zh.md](api-reference-zh.md) | API 覆盖矩阵（中文） |
@@ -69,12 +73,19 @@ docs/
 ## 常用命令
 
 ```bash
-npm install
+npm ci
+node node_modules/electron/install.js  # Electron 45 二进制（校验 checksums.json）
 npm run electron:dev   # 开发模式
 npm run build          # 仅构建
 npm run dist:win       # Windows NSIS 安装包
 npm run dist:mac       # macOS pkg + dmg（arm64 + x64）
-npm test               # 单测 + 离线/集成测试
+npm run test:unit      # Vitest 单测
+npm run test:offline   # 离线回环门禁
+npm run test:electron  # Electron E2E
+npm test               # 单测 + 在线集成（需运行中的 9380/9381）
+npm run check:deps     # 依赖来源/完整性/安装脚本门禁
+npm run audit          # 生产依赖审计
+npm run sbom           # 生成 CycloneDX SBOM
 npm run check:public   # 公开仓库脱敏扫描
 npm run gen:api        # 重新生成 generated-api-inventory.md
 ```

@@ -8,6 +8,8 @@
  *   ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron scripts/test-updater.cjs
  *
  * 只执行 check + download，不会安装；退出码 0 表示链路通过。
+ * 注意：mock Release 的 asset 必须提供 digest: "sha256:<64hex>"（可选 size），
+ * 缺失或不匹配会被 updater 拒绝；完整动态校验见 tests/updater-integrity.cjs。
  */
 const { app } = require('electron');
 const { createUpdater } = require('../electron/updater.cjs');

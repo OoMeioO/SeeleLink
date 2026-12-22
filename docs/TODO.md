@@ -72,7 +72,7 @@
 - [x] 终端 Ctrl+C / Ctrl+V（平台感知）：有选中时 Ctrl+C 复制（无选中保持 SIGINT）；粘贴在 macOS 为 `Cmd+V`（`Ctrl+V` 保留 literal-next），Windows/Linux 为 `Ctrl+V`；`Ctrl+Shift+C/V` 为强制别名；粘贴绕过 bracketed paste，150ms 去重防止 xterm 6 双调用粘贴两遍
 - [x] Edit 菜单按焦点上下文工作：聚焦输入框/文本域时复制/粘贴到输入框，焦点在终端时作用于终端
 - [x] 文件拖放：拖到输入框/文本域 → 在光标处插入本地绝对路径（支持多文件）；拖到终端 → 粘贴路径；数字/密码/文件选择框自动跳过
-- [x] `webUtils.getPathForFile` 通过 preload 暴露，Electron 30+ 稳定取路径
+- [x] `webUtils.getPathForFile` 通过 preload 暴露，Electron 45 稳定取路径
 
 ### 2026-11 scrcpy 实时投屏
 
