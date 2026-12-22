@@ -23,6 +23,7 @@ import {
   formatRetryDelay,
   isCandidatePaired,
   isPeerPaired,
+  isTerminalTabConnected,
   makeInitialNetSerialStatus,
   parseNetSerialBaud,
   parseNetSerialPort,
@@ -116,11 +117,27 @@ describe('tailnet target validation (manual add)', () => {
   it('validates port 1-65535 as integer only', () => {
     expect(parseNetSerialPort('1')).toEqual({ ok: true, port: 1 });
     expect(parseNetSerialPort(65535)).toEqual({ ok: true, port: 65535 });
-    for (const bad of ['0', '65536', '-1', 'abc', '12.5', '', '  ', '001x', '1e3']) {
+    for (const bad of ['0', '65536', '70000', '-1', '-5', 'abc', '12.5', '', '  ', '001x', '1e3']) {
       const r = parseNetSerialPort(bad);
       expect(r.ok, bad).toBe(false);
       expect(r.error).toMatch(/1–65535/);
     }
+  });
+
+  it('tells users to move host:port ports into the port field', () => {
+    for (const host of [
+      '100.64.0.20:9400',
+      'tower.tailf91629.ts.net:9400',
+      '[fd7a:115c:a1e0::1]:9400',
+    ]) {
+      const r = validateNetSerialTarget({ host, port: '9400' });
+      expect(r.ok, host).toBe(false);
+      expect(r.field).toBe('host');
+      expect(r.error || '').toMatch(/端口字段/);
+      expect(r.error || '').toMatch(/不要包含端口/);
+    }
+    // Genuine tailnet IPv6 literals must still be accepted as hosts.
+    expect(validateNetSerialTarget({ host: 'fd7a:115c:a1e0::1', port: '9400' }).ok).toBe(true);
   });
 
   it('validates optional display name', () => {
@@ -136,6 +153,9 @@ describe('connection parameter validation', () => {
     expect(parseNetSerialBaud('auto').ok).toBe(false);
     expect(parseNetSerialBaud('0').ok).toBe(false);
     expect(parseNetSerialBaud('').ok).toBe(false);
+    for (const bad of ['-1', '-5', 'abc', '1e3', '10000001', '115200.5']) {
+      expect(parseNetSerialBaud(bad).ok, bad).toBe(false);
+    }
   });
 
   it('validates remote serial device path for Device Agent', () => {
@@ -352,8 +372,25 @@ describe('error/status/discovery formatting (no secret leakage)', () => {
     expect(describeNetSerialError({ code: 'NO_SERIAL_PORT', message: 'none' })).toMatch(/串口/);
     expect(describeNetSerialError({ code: 'MAX_RETRIES', message: 'x' })).toMatch(/重连次数已用尽/);
     expect(describeNetSerialError({ code: 'NETWORK_ERROR', message: `bad ${SENTINEL}` }, [SENTINEL])).not.toContain(SENTINEL);
+    const serialClosed = describeNetSerialError({ code: 'SERIAL_CLOSED', message: 'agent closed serial port (idle_timeout)' });
+    expect(serialClosed).toMatch(/自动重连/);
+    expect(serialClosed).toMatch(/检查设备/);
+    expect(serialClosed).not.toContain('agent closed serial port');
     expect(describeNetSerialError({ code: 'WEIRD', message: `Bearer ${SENTINEL}` }, [SENTINEL])).not.toContain(SENTINEL);
     expect(describeNetSerialError(null)).toBe('');
+  });
+
+  it('derives global terminal connectivity from live netserial state', () => {
+    const netTab = { connId: 'c1', conn: { type: 'netserial' } };
+    expect(isTerminalTabConnected(netTab, { c1: { state: 'ready' } })).toBe(true);
+    for (const state of ['connecting', 'reconnecting', 'closed', 'error', 'idle']) {
+      expect(isTerminalTabConnected(netTab, { c1: { state } }), state).toBe(false);
+    }
+    expect(isTerminalTabConnected(netTab, {})).toBe(false);
+    expect(isTerminalTabConnected(netTab, null)).toBe(false);
+    // Other terminal tabs keep their existing behavior.
+    expect(isTerminalTabConnected({ connId: 'c2', conn: { type: 'serial' } }, {})).toBe(true);
+    expect(isTerminalTabConnected({ connId: 'c3', conn: { type: 'ssh' } }, null)).toBe(true);
   });
 
   it('maps serial:connect/pair error strings to actionable hints', () => {
@@ -468,5 +505,13 @@ describe('UI wiring and token hygiene (static)', () => {
     const client = read('src/ui/netSerialClient.ts');
     expect(client).not.toMatch(/localStorage/);
     expect(client).not.toContain('?token=');
+  });
+
+  it('preserves raw port/baud input so invalid values reach validation', () => {
+    const page = read('src/ui/components/NetSerialPage.tsx');
+    expect(page).not.toContain("replace(/[^\\d]/g, '')");
+    expect(page).toContain('setManualPort(e.target.value)');
+    expect(page).toContain('setSettings({ port: e.target.value })');
+    expect(page).toContain('setSettings({ baudRate: e.target.value })');
   });
 });

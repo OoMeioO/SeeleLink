@@ -35,6 +35,7 @@ import {
 import {
   makeInitialNetSerialStatus,
   sameNetSerialEndpoint,
+  isTerminalTabConnected,
   validateNetSerialConnectionInput,
 } from './netSerialLogic';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
@@ -625,6 +626,7 @@ export default function App() {
   const wsOpen = useWorkspaceStore(s => s.open);
   const wsClose = useWorkspaceStore(s => s.close);
   const wsActivate = useWorkspaceStore(s => s.activate);
+  const netSerialStatuses = useNetSerialStore(s => s.statuses);
 
   const TERMINAL_KINDS: SessionKind[] = ['ssh', 'serial', 'netserial', 'powershell', 'cmd', 'websocket'];
   const terminalSessions = sessions.filter(s => TERMINAL_KINDS.includes(s.kind));
@@ -638,6 +640,13 @@ export default function App() {
   const connTabs: TerminalPanelTab[] = terminalSessions.map(s => ({
     id: s.key, connId: s.connId, conn: s.conn!, isConnected: false,
   }));
+  // Global status bar derives connectivity from real transport state where
+  // available (Tailnet serial) instead of only counting open terminal tabs.
+  const connectedTerminalCount = connTabs.filter((tab) => isTerminalTabConnected(tab, netSerialStatuses)).length;
+  const hasConnectedTerminal = connTabs.length > 0 && connectedTerminalCount > 0;
+  const globalStatusText = connTabs.length === 0
+    ? 'Disconnected'
+    : (hasConnectedTerminal ? `Connected (${connectedTerminalCount}/${connTabs.length})` : `Disconnected (0/${connTabs.length})`);
 
   // 打开会话(terminal 类型可多开;ftp 同连接去重聚焦)
   const openConnection = useCallback((conn: SavedConn) => {
@@ -2087,7 +2096,7 @@ export default function App() {
         <span>•</span>
         <span style={styles.statusItem}>{activeTab.toUpperCase()}</span>
         <span>•</span>
-        <span style={{ ...styles.statusItem, color: connTabs.length > 0 ? colors.success : colors.textTertiary }}>● {connTabs.length > 0 ? 'Connected' : 'Disconnected'}</span>
+        <span style={{ ...styles.statusItem, color: hasConnectedTerminal ? colors.success : colors.textTertiary }}>● {globalStatusText}</span>
         <TransferIndicator onOpen={() => setActiveTab('ftp')} />
         {isMac && <AdbStatus />}
         <div style={{ flex: 1 }} />

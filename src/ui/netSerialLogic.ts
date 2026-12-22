@@ -102,6 +102,27 @@ function validateHostField(hostInput: string): { ok: boolean; host?: string; err
   }
   const bare = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
 
+  // Catch common "host:port" mistakes (IPv4/hostname with a single colon, or
+  // bracketed IPv6 + port) before the generic IPv6 branch so the user is told
+  // to move the port into the dedicated port field instead of getting an
+  // unrelated "only tailnet IPv6 ..." message.
+  const hostPortMatch = /^([^:]+):([^:]+)$/.exec(bare);
+  if (hostPortMatch) {
+    const hostPart = hostPortMatch[1];
+    if (parseIPv4(hostPart) || (isValidHostname(hostPart) && hostPart.includes('.'))) {
+      return {
+        ok: false,
+        error: '主机栏不要包含端口（host:port）：请把端口填到端口字段，主机只填 MagicDNS 名称（*.ts.net）或 100.x tailnet IP',
+      };
+    }
+  }
+  if (/^\[[0-9a-fA-F:]+\]:[^:]*$/.test(bare)) {
+    return {
+      ok: false,
+      error: '主机栏不要包含端口（host:port）：请把端口填到端口字段，主机只填 MagicDNS 名称（*.ts.net）或 100.x tailnet IP',
+    };
+  }
+
   const v4 = parseIPv4(bare);
   if (v4) {
     const [a, b] = v4;
@@ -474,6 +495,7 @@ const ERROR_HINTS: Record<string, string> = {
   MAX_RETRIES: '重连次数已用尽：请检查网络与目标服务后手动重新连接。',
   HEARTBEAT_TIMEOUT: '心跳超时（连接可能已半开）：将尝试自动重连；若持续失败请检查目标主机与 tailnet 连通性。',
   HEARTBEAT_FAILED: '心跳发送失败：连接可能已中断，将尝试自动重连。',
+  SERIAL_CLOSED: '远端串口会话已关闭：可能是 Agent 空闲回收、设备热拔或读取错误；开启自动重连时会自动恢复，若反复出现请检查设备连接与占用情况后重试。',
   PROTOCOL_ERROR: '协议错误：目标返回了非预期响应，请确认端口对应的是 Device Agent 或原始 TCP 串口服务。',
   INVALID_RESPONSE: '响应无效：目标返回了非预期内容，请确认端口与服务类型匹配。',
   HTTP_ERROR: 'HTTP 错误：目标服务返回异常状态码，请确认端口与服务类型匹配。',
@@ -578,6 +600,22 @@ const STATE_DISPLAY: Record<SerialConnectionState, NetSerialStateDisplay> = {
 export function describeNetSerialState(state: SerialConnectionState | string | null | undefined): NetSerialStateDisplay {
   const key = String(state || 'idle') as SerialConnectionState;
   return STATE_DISPLAY[key] || STATE_DISPLAY.idle;
+}
+
+/**
+ * Whether a terminal tab should count as connected in the global status bar.
+ * Tailnet serial tabs use the live per-session transport state from
+ * netSerialStore; other terminal tabs keep their existing tab-presence
+ * behavior because App does not receive their live transport state.
+ */
+export function isTerminalTabConnected(
+  tab: { connId?: string; conn?: { type?: string } | null } | null | undefined,
+  netSerialStatuses?: Record<string, { state?: string } | undefined> | null,
+): boolean {
+  if (tab && tab.conn && tab.conn.type === 'netserial') {
+    return netSerialStatuses?.[tab.connId || '']?.state === 'ready';
+  }
+  return true;
 }
 
 export function formatRetryDelay(ms: number | null | undefined): string {

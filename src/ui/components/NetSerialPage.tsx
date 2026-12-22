@@ -505,7 +505,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <input
                 aria-label="端口"
                 value={manualPort}
-                onChange={(e) => { setManualPort(e.target.value.replace(/[^\d]/g, '')); if (manualError?.field === 'port') setManualError(null); }}
+                onChange={(e) => { setManualPort(e.target.value); if (manualError?.field === 'port') setManualError(null); }}
                 placeholder="9400"
                 inputMode="numeric"
                 style={{ ...styles.input, borderColor: manualError?.field === 'port' ? c.error : c.border }}
@@ -551,7 +551,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <input
                 aria-label="服务端口"
                 value={settings.port}
-                onChange={(e) => setSettings({ port: e.target.value.replace(/[^\d]/g, '') })}
+                onChange={(e) => setSettings({ port: e.target.value })}
                 inputMode="numeric"
                 placeholder={String(NET_SERIAL_TRANSPORT_DEFAULT_PORTS[transport])}
                 style={{ ...styles.input, borderColor: portRes.ok ? c.border : c.error }}
@@ -564,7 +564,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                 aria-label="波特率"
                 list="netserial-baud-presets"
                 value={settings.baudRate}
-                onChange={(e) => setSettings({ baudRate: e.target.value.replace(/[^\d]/g, '') })}
+                onChange={(e) => setSettings({ baudRate: e.target.value })}
                 placeholder={DEFAULT_NET_SERIAL_BAUD}
                 inputMode="numeric"
                 style={{ ...styles.input, borderColor: baudRes.ok ? c.border : c.error }}
