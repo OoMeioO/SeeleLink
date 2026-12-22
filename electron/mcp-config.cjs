@@ -47,6 +47,25 @@ function validateMcpServerConfig(cfg) {
   return { ok: true, error: null };
 }
 
+/**
+ * CORS / browser Origin policy for the MCP HTTP server.
+ *
+ * Non-browser clients (no Origin header) are allowed. Browser origins are
+ * restricted to explicit allowedOrigins, or — when allowedOrigins is empty —
+ * loopback origins ONLY while the server itself is bound to a loopback host.
+ * (Previously main.cjs referenced an undefined `isLoopbackHost` here, throwing
+ * ReferenceError on browser requests with an Origin header.)
+ */
+function isMcpOriginAllowed(cfg, origin) {
+  const originStr = origin || '';
+  if (!originStr) return true;
+  const allowedOrigins = Array.isArray(cfg && cfg.allowedOrigins) ? cfg.allowedOrigins : [];
+  if (allowedOrigins.includes('*')) return true;
+  if (allowedOrigins.includes(originStr)) return true;
+  const loopbackOrigin = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(originStr);
+  return allowedOrigins.length === 0 && isLoopbackMcpHost(cfg && cfg.host) && loopbackOrigin;
+}
+
 function buildMcpCopyConfig(cfg) {
   const host = String(cfg.host || '').trim();
   const urlHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
@@ -65,5 +84,6 @@ module.exports = {
   isValidMcpHost,
   isValidMcpPort,
   validateMcpServerConfig,
+  isMcpOriginAllowed,
   buildMcpCopyConfig,
 };

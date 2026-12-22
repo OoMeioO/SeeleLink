@@ -265,7 +265,7 @@ export function DeviceSidebar() {
           type="password"
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          placeholder="agent token"
+          placeholder="agent token（留空使用已保存）"
           style={input}
         />
         <button

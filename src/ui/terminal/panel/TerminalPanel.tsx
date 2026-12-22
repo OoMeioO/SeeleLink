@@ -153,7 +153,9 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
       try {
         switch (conn.type) {
           case 'ssh':
-            await electronAPI.sshConnect({ connId, host: conn.host!, port: conn.port, username: conn.username!, password: conn.password! });
+            // Saved connection passwords stay in the OS keychain; main resolves
+            // them via connectionId when password is omitted.
+            await electronAPI.sshConnect({ connId, host: conn.host!, port: conn.port, username: conn.username!, password: conn.password || '', connectionId: conn.id });
             break;
           case 'powershell':
             await electronAPI.psConnect(connId);

@@ -46,7 +46,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
   const [irPorts, setIrPorts] = useState<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>([]);
   const [boardProbing, setBoardProbing] = useState(false);
   const irBoards = irPorts.filter(p => p.isBoard);
-  const otherPorts = irPorts.filter(p => !p.isBoard && p.manufacturer);
+  const otherPorts = irPorts.filter(p => !p.isBoard && p.manufacturer && p.reason !== 'probe-disabled');
   const busyPorts = irPorts.filter(p => p.reason === 'busy');
 
   // IR 会话打开状态(全局标签栏;绿点 = 该设备遥控器已打开)
@@ -56,17 +56,18 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
   const irSessions = sessions.filter(x => x.kind === 'ir');
   const isSessionOpen = (deviceId: string) => irSessions.some(s => s.connId === deviceId);
 
-  const probeIrBoards = useCallback(async (force = false) => {
+  const probeIrBoards = useCallback(async (force = false, probe = false) => {
     setBoardProbing(true);
     try {
-      const r = await window.electronAPI?.irBoardList?.({ force });
+      // B-02: only explicit user action ("检测红外小板") opts into writing probe bytes.
+      const r = await window.electronAPI?.irBoardList?.({ force, probe });
       setIrPorts((r || []) as Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>);
     } catch (e) { /* ignore */ } finally {
       setBoardProbing(false);
     }
   }, []);
 
-  useEffect(() => { probeIrBoards(false); }, [probeIrBoards]);
+  useEffect(() => { probeIrBoards(false, false); }, [probeIrBoards]);
 
   const scanAdbDevices = useCallback(async () => {
     setScanning(true);
@@ -220,7 +221,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
           {sectionTitle(<Cable size={11} style={{ verticalAlign: 'middle' }} />, `红外小板 (USB)${irBoards.length ? ' · ' + irBoards.length : ''}`)}
           <div style={{ padding: '0 12px 6px' }}>
             <button
-              onClick={() => probeIrBoards(true)}
+              onClick={() => probeIrBoards(true, true)}
               disabled={boardProbing}
               style={{ ...styles.buttonSecondary, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
             >

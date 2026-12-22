@@ -377,6 +377,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   deviceCommand: (host, port, token, cmd, args) => ipcRenderer.invoke('device:command', { host, port, token, cmd, args }),
   deviceSubscribe: (host, port, token) => ipcRenderer.invoke('device:subscribe', { host, port, token }),
   deviceUnsubscribe: (key) => ipcRenderer.invoke('device:unsubscribe', key),
+  deviceTokenStatus: () => ipcRenderer.invoke('device:token:status'),
+  deviceTokenSet: (token) => ipcRenderer.invoke('device:token:set', token),
   onDeviceFound: (callback) => {
     const ch = 'device:found';
     ipcRenderer.removeAllListeners(ch);

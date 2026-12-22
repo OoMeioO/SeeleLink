@@ -73,7 +73,7 @@ function scoreBytes(buf) {
 }
 
 function isBusyError(message) {
-  return /access denied|busy|in use|占用|error 5\b|error 16\b|error 32\b/i.test(String(message || ''));
+  return /access denied|busy|in use|占用|cannot lock|lock port|error 5\b|error 16\b|error 32\b/i.test(String(message || ''));
 }
 
 function isFatalOpenError(message) {
@@ -110,7 +110,8 @@ function probeBaud(SerialPortCtor, portPath, baudRate, opts = {}) {
   return new Promise((resolve) => {
     let sp;
     try {
-      sp = new SerialPortCtor({ path: portPath, baudRate, autoOpen: false });
+      // lock: OS-level exclusivity (flock on POSIX / exclusive open on Windows)
+      sp = new SerialPortCtor({ path: portPath, baudRate, autoOpen: false, lock: opts.lock !== false });
     } catch (e) {
       return resolve({
         ok: false, baudRate, error: e.message,
@@ -219,6 +220,10 @@ function probeBaud(SerialPortCtor, portPath, baudRate, opts = {}) {
  */
 async function detectBaud(portPath, opts = {}) {
   if (!portPath) return { baud: DEFAULT_BAUD, reason: 'invalid-port' };
+  // B-02: validate the endpoint BEFORE opening/probing (no probing arbitrary paths).
+  if (typeof opts.validatePort === 'function' && !opts.validatePort(portPath)) {
+    return { baud: DEFAULT_BAUD, reason: 'invalid-port', error: 'invalid serial port' };
+  }
 
   const now = Date.now();
   const cached = cache.get(portPath);
@@ -230,34 +235,49 @@ async function detectBaud(portPath, opts = {}) {
   const log = typeof opts.log === 'function' ? opts.log : () => {};
   let lastError = null;
 
-  for (let i = 0; i < CANDIDATES.length; i++) {
-    const baud = CANDIDATES[i];
-    if (opts.signal && opts.signal.aborted) break;
-
-    const r = await probeBaud(SerialPortCtor, portPath, baud, opts);
-    log('[serial-baud]', portPath, baud, r.ok ? 'OK' : (r.error || 'no response'));
-
-    if (r.ok) {
-      const result = { baud, reason: 'detected', score: r };
-      cache.set(portPath, { at: Date.now(), ttl: DETECTED_TTL, result });
-      return result;
+  // B-02: serialize with Serial/IR via the shared arbiter. A probe takes an
+  // exclusive lease and refuses to touch a port another owner is using.
+  let leaseOwner = null;
+  if (opts.arbiter) {
+    leaseOwner = opts.owner || `probe:${portPath}`;
+    const acq = opts.arbiter.acquire(portPath, { owner: leaseOwner, kind: 'probe', baudRate: 0 });
+    if (!acq.ok) {
+      return { baud: DEFAULT_BAUD, reason: 'busy', error: acq.error };
     }
-    if (r.busy) {
-      // 端口被别的程序占用:继续扫没有意义,交给 connect 报友好错误
-      return { baud: DEFAULT_BAUD, reason: 'busy', error: r.error };
-    }
-    if (r.fatal) {
-      // 端口不存在/已拔出:不用再试其他波特率
-      return { baud: DEFAULT_BAUD, reason: 'open-failed', error: r.error };
-    }
-    lastError = r.error || null;
-    // 让驱动有时间完全释放上一次打开的句柄
-    if (i < CANDIDATES.length - 1) await delay(40);
   }
 
-  const result = { baud: DEFAULT_BAUD, reason: 'fallback', error: lastError || undefined };
-  cache.set(portPath, { at: Date.now(), ttl: FALLBACK_TTL, result });
-  return result;
+  try {
+    for (let i = 0; i < CANDIDATES.length; i++) {
+      const baud = CANDIDATES[i];
+      if (opts.signal && opts.signal.aborted) break;
+
+      const r = await probeBaud(SerialPortCtor, portPath, baud, opts);
+      log('[serial-baud]', portPath, baud, r.ok ? 'OK' : (r.error || 'no response'));
+
+      if (r.ok) {
+        const result = { baud, reason: 'detected', score: r };
+        cache.set(portPath, { at: Date.now(), ttl: DETECTED_TTL, result });
+        return result;
+      }
+      if (r.busy) {
+        // 端口被别的程序占用:继续扫没有意义,交给 connect 报友好错误
+        return { baud: DEFAULT_BAUD, reason: 'busy', error: r.error };
+      }
+      if (r.fatal) {
+        // 端口不存在/已拔出:不用再试其他波特率
+        return { baud: DEFAULT_BAUD, reason: 'open-failed', error: r.error };
+      }
+      lastError = r.error || null;
+      // 让驱动有时间完全释放上一次打开的句柄
+      if (i < CANDIDATES.length - 1) await delay(40);
+    }
+
+    const result = { baud: DEFAULT_BAUD, reason: 'fallback', error: lastError || undefined };
+    cache.set(portPath, { at: Date.now(), ttl: FALLBACK_TTL, result });
+    return result;
+  } finally {
+    if (opts.arbiter && leaseOwner) opts.arbiter.release(portPath, leaseOwner);
+  }
 }
 
 function clearCache(portPath) {

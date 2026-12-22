@@ -3,7 +3,7 @@
 > **Last updated:** 2026-12-02
 > **Three layers:** MCP (HTTP+SSE/9381) | Control API (TCP JSON/9380) | IPC (Electron/internal)
 >
-> **Note:** this coverage matrix predates some newer features (FTP, presets, log sessions, scrcpy, ADB Bridge). The authoritative command/tool list is [generated-api-inventory.md](generated-api-inventory.md) (126 Control API commands / 162 MCP tools). Treat ✅/❌ below as a legacy snapshot for the listed features.
+> **Note:** this coverage matrix predates some newer features (FTP, presets, log sessions, scrcpy, ADB Bridge). The authoritative command/tool list is [generated-api-inventory.md](generated-api-inventory.md) (128 Control API commands / 162 MCP tools). Treat ✅/❌ below as a legacy snapshot for the listed features.
 
 ---
 
@@ -16,7 +16,7 @@
 | **IPC** | Electron `ipcMain`/`ipcRenderer` | internal | `electron/main.cjs` + `electron/preload.js` |
 
 **Full feature list:**
-- **Control API:** 126 commands (see [control-api.md](control-api.md) and [generated-api-inventory.md](generated-api-inventory.md))
+- **Control API:** 128 commands (see [control-api.md](control-api.md) and [generated-api-inventory.md](generated-api-inventory.md))
 - **MCP:** 162 tools (see [mcp.md](mcp.md) and [generated-api-inventory.md](generated-api-inventory.md))
 
 ---

@@ -5,13 +5,16 @@
 
 ## 与代码对齐说明(2026-12-02)
 
-- **权威命令清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 Control API 命令(当前 **126** 个,含本文未写的 `ps:connect/send`、`ssh:connect/send`、`serial:connect/send`、`ws:connect/send`、全部 **18** 条 android、`terminal:output`、`app:show`、`quit` 等)。
+- **权威命令清单**:`docs/generated-api-inventory.md`(由 `node scripts/gen-api-inventory.cjs` 重新生成),覆盖全部 Control API 命令(当前 **128** 个,含本文未写的 `ps:connect/send`、`ssh:connect/send`、`serial:connect/send`、`ws:connect/send`、全部 **18** 条 android、`terminal:output`、`app:show`、`quit` 等)。
 - **本文表格是常用命令子集,不是完整清单**;新增命令请以 `generated-api-inventory.md` 为准。
 - **args 双形态**:位置数组 `[x,y]` 与对象 `{x,y}` 均可,各命令内部按需读取。
 - **响应语义**:命令失败会让外层返回 `{"ok":false,"error":...}`(不再出现"外层 ok:true、内层 ok:false"的双 ok);`ping` 返回字符串 `"pong"`。
 - **截图语义修正**:`control:screen:capture/captureRegion/captureWindow` 基于 **应用窗口** `webContents.capturePage()`,返回 `screen:"app"`(不是系统全屏)。
 - `window:eval` 仅开发模式可用。
-- **安全**:Control API 默认只绑定 `127.0.0.1`;绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`。
+- **安全**:Control API **默认只绑定 `127.0.0.1` 且没有认证**(本机任意进程可调用,这就是无认证边界);绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`(不推荐,远程暴露等于把整机控制权交给网络)。`serial:release` 为本地专用高风险命令:远程 Control API(`SEELELINK_ALLOW_REMOTE_CONTROL=1` 且非回环连接)与 WebBridge 默认均拒绝。
+- **凭据与日志(A-03 / D-01 / D-02)**:连接密码、WebBridge/MCP token、设备 token 使用 Electron `safeStorage` 加密为 `safe:v1:` blob 存入 `config.yaml`(权限 `0600`/目录 `0700`);密钥库不可用时明确报错,不回退明文。`app:getConnections`、`loadConnections`、`webBridge:getConfig`、`mcpApi:getConfig` 等通用查询只返回 `hasPassword/hasToken/tokenSet`,不返回明文;`mcpApi:getCopyConfig` 为显式一次性 reveal 且 TCP 通道拒绝。日志 sink 统一脱敏(URL userinfo/query、Authorization、token/password/私钥等);会话日志默认只记录元数据与字节长度(`log.transcript:false`),显式开启后写入脱敏内容并受 `retentionDays` 限制;`electron.log`/`debug.log`/会话日志权限均为 `0600`。
+- **串口共享与仲裁(B-01/B-02)**:同一物理串口(含别名 `COM3`/`com3`、macOS `/dev/cu.X`/`/dev/tty.X`)只挂一套端口级监听器,按活跃 `connId` 分发;断开一个标签只清理其路由/缓冲/日志,最后一个断开才关闭句柄。共享端口**仅允许相同波特率**,不同波特率明确拒绝(`already open at X baud (requested Y)`)。Serial/IR/波特率探测共用进程内租约仲裁 + OS 级独占锁(`serialport lock:true`,POSIX flock / Windows 独占打开)。自动波特率探测与 IR 探测默认不打开/不写入端口,需显式 opt-in:`serial:connect` 传 `allowProbe:true`(或 `settings.serial.autoProbe:true`),IR 列表传 `probe:true`(或 `settings.serial.irProbe:true`);探测前校验端点,网络端点不走本地 `SerialPort` 探测。
+- **网络串口目标策略(C-01)**:`serial:connect` 新增可选 `transport` 字段(默认 `local`,旧 payload 完全兼容);`transport: 'tcp'` 时使用 `host` + `tcpPort`(或 `port: 'host:port'`)。目标仅允许 tailnet:IPv4 `100.64.0.0/10` 或 MagicDNS `*.ts.net`;拒绝 loopback(`127.0.0.0/8`/`::1`/`localhost`)、link-local(`169.254.0.0/16`/`fe80::/10`)、云元数据(`169.254.169.254` 等)、组播/广播、私网 LAN 与公网地址;不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers` 进一步收紧。
 
 ## Overview
 
@@ -163,8 +166,15 @@ The Control API is a TCP JSON server that allows external programs to fully cont
 
 | Command | Args | Description |
 |---------|------|-------------|
-| `serial:list` | — | List available COM ports |
-| `serial:execute` | `[{connId,data}]` | Send data to serial connection |
+| `serial:list` | — | List available COM ports (local SerialPort.list) |
+| `serial:connect` | `[{connId,port,baudRate?,transport?,host?,tcpPort?}]` 或 `[connId,port,baudRate?]` | Connect local serial (default `transport:'local'`) or tailnet TCP serial bridge (`transport:'tcp'`; target policy enforced) |
+| `serial:execute` | `[{connId,data}]` 或 `[connId,data]` | Send data to serial connection |
+| `serial:send` | `[{connId,data}]` 或 `[connId,data]` | Send data to serial connection (alias used by MCP/WebBridge) |
+| `serial:disconnect` | `[connId]` 或 `[{connId}]` | Disconnect serial connection |
+| `serial:detectBaud` | `[{port,force?,allowProbe?}]` 或 `[port]` | Local baud-rate probe (local paths only; denied over WebBridge; requires explicit opt-in `allowProbe:true` or `settings.serial.autoProbe=true`; takes an exclusive arbitration lease and never opens/writes a busy or invalid port) |
+| `serial:state` | — | Serial connection state (includes `transport`) |
+| `serial:release` | `[{port}]` 或 `[port]` | Force-release a stuck local handle (**local-only**; denied over WebBridge/remote Control API) |
+| `serial:presets:get/save` | `[{connId}]` / `[connId]` | Serial preset buttons |
 
 ### PowerShell
 

@@ -16,7 +16,8 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 | `ps:connect / ps:execute / ps:send / ps:disconnect` | PowerShell 连接/执行/发送/断开(仅 Windows) |
 | `cmd:connect / cmd:execute / cmd:ready / cmd:disconnect` | 本地 shell(Windows: Git Bash;macOS: zsh;Linux: bash) |
 | `ssh:connect / ssh:execute / ssh:send / ssh:disconnect` | SSH |
-| `serial:list / serial:connect / serial:send / serial:execute / serial:disconnect` | 串口(GBK 自动解码) |
+| `serial:list / serial:connect / serial:send / serial:execute / serial:disconnect / serial:state / serial:detectBaud` | 串口(GBK 自动解码);`serial:connect` 兼容旧 `{connId,port,baudRate}`(默认 `transport:'local'`),可选 `{transport:'tcp',host,tcpPort}` 连接 tailnet 目标(`100.64.0.0/10` 或 MagicDNS `*.ts.net`) |
+| `serial:release` | 强制释放本地卡住句柄(**仅本地**:WebBridge 与远程 Control API 默认拒绝) |
 | `ws:connect / ws:send / ws:disconnect` | WebSocket |
 | `terminal:output` | 读某连接最近输出(环形缓冲尾部)——AI 执行命令后取回结果 |
 | `android:devices / android:connect / android:tap / swipe / text / key / screenshot / hierarchy / pageinfo / disconnect / getLocalIp / scanNetwork` | Android/ADB |
@@ -37,6 +38,7 @@ TCP JSON 协议,默认 `127.0.0.1:9380`。每行一个请求 `{"cmd":"<命令>",
 
 - 默认仅监听 `127.0.0.1`,无 token。**绑定非回环地址需要显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`**,否则服务拒绝启动;该模式没有鉴权,请只在可信网络使用。
 - 限流:每 socket 500 次/分钟;非本机来源另按 IP 限 5000 次/分钟。
+- 凭据与日志:连接密码/WebBridge/MCP/设备 token 存于 OS 密钥库(`safeStorage` 加密 blob);`config.yaml` `0600`/目录 `0700`;通用 API 只返回 `hasPassword/hasToken/tokenSet`;日志 sink 统一脱敏,会话日志默认仅元数据+字节长度(`log.transcript:false`),日志文件 `0600`。
 - 客户端示例见 `README.md` 与 `docs/control-api.md`。
 
-> 生成方式:`node scripts/gen-api-inventory.cjs` 重新生成命令清单(当前 126 条)。
+> 生成方式:`node scripts/gen-api-inventory.cjs` 重新生成命令清单(当前 128 条)。

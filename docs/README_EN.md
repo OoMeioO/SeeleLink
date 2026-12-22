@@ -58,7 +58,7 @@ docs/
 | Control API | 9380 | TCP JSON (loopback by default) |
 | MCP Server | 9381 | HTTP+SSE (disabled by default) |
 | WebBridge | 9382 | WebSocket (token auth) |
-| Web UI | 9383 | HTTP (`?token=`) |
+| Web UI | 9383 | HTTP (enter token on auth page; no token in URL) |
 
 ## Common Commands
 

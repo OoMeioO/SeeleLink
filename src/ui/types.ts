@@ -20,6 +20,8 @@ export interface SavedConn {
   port?: string;
   username?: string;
   password?: string;
+  /** Public API view: true when a password is stored in the OS keychain. */
+  hasPassword?: boolean;
   serialPort?: string;
   baudRate?: string;
   url?: string;
@@ -216,6 +218,9 @@ export interface McpSetConfigResult {
 export interface LogConfig {
   enabled: boolean;
   path: string | null;
+  /** Explicit opt-in to record redacted payload transcripts (default false = metadata only). */
+  transcript?: boolean;
+  retentionDays?: number;
 }
 
 // IR Types
@@ -455,14 +460,14 @@ export interface WindowAPI {
   onPsData: (connId: string, callback: (data: string) => void) => void;
   
   // SSH
-  sshConnect: (config: { connId: string; host: string; port?: string; username: string; password?: string }) => Promise<void>;
+  sshConnect: (config: { connId: string; host: string; port?: string; username: string; password?: string; connectionId?: string; savedConnectionId?: string }) => Promise<void>;
   sshDisconnect: (connId: string) => Promise<void>;
   sshExecute: (connId: string, cmd: string) => Promise<void>;
   sshResize: (connId: string, cols: number, rows: number) => Promise<string>;
   onSshData: (connId: string, callback: (data: string) => void) => void;
   
   // Serial
-  serialConnect: (config: { connId: string; port: string; baudRate: string }) => Promise<void>;
+  serialConnect: (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<void>;
   serialList: () => Promise<ComPortInfo[]>;
@@ -591,7 +596,7 @@ export interface WindowAPI {
   adbBridgeDeleteTunnel: (id: string) => Promise<{ ok: boolean; tunnels: AdbBridgeTunnel[]; error?: string }>;
 
   // FTP
-  ftpConnect: (params: { connId: string; host: string; port?: string | number; username?: string; password?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
+  ftpConnect: (params: { connId: string; host: string; port?: string | number; username?: string; password?: string; connectionId?: string }) => Promise<{ ok: boolean; error?: string; code?: number; cwd?: string }>;
   ftpDisconnect: (connId: string) => Promise<{ ok: boolean }>;
   ftpList: (connId: string, dir?: string) => Promise<{ ok: boolean; cwd?: string; items?: FtpFileEntry[]; error?: string }>;
   ftpPwd: (connId: string) => Promise<{ ok: boolean; cwd?: string; error?: string }>;
@@ -621,7 +626,7 @@ export interface WindowAPI {
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
   // --- USB IR board (PL2303/CH340 NEC blaster) ---
-  irBoardList: (opts?: { force?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
+  irBoardList: (opts?: { force?: boolean; probe?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
   irBoardConnect: (connId: string, port: string) => Promise<{ ok: boolean; port?: string; error?: string }>;
   irBoardSend: (connId: string, header: number, addr: number, cmd: number) => Promise<{ ok: boolean; ack?: boolean; frame?: string; error?: string }>;
   irBoardSendRaw: (connId: string, hex: string) => Promise<{ ok: boolean; bytes?: number; hex?: string; error?: string }>;
@@ -633,12 +638,12 @@ export interface WindowAPI {
   showItemInFolder: (targetPath: string) => Promise<{ ok: boolean; error?: string }>;
 
   // ── Legacy Session Log API (preload log:* — distinct from log-session:*) ──
-  logGetConfig: () => Promise<{ enabled: boolean; path: string | null } | null>;
-  logSetConfig: (config: { enabled: boolean; path?: string | null }) => Promise<void>;
+  logGetConfig: () => Promise<{ enabled: boolean; path: string | null; transcript?: boolean; retentionDays?: number } | null>;
+  logSetConfig: (config: { enabled: boolean; path?: string | null; transcript?: boolean; retentionDays?: number }) => Promise<void>;
   logOpenFolder: (logId: string | null) => Promise<void>;
 
   // ── WebBridge management ─────────────────────────────────────────────
-  webBridgeGetConfig: () => Promise<{ enabled: boolean; token: string | null; port: number; connectedIps: string[]; lanIp: string }>;
+  webBridgeGetConfig: () => Promise<{ enabled: boolean; token?: string | null; hasToken?: boolean; tokenSet?: boolean; port: number; host?: string; allowRemote?: boolean; remote?: boolean; loopbackOnly?: boolean; listening?: boolean; bindError?: string | null; tokenError?: string | null; connectedIps: string[]; lanIp: string }>;
   webBridgeSetEnabled: (enabled: boolean) => Promise<void>;
   webBridgeRegenerateToken: () => Promise<string>;
   webBridgeSetToken: (token: string) => Promise<{ ok: boolean; error?: string }>;

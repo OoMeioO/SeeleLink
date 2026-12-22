@@ -194,6 +194,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authTokenInput, setAuthTokenInput] = useState('');
+  const [browserWsUrl, setBrowserWsUrl] = useState('ws://localhost:9382');
 
   // 平台能力（窗口 chrome / 终端类型 / 功能显隐）
   const [caps, setCaps] = useState<AppCapabilities | null>(null);
@@ -260,6 +262,36 @@ export default function App() {
   const [tunnels, setTunnels] = useState<AdbBridgeTunnel[]>([]);
   const [selectedTunnelId, setSelectedTunnelId] = useState<string | null>(null);
 
+  // Connect to WebBridge in browser mode with an explicitly entered token.
+  // D-02: tokens are never read from / embedded in the URL.
+  const connectBrowser = useCallback(async (rawToken: string) => {
+    const wsToken = String(rawToken || '').trim();
+    if (!wsToken) {
+      setAuthError('请输入 WebBridge token 进行认证');
+      return;
+    }
+    setAuthError(null);
+    try {
+      const { createWebAPI, getWebAPI } = await import('./webAPI');
+      const api = createWebAPI(browserWsUrl, wsToken);
+      // @ts-ignore - we're setting a runtime property
+      window.electronAPI = api;
+      const instance = getWebAPI();
+      if (instance) {
+        try {
+          await instance.connect(browserWsUrl, wsToken);
+          setApiReady(true);
+          setAuthTokenInput('');
+        } catch (err: any) {
+          setAuthError(err?.message || 'Authentication failed. Invalid token.');
+        }
+      }
+    } catch (err) {
+      console.error('[App] Failed to initialize WebBridge API:', err);
+      setAuthError('Failed to connect to WebBridge server.');
+    }
+  }, [browserWsUrl]);
+
   // Auto-detect environment and initialize API
   useEffect(() => {
     // If window.electronAPI already exists (Electron), do nothing
@@ -269,9 +301,7 @@ export default function App() {
     }
 
     // Otherwise, we're in browser mode - use WebBridge API
-    // Get WebBridge URL and token from query params
     const params = new URLSearchParams(window.location.search);
-    const wsToken = params.get('token') || '';
     let wsUrl = params.get('ws');
     if (!wsUrl) {
       // Derive WebBridge URL from current page hostname
@@ -279,35 +309,8 @@ export default function App() {
       const host = window.location.hostname;
       wsUrl = `ws://${host}:9382`;
     }
-
-    // Token is required - no token means no access
-    if (!wsToken) {
-      setAuthError('No token provided. Please use a URL with a valid token from Settings → WebBridge.');
-      return;
-    }
-
-    console.log('[App] Browser mode detected, connecting to WebBridge:', wsUrl, 'token: provided');
-
-    // Dynamically import and initialize webAPI
-    import('./webAPI').then(async ({ createWebAPI, getWebAPI }) => {
-      const api = createWebAPI(wsUrl, wsToken);
-      // @ts-ignore - we're setting a runtime property
-      window.electronAPI = api;
-      // Wait for auth to succeed or fail
-      const instance = getWebAPI();
-      if (instance) {
-        try {
-          await instance.connect(wsUrl, wsToken);
-          setApiReady(true);
-          console.log('[App] WebBridge API initialized and authenticated');
-        } catch (err: any) {
-          setAuthError(err?.message || 'Authentication failed. Invalid token.');
-        }
-      }
-    }).catch(err => {
-      console.error('[App] Failed to initialize WebBridge API:', err);
-      setAuthError('Failed to connect to WebBridge server.');
-    });
+    setBrowserWsUrl(wsUrl);
+    setAuthError('请输入 WebBridge token 进行认证');
   }, []);
 
   // 读取应用版本(About / 更新面板共用)
@@ -1525,16 +1528,34 @@ export default function App() {
         </div>
       )}
 
-      {/* Auth error screen - blocks access without valid token */}
-      {authError && (
+      {/* Auth screen - browser mode requires explicitly entering the token */}
+      {authError && !apiReady && (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
           <div style={{ fontSize: 48 }}>🔒</div>
-          <div style={{ fontSize: 18, fontWeight: 600, color: colors.text }}>Access Denied</div>
+          <div style={{ fontSize: 18, fontWeight: 600, color: colors.text }}>WebBridge 认证</div>
           <div style={{ fontSize: 13, color: colors.textSecondary, textAlign: 'center', maxWidth: 360, lineHeight: 1.6 }}>
             {authError}
           </div>
-          <div style={{ fontSize: 12, color: colors.textTertiary, marginTop: 8 }}>
-            Token is required to access SeeleLink Web UI.
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <input
+              type="password"
+              value={authTokenInput}
+              onChange={(e) => setAuthTokenInput(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') connectBrowser(authTokenInput); }}
+              placeholder="WebBridge token"
+              autoFocus
+              style={{ width: 240, padding: '6px 8px', fontSize: 12, backgroundColor: colors.bgSecondary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, outline: 'none' }}
+            />
+            <button
+              type="button"
+              onClick={() => connectBrowser(authTokenInput)}
+              style={{ ...styles.button, height: 30, padding: '0 12px', fontSize: 12 }}
+            >
+              连接
+            </button>
+          </div>
+          <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 4 }}>
+            Token 不再放入 URL；请在设置 → WebBridge 查看/重置后手动输入。
           </div>
         </div>
       )}
@@ -1988,10 +2009,13 @@ function WebBridgeSettings() {
   const colors = theme.colors;
   const ui = getUiMetrics(window.electronAPI?.platform);
   const [wbEnabled, setWbEnabled] = React.useState(true);
-  const [wbToken, setWbToken] = React.useState<string>('');
+  const [hasToken, setHasToken] = React.useState(false);
   const [tokenInput, setTokenInput] = React.useState<string>('');
   const [connectedIps, setConnectedIps] = React.useState<string[]>([]);
   const [lanIp, setLanIp] = React.useState<string>('');
+  const [wbHost, setWbHost] = React.useState<string>('127.0.0.1');
+  const [wbRemote, setWbRemote] = React.useState<boolean>(false);
+  const [wbBindError, setWbBindError] = React.useState<string | null>(null);
   const [wsConnected, setWsConnected] = React.useState(false);
   const [copied, setCopied] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
@@ -2002,9 +2026,13 @@ function WebBridgeSettings() {
       const cfg = await window.electronAPI?.webBridgeGetConfig?.();
       if (cfg) {
         setWbEnabled(cfg.enabled ?? true);
-        setWbToken(cfg.token ?? '');
+        // D-02: config query returns hasToken only (never the token value).
+        setHasToken(!!(cfg.hasToken ?? cfg.tokenSet));
         setConnectedIps(cfg.connectedIps ?? []);
         setLanIp(cfg.lanIp ?? '');
+        setWbHost(cfg.host ?? '127.0.0.1');
+        setWbRemote(!!cfg.remote);
+        setWbBindError(cfg.bindError ?? cfg.tokenError ?? null);
       }
     } catch (e) { /* ignore */ }
   }, []);
@@ -2027,11 +2055,6 @@ function WebBridgeSettings() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [loadConfig]);
-
-  // Sync tokenInput when wbToken changes externally
-  React.useEffect(() => {
-    setTokenInput(wbToken);
-  }, [wbToken]);
 
   // Detect WebBridge connection status
   React.useEffect(() => {
@@ -2064,11 +2087,12 @@ function WebBridgeSettings() {
     setSaving(true);
     try {
       const result = await window.electronAPI?.webBridgeSetToken?.(t);
-      if (result && result.ok === false) {
-        setSaveMsg(result.error || '保存失败');
+      if (result && (result as any).ok === false) {
+        setSaveMsg((result as any).error || '保存失败');
       } else {
-        setWbToken(t);
-        setSaveMsg('保存成功');
+        setHasToken(true);
+        setTokenInput('');
+        setSaveMsg('保存成功（已存入系统密钥库）');
       }
     } catch (e) {
       setSaveMsg('保存失败');
@@ -2080,16 +2104,23 @@ function WebBridgeSettings() {
 
   const handleRegenerateToken = async () => {
     const newToken = await window.electronAPI?.webBridgeRegenerateToken?.();
-    if (newToken) {
-      setWbToken(newToken);
+    if (typeof newToken === 'string' && newToken) {
+      setHasToken(true);
+      // One-time reveal: show the new token once so the operator can record it.
       setTokenInput(newToken);
-      setSaveMsg('已重置');
+      setSaveMsg('已重置（新 token 仅显示一次）');
+      setTimeout(() => setSaveMsg(null), 5000);
+    } else if (newToken && (newToken as any).error) {
+      setSaveMsg((newToken as any).error);
       setTimeout(() => setSaveMsg(null), 3000);
     }
   };
 
-  const localHttp = `http://localhost:9383/?token=${wbToken}`;
-  const lanHttp = lanIp ? `http://${lanIp}:9383/?token=${wbToken}` : null;
+  // D-02: never embed tokens in URLs or clipboard links.
+  const localHttp = 'http://localhost:9383/';
+  // Loopback-only by default (C-01). Only advertise the LAN URL when the
+  // server was explicitly configured to bind a non-loopback host.
+  const lanHttp = (wbRemote && lanIp) ? `http://${lanIp}:9383/` : null;
   const statusOk = wbEnabled && wsConnected;
   const statusWarn = wbEnabled && !wsConnected;
   const statusOff = !wbEnabled;
@@ -2190,7 +2221,17 @@ function WebBridgeSettings() {
         )}
         {wbEnabled && (
           <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
-            直接粘贴上方地址到浏览器即可访问，token 已包含在地址中
+            地址不含 token；浏览器打开后在认证页输入 WebBridge token（保存在系统密钥库）
+          </div>
+        )}
+        {!wbRemote && (
+          <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+            当前仅绑定本机回环（{wbHost}）；局域网访问需在 config.yaml 配置 webBridge.host/allowRemote 并使用强 token（建议 TLS）。
+          </div>
+        )}
+        {wbBindError && (
+          <div style={{ fontSize: 10, color: '#f87171', marginTop: 4 }}>
+            {wbBindError}
           </div>
         )}
       </div>
@@ -2203,7 +2244,7 @@ function WebBridgeSettings() {
             type="text"
             value={tokenInput}
             onChange={e => setTokenInput(e.target.value)}
-            placeholder="输入 token（至少 8 个字符）"
+            placeholder={hasToken ? '已配置（系统密钥库）；输入新 token 可替换（≥8，非回环需 ≥24）' : '输入 token（至少 8 个字符；非回环需 ≥24）'}
             style={{
               flex: 1,
               padding: '4px 8px',
@@ -2237,7 +2278,7 @@ function WebBridgeSettings() {
           </div>
         )}
         <div style={{ fontSize: 10, color: colors.textTertiary }}>
-          修改后旧的 WebSocket 地址失效，请重新复制
+          Token 加密保存于系统密钥库（Keychain/DPAPI/libsecret），查询接口只返回 hasToken；重置后新 token 仅显示一次。
         </div>
       </div>
     </div>
@@ -2396,8 +2437,9 @@ function BackgroundModeSettings() {
       const cfg = await window.electronAPI?.startupGetConfig?.();
       if (cfg) setStartup(cfg);
       const wb = await window.electronAPI?.webBridgeGetConfig?.();
-      if (wb && wb.enabled && wb.token) {
-        setLanUrl(`http://${wb.lanIp || '127.0.0.1'}:9383/?token=${wb.token}`);
+      if (wb && wb.enabled && (wb.hasToken || wb.tokenSet)) {
+        const host = wb.remote ? (wb.lanIp || wb.host || '127.0.0.1') : '127.0.0.1';
+        setLanUrl(`http://${host}:9383/`);
       }
     } catch (e) { /* ignore */ }
   }, []);

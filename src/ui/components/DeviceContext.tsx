@@ -64,7 +64,11 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
   const [activeKey, setActiveKey] = useState('');
   const [statusMap, setStatusMap] = useState<Record<string, any>>({});
   const [connectedMap, setConnectedMap] = useState<Record<string, boolean>>({});
-  const [token, setToken] = useState(() => localStorage.getItem('seelelink.deviceToken') || '');
+  // Device token is kept in session memory only; persistent storage lives in
+  // the OS keychain (main process). Legacy localStorage values are migrated
+  // once and removed.
+  const [token, setToken] = useState('');
+  const [hasStoredToken, setHasStoredToken] = useState(false);
   const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
 
   const openTabsRef = useRef<Device[]>([]);
@@ -94,8 +98,28 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('seelelink.deviceToken', token);
-  }, [token]);
+    const api: any = (window as any).electronAPI;
+    let legacy = '';
+    try {
+      legacy = localStorage.getItem('seelelink.deviceToken') || '';
+      if (legacy) localStorage.removeItem('seelelink.deviceToken');
+    } catch { /* ignore */ }
+    (async () => {
+      if (legacy && api?.deviceTokenSet) {
+        try {
+          const r = await api.deviceTokenSet(legacy);
+          if (r?.ok) setHasStoredToken(!!r.hasToken);
+          else setToken(legacy); // keep for this session only; keychain unavailable
+        } catch {
+          setToken(legacy);
+        }
+      }
+      try {
+        const st = await api?.deviceTokenStatus?.();
+        if (st?.ok) setHasStoredToken(!!st.hasToken);
+      } catch { /* ignore */ }
+    })();
+  }, []);
 
   // ── UDP discovery ──────────────────────────────────────────────────────
   useEffect(() => {
@@ -166,6 +190,13 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
       setActiveKey(dev.key);
       useWorkspaceStore.getState().activate(DEVICE_KEY_PREFIX + dev.key);
       const api: any = (window as any).electronAPI;
+      // Persist an explicitly entered token in the OS keychain before connecting.
+      if (token && api?.deviceTokenSet) {
+        try {
+          const saved = await api.deviceTokenSet(token);
+          if (saved?.ok) setHasStoredToken(!!saved.hasToken);
+        } catch { /* ignore */ }
+      }
       const r = await loadStatus(dev.host, dev.port);
       if (r && r.ok) {
         setStatusMap((prev) => ({ ...prev, [dev.key]: r.result || emptyStatus }));

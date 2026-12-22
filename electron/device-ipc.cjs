@@ -56,13 +56,33 @@ function httpJson({ host, port, token, path, method, body, timeout }) {
   });
 }
 
-function registerDeviceIpc({ ipcMain, log }) {
+function registerDeviceIpc({ ipcMain, log, resolveToken, setToken, tokenStatus }) {
   const devices = new Map();      // key -> device record
   const wsClients = new Map();    // key -> WebSocket
   let udp = null;
   let pruneTimer = null;
 
   const logger = log || (() => {});
+
+  /**
+   * Resolve the auth token for a request. A caller-provided token wins;
+   * otherwise use the OS-keychain stored token. Returns { ok, token, error }.
+   */
+  function resolveAuthToken(provided) {
+    if (typeof provided === 'string' && provided.length > 0) {
+      return { ok: true, token: provided };
+    }
+    if (typeof resolveToken === 'function') {
+      try {
+        const r = resolveToken();
+        if (r && typeof r === 'object' && r.error) return { ok: false, error: r.error };
+        return { ok: true, token: typeof r === 'string' ? r : '' };
+      } catch (e) {
+        return { ok: false, error: e.message };
+      }
+    }
+    return { ok: true, token: '' };
+  }
 
   // -- discovery -----------------------------------------------------------
   function startDiscovery() {
@@ -137,11 +157,12 @@ function registerDeviceIpc({ ipcMain, log }) {
   function subscribe({ host, port, token }) {
     const key = `${host}:${port}`;
     if (wsClients.has(key)) return { ok: true, already: true };
-    // Token travels in the Authorization header only; query tokens are
-    // rejected by the agent and would leak into logs/proxies.
+    const auth = resolveAuthToken(token);
+    if (!auth.ok) return { ok: false, error: auth.error };
+    // D-02: never put the token in the URL query; use Authorization header.
     const url = `ws://${host}:${port}/ws`;
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    const ws = new WebSocket(url, { headers });
+    const options = auth.token ? { headers: { Authorization: `Bearer ${auth.token}` } } : undefined;
+    const ws = options ? new WebSocket(url, options) : new WebSocket(url);
     ws.on('message', (data) => {
       broadcast('device:event', { key, data: data.toString() });
     });
@@ -176,8 +197,10 @@ function registerDeviceIpc({ ipcMain, log }) {
   async function status(params) {
     const { host, port, token } = params || {};
     if (!host || !port) return { ok: false, error: 'host and port required' };
+    const auth = resolveAuthToken(token);
+    if (!auth.ok) return { ok: false, error: auth.error };
     try {
-      return await httpJson({ host, port, token, path: '/api/status', method: 'GET' });
+      return await httpJson({ host, port, token: auth.token, path: '/api/status', method: 'GET' });
     } catch (err) {
       return { ok: false, error: err.message };
     }
@@ -187,11 +210,13 @@ function registerDeviceIpc({ ipcMain, log }) {
     const { host, port, token, cmd, args } = params || {};
     if (!host || !port) return { ok: false, error: 'host and port required' };
     if (!cmd) return { ok: false, error: 'cmd required' };
+    const auth = resolveAuthToken(token);
+    if (!auth.ok) return { ok: false, error: auth.error };
     try {
       return await httpJson({
         host,
         port,
-        token,
+        token: auth.token,
         path: '/api/command',
         method: 'POST',
         body: { cmd, args: args || {} },
@@ -210,8 +235,16 @@ function registerDeviceIpc({ ipcMain, log }) {
   ipcMain.handle('device:status', (_event, params) => status(params || {}));
   ipcMain.handle('device:subscribe', (_event, params) => subscribe(params || {}));
   ipcMain.handle('device:unsubscribe', (_event, key) => unsubscribe(key));
+  ipcMain.handle('device:token:status', () => {
+    if (typeof tokenStatus === 'function') return tokenStatus();
+    return { ok: true, hasToken: false, error: null };
+  });
+  ipcMain.handle('device:token:set', (_event, token) => {
+    if (typeof setToken !== 'function') return { ok: false, error: 'token storage unavailable' };
+    return setToken(typeof token === 'string' ? token : '');
+  });
 
-  return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command };
+  return { startDiscovery, stopDiscovery, subscribe, unsubscribe, devices, status, command, resolveAuthToken };
 }
 
 module.exports = { registerDeviceIpc, DISCOVERY_PORT };
