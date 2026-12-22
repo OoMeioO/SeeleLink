@@ -212,6 +212,63 @@ TOO_DEEP.code = 'TOO_DEEP';
 const PRIMITIVE_LITERAL_RE = /^(?:true|false|null|undefined|NaN|Infinity|-Infinity|-?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?))(?![\w$])/;
 
 /**
+ * R6: normalize a computed property expression (contents inside `[...]`) for
+ * sensitive-key detection: decodes Unicode escapes, unwraps String("..."),
+ * and concatenates pure string/template literal expressions (`["da"+"ta"]`).
+ * Unknown dynamic expressions are marked unresolved so callers can mask the
+ * value fail-closed.
+ */
+function decodeUnicodeKeyEscapes(text) {
+  return text
+    .replace(/\\+u\{([0-9a-fA-F]{1,6})\}/g, (m, h) => {
+      const cp = parseInt(h, 16);
+      return cp <= 0x10FFFF ? String.fromCodePoint(cp) : m;
+    })
+    .replace(/\\+u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\+x([0-9a-fA-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function normalizeComputedKeyExpression(expr) {
+  let s = decodeUnicodeKeyEscapes(expr);
+  s = s.replace(/\\+/g, '');
+  s = s.replace(/\bString\s*\(\s*(["'`])([\s\S]*?)\1\s*\)/gi, '$1$2$1');
+  const n = s.length;
+  let pos = 0;
+  let out = '';
+  let saw = false;
+  const skipWsLocal = () => { while (pos < n && /\s/.test(s[pos])) pos++; };
+  while (pos < n) {
+    skipWsLocal();
+    if (pos >= n) break;
+    const q = s[pos];
+    if (q !== '"' && q !== "'" && q !== '`') {
+      const fallback = s.trim();
+      return { value: fallback, resolved: /^[A-Za-z_$][\w$]*$/.test(fallback) };
+    }
+    pos++;
+    let lit = '';
+    let closed = false;
+    while (pos < n) {
+      const ch = s[pos++];
+      if (ch === '\\') { if (pos < n) lit += s[pos++]; continue; }
+      if (ch === q) { closed = true; break; }
+      lit += ch;
+    }
+    if (!closed) return { value: s.trim(), resolved: false };
+    out += lit;
+    saw = true;
+    skipWsLocal();
+    if (pos < n) {
+      if (s[pos] === '+') { pos++; continue; }
+      return { value: s.trim(), resolved: false };
+    }
+    break;
+  }
+  if (saw) return { value: out, resolved: true };
+  return { value: s.trim(), resolved: false };
+}
+
+/**
  * Relaxed, depth-bounded parser for JS-object-like fragments (R4/R5):
  * single-quoted strings, unquoted keys, trailing commas, comments, spread,
  * undefined/NaN/Infinity, hex/binary/octal numbers, arrow/function values and
@@ -372,6 +429,8 @@ function parseRelaxed(candidate) {
       if (accessor) i += accessor[0].length;
       let key;
       let computed = false;
+      let computedUnresolved = false;
+      let computedKey = '';
       if (candidate[i] === '"' || candidate[i] === "'") key = parseString();
       else if (candidate[i] === '[') {
         const start = i;
@@ -390,6 +449,10 @@ function parseRelaxed(candidate) {
         }
         key = candidate.slice(start, i);
         computed = true;
+        const inner = key.replace(/^\[|\]$/g, '').trim();
+        const norm = normalizeComputedKeyExpression(inner);
+        computedKey = norm.value;
+        computedUnresolved = !norm.resolved;
       } else {
         const start = i;
         while (i < n && !/[\s:,}(]/.test(candidate[i])) i++;
@@ -397,10 +460,10 @@ function parseRelaxed(candidate) {
       }
       if (!key) throw new Error('missing key');
       const keyName = key.trim();
+      const normalizedKeyName = decodeUnicodeKeyEscapes(keyName).replace(/\\+/g, '').trim();
       const sensitive = SENSITIVE_KEY_RE.test(keyName)
-        || (computed && SENSITIVE_KEY_RE.test(
-          keyName.replace(/^\[|\]$/g, '').trim().replace(/^["']|["']$/g, ''),
-        ));
+        || SENSITIVE_KEY_RE.test(normalizedKeyName)
+        || (computed && (SENSITIVE_KEY_RE.test(computedKey.trim()) || computedUnresolved));
       skipWs();
       if (candidate[i] === ':') {
         i++;
@@ -475,13 +538,25 @@ function tryRelaxedParse(candidate) {
 }
 
 const SENSITIVE_KEY_DETECT_RE = new RegExp(
-  `(?:^|[^A-Za-z0-9_])["']?(?:${SENSITIVE_KEY_ALT})["']?\\s*[:=]`, 'i',
+  `(?:^|[^A-Za-z0-9_])["']?\\s*(?:${SENSITIVE_KEY_ALT})\\s*["']?\\s*\\]?\\s*(?:[:=]|\\()`, 'i',
 );
 
-/** True if a raw/escaped fragment contains a sensitive key pattern. */
+/** Normalize a raw/escaped fragment for sensitive-key detection (R6). */
+function normalizeForSensitiveDetection(candidate) {
+  let flat = decodeUnicodeKeyEscapes(candidate);
+  flat = flat.replace(/\\+/g, '');
+  flat = flat.replace(/\bString\s*\(\s*(["'`])([\s\S]*?)\1\s*\)/gi, '$1$2$1');
+  flat = flat.replace(/`/g, '"');
+  for (let k = 0; k < 4; k++) {
+    flat = flat.replace(/(["'])\s*\+\s*(["'])/g, '');
+  }
+  return flat;
+}
+
+/** True if a raw/escaped fragment contains a sensitive key pattern
+ *  (quoted/whitespace/Unicode-escaped/computed/accessor forms included). */
 function fragmentHasSensitiveKey(candidate) {
-  const flat = candidate.replace(/\\+/g, '');
-  return SENSITIVE_KEY_DETECT_RE.test(flat);
+  return SENSITIVE_KEY_DETECT_RE.test(normalizeForSensitiveDetection(candidate));
 }
 
 /** True when a `{`/`[` candidate starts with backslash-escaped quotes. */
@@ -569,9 +644,14 @@ function redactJsonFragments(s, depth) {
   const budget = { remaining: Math.max(MIN_PARSE_BUDGET, s.length * MAX_PARSE_WORK_FACTOR) };
   let out = '';
   let i = 0;
+  let tailChecked = false;
   while (i < s.length) {
     const ch = s[i];
     if (ch === '{' || ch === '[') {
+      const rawEnd = matches.raw.get(i);
+      const simpleEnd = matches.simple.get(i);
+      const hasMatch = (rawEnd !== undefined && rawEnd > i)
+        || (simpleEnd !== undefined && simpleEnd > i);
       const res = tryRedactJsonAt(s, i, depth, matches, budget);
       if (res && res.exhausted) {
         // Pathological malformed bracket-dense input: stop scanning and fail
@@ -582,6 +662,15 @@ function redactJsonFragments(s, depth) {
         out += res.text;
         i = res.end + 1;
         continue;
+      }
+      // R6: an opener without a matching close (truncated/partial write or
+      // unbalanced tail) must fail closed when the tail mentions a sensitive
+      // key. Checked once per string so unmatched-brace inputs stay linear.
+      if (!hasMatch && !tailChecked) {
+        tailChecked = true;
+        if (fragmentHasSensitiveKey(s.slice(i))) {
+          return out + REDACTED;
+        }
       }
     }
     out += ch;

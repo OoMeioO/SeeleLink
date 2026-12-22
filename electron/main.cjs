@@ -3757,7 +3757,10 @@ function isWebBridgeConnectCurrent(clientId, connId, token) {
 function finalizeWebBridgeConnection(clientId, connId, token) {
   if (!isWebBridgeConnectCurrent(clientId, connId, token)) return false;
   const attempt = webBridgeConnectAttempts.get(connId);
-  if (attempt && attempt.token === token) webBridgeConnectAttempts.delete(connId);
+  // R6: retain the finalized token generation until disconnect/cleanup/release
+  // so an older attempt's late rollback/close cannot release a newer
+  // same-client reconnect's ownership (token mismatch).
+  if (attempt && attempt.token === token) attempt.finalized = true;
   return webBridgeOwnedConnections.get(connId) === clientId;
 }
 
@@ -4231,6 +4234,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'cmd:disconnect':
+        cancelWebBridgeConnectAttempt(clientId, connId);
         if (cmdConnections.has(connId)) {
           try { cmdConnections.get(connId).pty.kill(); } catch (e) {}
           cmdConnections.delete(connId);
@@ -4285,6 +4289,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'ps:disconnect': {
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const result = disconnectPowerShell(connId);
         releaseWebBridgeOwnership(connId);
         return result;
@@ -4364,6 +4369,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'ssh:disconnect':
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const sshConn = sshConnections.get(connId);
         if (sshConn) { try { sshConn.client.end(); } catch (e) {} sshConnections.delete(connId); }
         releaseWebBridgeOwnership(connId);
@@ -4420,6 +4426,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'serial:disconnect': {
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const r = disconnectSerialByConnId(connId);
         releaseWebBridgeOwnership(connId);
         return r;
@@ -4463,6 +4470,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'ws:disconnect': {
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const r = disconnectWebSocket(connId);
         releaseWebBridgeOwnership(connId);
         return r;
@@ -4525,6 +4533,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         }
       }
       case 'android:disconnect': {
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const androidConn = androidConnections.get(connId);
         const boundDeviceId = androidConn && androidConn.deviceId;
         const r = await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
@@ -4660,6 +4669,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return ftpOps.cancel(rest.transferId, connId);
       }
       case 'ftp:disconnect': {
+        cancelWebBridgeConnectAttempt(clientId, connId);
         const r = ftpOps.disconnect(connId);
         releaseWebBridgeOwnership(connId);
         return r;
