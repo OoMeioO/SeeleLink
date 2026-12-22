@@ -158,7 +158,7 @@ function makeTransport(agent: RealAgent, extra: Record<string, unknown> = {}) {
   });
 }
 
-describe('real Python Device Agent <-> Node transport (cross-runtime)', () => {
+describe.skipIf(process.platform === 'win32')('real Python Device Agent <-> Node transport (cross-runtime)', () => {
   it('receives RX via /dev/serial/by-id alias using Agent-reported realpath (P2-BLK-01)', async () => {
     const agent = await startRealAgent();
     const transport = makeTransport(agent);

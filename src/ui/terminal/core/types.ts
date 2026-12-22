@@ -41,4 +41,6 @@ export interface ProtocolAdapter {
 export interface ProtocolAdapterOptions {
   tabId: string;
   connId: string;
+  /** Report a write/protocol error to the owning terminal (optional). */
+  onError?: (message: string) => void;
 }

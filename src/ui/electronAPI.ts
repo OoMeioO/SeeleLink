@@ -98,7 +98,7 @@ export interface ElectronAPI {
   serialDetectBaud: (port: string, opts?: { force?: boolean; allowProbe?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
   serialConnect:   (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
-  serialExecute:   (connId: string, data: string) => Promise<void>;
+  serialExecute:   (connId: string, data: string) => Promise<unknown>;
   serialStatus:    (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;
   serialPresetsSave: (connId: string, presets: SerialPresetButton[]) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;

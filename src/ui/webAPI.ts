@@ -46,7 +46,7 @@ interface WebAPI {
   serialList: () => Promise<ComPortInfo[]>;
   serialConnect: (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
-  serialExecute: (connId: string, data: string) => Promise<void>;
+  serialExecute: (connId: string, data: string) => Promise<unknown>;
   serialStatus: (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   onSerialData: (connId: string, cb: (data: string) => void) => void;
   onSerialState: (connId: string, cb: (status: SerialConnectionStatus) => void) => void;
@@ -610,7 +610,7 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'serial:disconnect', { connId });
   }
 
-  async serialExecute(connId: string, data: string): Promise<void> {
+  async serialExecute(connId: string, data: string): Promise<unknown> {
     return this.sendMessage('invoke', 'serial:execute', { connId, data });
   }
 

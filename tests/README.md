@@ -46,6 +46,8 @@ skipped（见下文“接口约定与待接线项”）。
 | `tests/unit/teilnetTransportContract.test.ts` | Device Agent（已接入，运行通过）/ RFC2217（可选，待实现时自动启用）生产 transport 契约测试 |
 | `tests/unit/netSerialAgent.test.ts` | 生产 Device Agent transport 单测 + P2-BLK-01/02、热拔/读错误、hello 竞态回归测试 |
 | `tests/unit/netSerialCrossRuntime.test.ts` | 真实 Python Agent ↔ 生产 Node transport 跨运行时测试（别名 realpath、idle/TTL 自动重开） |
+| `tests/unit/realAgentCrossRuntime.test.ts` | 真实 Python Agent + PTY 跨运行时测试（别名 RX、idle/TTL 重连、热拔恢复；Windows 跳过） |
+| `tests/unit/serialTerminalError.test.ts` | 串口终端适配器：写失败（Agent 拒绝 / not connected / IPC 异常）上报到终端错误回调 |
 
 ## 手动运行模拟器
 

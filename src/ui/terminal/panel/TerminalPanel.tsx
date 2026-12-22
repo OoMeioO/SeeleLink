@@ -58,7 +58,16 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
   useEffect(() => {
     for (const tab of connTabs) {
       if (!adapterMapRef.current.has(tab.id)) {
-        const adapter = createProtocolAdapter(tab.conn.type, { tabId: tab.id, connId: tab.connId });
+        const adapter = createProtocolAdapter(tab.conn.type, {
+          tabId: tab.id,
+          connId: tab.connId,
+          onError: (message: string) => {
+            const handle = handleMapRef.current.get(tab.id);
+            if (handle) {
+              try { handle.write(`\r\n[串口错误] ${message}\r\n`); } catch { /* ignore */ }
+            }
+          },
+        });
         if (adapter) adapterMapRef.current.set(tab.id, adapter);
       }
     }

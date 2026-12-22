@@ -562,7 +562,7 @@ export interface WindowAPI {
   // Serial
   serialConnect: (config: SerialConnectConfig) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
-  serialExecute: (connId: string, data: string) => Promise<void>;
+  serialExecute: (connId: string, data: string) => Promise<unknown>;
   serialList: () => Promise<ComPortInfo[]>;
   serialStatus?: (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
   serialPresetsGet: (connId: string) => Promise<{ ok: boolean; presets: SerialPresetButton[]; count?: number }>;

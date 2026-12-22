@@ -110,6 +110,22 @@ class WebSocketQueueTests(unittest.TestCase):
         sock.release.set()
         ws.close()
 
+    def test_sender_error_force_shuts_down_socket(self):
+        # P2-R2-LOW-01: a sendall OSError must close the underlying socket.
+        class FailingSock(FakeSock):
+            def sendall(self, data):
+                raise OSError("broken pipe")
+
+        sock = FailingSock()
+        ws = WebSocket(sock, max_queue_messages=8, max_queue_bytes=4096)
+        self.assertTrue(ws.send_text("hello"))
+        self.assertTrue(ws._closed_event.wait(timeout=2.0))
+        self.assertTrue(ws.closed)
+        self.assertTrue(sock.shutdown_called)
+        self.assertTrue(sock.closed)
+        self.assertTrue(ws._socket_closed)
+        ws.close()
+
 
 if __name__ == "__main__":
     unittest.main()

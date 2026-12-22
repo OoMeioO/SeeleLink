@@ -164,6 +164,9 @@ class WebSocket:
                             self._out_queue.clear()
                             self._queued_bytes = 0
                             self._sender_stop = True
+                        # P2-R2-LOW-01: a failed sender must still tear down the
+                        # socket so the handler thread cannot hold its slot.
+                        self._force_shutdown()
                         break
         finally:
             with self._queue_cond:
