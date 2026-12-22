@@ -290,7 +290,7 @@ export function DeviceSidebar() {
           <input
             value={trustHost}
             onChange={(e) => setTrustHost(e.target.value)}
-            placeholder="192.168.1.50"
+            placeholder="192.168.x.x"
             style={{ ...input, flex: 1, minWidth: 0 }}
           />
           <input
