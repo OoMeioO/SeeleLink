@@ -15,8 +15,11 @@ npm ci
 npx vitest run \
   tests/unit/teilnetSimulator.test.ts \
   tests/unit/mockDeviceAgent.test.ts \
+  tests/unit/mockDeviceAgentHelper.test.ts \
   tests/unit/tailscaleFixtures.test.ts \
-  tests/unit/teilnetTransportContract.test.ts
+  tests/unit/teilnetTransportContract.test.ts \
+  tests/unit/netSerialAgent.test.ts \
+  tests/unit/netSerialCrossRuntime.test.ts
 
 # 或跑全部单测（vitest.config.ts 只包含 tests/unit/**）
 npm run test:unit
@@ -33,12 +36,16 @@ skipped（见下文“接口约定与待接线项”）。
 |---|---|
 | `tests/support/serial-profiles.cjs` | 虚拟串口设备 profile：`echo` / `line` / `silent` / `binary` / `flaky` / `modem`（模拟器与 mock Agent 共用） |
 | `tests/support/teilnet-simulator.cjs` | 独立实现的回环 TCP / RFC2217 server + CLI + 故障注入 + 统计 |
-| `tests/support/mock-device-agent.cjs` | 独立实现的 9400 等价 HTTP/WS mock Device Agent + CLI + 故障注入 |
+| `tests/support/mock-device-agent.cjs` | 独立实现的 9400 等价 HTTP/WS mock Device Agent + CLI + 故障注入；含 realpath 别名、空闲/TTL 回收与 `serial:closed`、热拔/读错误、hello 竞态、慢客户端背压 |
+| `tests/support/real_agent_pty_bridge.py` | 跨运行时测试辅助：用真实 Python Agent + PTY 模拟 `/dev/serial/by-id` 别名 realpath 与空闲/TTL 回收 |
 | `tests/support/tailscale-fixtures.cjs` | mock `tailscale status --json` 文档、peer 归一化、可注入 DNS lookup、fake `execFile` |
 | `tests/unit/teilnetSimulator.test.ts` | 驱动生产 `createTcpSerialTransport` 连真实回环模拟器；RFC2217 用独立裸 socket oracle 断言 |
-| `tests/unit/mockDeviceAgent.test.ts` | mock Device Agent 的认证、帧上限、限流/连接上限、串口桥、心跳与故障测试 |
+| `tests/unit/mockDeviceAgent.test.ts` | 独立 mock Device Agent 的认证、帧上限、限流/连接上限、串口桥、心跳、故障与真实生命周期行为测试 |
+| `tests/unit/mockDeviceAgentHelper.test.ts` | `tests/unit/helpers/mockDeviceAgent.cjs` 的 realpath/过期/热拔/hello 竞态/慢客户端行为测试 |
 | `tests/unit/tailscaleFixtures.test.ts` | fixture 自测 + 生产 `tailnet-policy`（`validateTailnetTarget` / `resolveTailnetTarget`）集成测试 |
 | `tests/unit/teilnetTransportContract.test.ts` | Device Agent（已接入，运行通过）/ RFC2217（可选，待实现时自动启用）生产 transport 契约测试 |
+| `tests/unit/netSerialAgent.test.ts` | 生产 Device Agent transport 单测 + P2-BLK-01/02、热拔/读错误、hello 竞态回归测试 |
+| `tests/unit/netSerialCrossRuntime.test.ts` | 真实 Python Agent ↔ 生产 Node transport 跨运行时测试（别名 realpath、idle/TTL 自动重开） |
 
 ## 手动运行模拟器
 
@@ -119,6 +126,42 @@ node tests/support/mock-device-agent.cjs --help
   `setFlap({ failFirst, mode })`、`pauseReading/resumeReading`、`halfOpen()`、
   `pauseWrites/resumeWrites`、`resetConnections('rst'|'fin')`。
 - `agent.close()` 清理 socket/WS/定时器并返回 `{ residualConnections, residualWsClients, stats }`。
+
+### 真实 Agent 生命周期模拟（P2-BLK-01 / P2-BLK-02 / P2-MED-01~03）
+
+`tests/support/mock-device-agent.cjs` 与 `tests/unit/helpers/mockDeviceAgent.cjs` 都支持：
+
+- **realpath 别名**：`aliases: { '/dev/serial/by-id/usb-test': '/dev/ttyUSB0' }`
+  （helper mock 也接受 `realpaths`）。`device:serial:open` 先解析别名，返回
+  `device: <realpath>`，会话与 `serial:data.dev` 均使用 realpath（与真实 Agent 一致）。
+- **空闲/TTL 回收**：`serialIdleTimeoutMs` / `serialSessionTtlMs`（也接受真实 Agent
+  配置风格的秒值 `serial_idle_timeout` / `serial_session_ttl`）。open/write/设备侧
+  数据会刷新空闲计时；TTL 从 open 起算。到期后关闭会话并广播
+  `{"type":"serial:closed","dev":"<realpath>","reason":"idle_timeout"|"session_ttl"}`；
+  之后 `device:serial:write` 返回 `serial port not open`，可重新 open。
+- **热拔/读错误**：`hotUnplug(device?)` / `injectReadError(reason?)` 关闭当前会话并
+  广播 `serial:closed`（reason `hot_unplug` / `read_error`）；热拔后端口从
+  capabilities 移除且 open 返回 `serial device not found`，`replug()` 后恢复。
+  helper mock 还支持 `readErrorAfterMs` 选项。
+- **hello 竞态**：`helloRace: true` 在 `hello` 之前先发送一帧 `serial:data`；
+  `helloDelayMs` 延迟 `hello`（期间广播会先到达）。默认始终先发 `hello`。
+- **慢客户端背压**：`maxOutboundBytes` 限制每个 WS 客户端的待发字节数；超限时断开
+  慢客户端（support mock 以 close 1008 关闭；helper mock terminate），并计入
+  `stats.slowClientDrops` / `counts.slowClientDrops`，不影响其他客户端。support mock
+  提供 `pauseClient(target)` / `resumeClient(target)`，helper mock 提供
+  `pauseClient(wsOrIndex)` / `resumeClient(wsOrIndex)`。
+- 过期/事件记录：support mock 在 `stats.serialClosedEvents` / `stats.idleExpirations` /
+  `stats.ttlExpirations`；helper mock 在 `closedEvents` / `counts.idleExpirations` /
+  `counts.ttlExpirations`。
+
+CLI 对应选项：`--serial-idle-timeout-ms`、`--serial-session-ttl-ms`、
+`--max-outbound-bytes`、`--alias alias=realpath`、`--hello-race`。
+
+`tests/support/real_agent_pty_bridge.py` 在临时 Python 进程内运行真实
+`agent/seelelink_agent`（PTY + 虚拟 `/dev/serial/by-id/...` realpath 映射），由
+`tests/unit/netSerialCrossRuntime.test.ts` 驱动生产 `createDeviceAgentTransport`；
+覆盖别名 RX 往返、idle/TTL 到期后 `serial:closed` 自动重连并重新
+`device:serial:open`。测试需要本机 `python3`，Windows 上自动跳过。
 
 ## tailscale / DNS fixtures
 

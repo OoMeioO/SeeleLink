@@ -618,3 +618,130 @@ describe('createDeviceAgentTransport — protocol and lifecycle', () => {
     await mock.close();
   });
 });
+
+describe('P2 regression: Agent realpath, serial:closed lifecycle, hot unplug, hello race', () => {
+  it('P2-BLK-01: adopts the realpath returned by device:serial:open and receives alias RX data', async () => {
+    const alias = '/dev/serial/by-id/usb-test';
+    const real = '/dev/ttyUSB0';
+    const { mock, resolveTarget } = await setupMock({
+      ports: [real],
+      aliases: { [alias]: real },
+    });
+    const transport = makeTransport(mock, resolveTarget, { device: alias, reconnect: false });
+    const data: Buffer[] = [];
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    expect(mock.activeSession.device).toBe(real);
+    expect(mock.activeSession.requestedDevice).toBe(alias);
+    // The Agent reports/publishes the realpath; the client may either adopt it
+    // or canonicalize the comparison. RX bytes must not be dropped either way.
+    expect([alias, real]).toContain(transport.getStatus().device);
+
+    mock.sendSerialData(Buffer.from('rx-alias'), real);
+    await waitFor(() => data.length >= 1);
+    expect(data[0].toString()).toBe('rx-alias');
+
+    // Echo path publishes serial:data with the realpath as well.
+    transport.write(Buffer.from('tx-alias'));
+    await waitFor(() => data.some((d) => d.toString() === 'tx-alias'));
+    await transport.close();
+    await mock.close();
+  });
+
+  it('P2-BLK-02: reconnects and reopens after serial_idle_timeout emits serial:closed', async () => {
+    const { mock, resolveTarget } = await setupMock({ serialIdleTimeoutMs: 150 });
+    const states: string[] = [];
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      timeouts: { connectMs: 2000, requestMs: 1500, heartbeatIntervalMs: 30, heartbeatTimeoutMs: 1000 },
+      reconnect: { initialDelayMs: 20, maxDelayMs: 40, factor: 1.2, jitter: 0, maxAttempts: 5 },
+    });
+    transport.on('state', (s: any) => states.push(s.state));
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    await waitFor(() => mock.counts.idleExpirations >= 1, 2500);
+    expect(mock.closedEvents.some((e: any) => (
+      e.type === 'serial:closed' && e.dev === '/dev/ttyUSB0' && e.reason === 'idle_timeout'
+    ))).toBe(true);
+    expect(states.some((s) => s === 'reconnecting' || s === 'error')).toBe(true);
+    await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
+
+    transport.write(Buffer.from('after-idle'));
+    await waitFor(() => data.some((d) => d.toString() === 'after-idle'), 2000);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('P2-BLK-02: reconnects and reopens after serial_session_ttl emits serial:closed', async () => {
+    const { mock, resolveTarget } = await setupMock({ serialIdleTimeoutMs: 5000, serialSessionTtlMs: 150 });
+    const states: string[] = [];
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      reconnect: { initialDelayMs: 20, maxDelayMs: 40, factor: 1.2, jitter: 0, maxAttempts: 5 },
+    });
+    transport.on('state', (s: any) => states.push(s.state));
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    await waitFor(() => mock.counts.ttlExpirations >= 1, 2500);
+    expect(mock.closedEvents.some((e: any) => e.reason === 'session_ttl')).toBe(true);
+    await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
+    transport.write(Buffer.from('after-ttl'));
+    await waitFor(() => data.some((d) => d.toString() === 'after-ttl'), 2000);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('P2-MED-02: reconnects and reopens after an Agent reader error serial:closed', async () => {
+    const { mock, resolveTarget } = await setupMock();
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      reconnect: { initialDelayMs: 20, maxDelayMs: 40, factor: 1.2, jitter: 0, maxAttempts: 5 },
+    });
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    expect(mock.injectReadError()).toBe(true);
+    await waitFor(() => mock.closedEvents.some((e: any) => e.reason === 'read_error'), 1500);
+    await waitFor(() => transport.state === 'ready' && mock.counts.openCommands >= 2, 3000);
+    transport.write(Buffer.from('after-read-error'));
+    await waitFor(() => data.some((d) => d.toString() === 'after-read-error'), 2000);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('P2-MED-02: hot unplug emits serial:closed, fails reopen while unplugged, recovers after replug', async () => {
+    const { mock, resolveTarget } = await setupMock();
+    const data: Buffer[] = [];
+    const transport = makeTransport(mock, resolveTarget, {
+      reconnect: { initialDelayMs: 15, maxDelayMs: 25, factor: 1.2, jitter: 0, maxAttempts: 2 },
+    });
+    transport.on('data', (d: Buffer) => data.push(d));
+    await transport.open();
+    expect(mock.hotUnplug()).toBe('/dev/ttyUSB0');
+    await waitFor(() => mock.closedEvents.some((e: any) => e.reason === 'hot_unplug'), 1500);
+    await waitFor(() => transport.state === 'reconnecting' || transport.state === 'error', 2000);
+    expect(transport.isOpen).toBe(false);
+
+    mock.replug();
+    if (transport.state !== 'ready') {
+      try { await transport.open(); } catch (e) { /* retry via reconnect timer */ }
+    }
+    await waitFor(() => transport.state === 'ready', 3000);
+    transport.write(Buffer.from('after-replug'));
+    await waitFor(() => data.some((d) => d.toString() === 'after-replug'), 2000);
+    await transport.close();
+    await mock.close();
+  });
+
+  it('P2-MED-01: rejects a pre-hello serial:data frame as PROTOCOL_ERROR', async () => {
+    const { mock, resolveTarget } = await setupMock({ helloRace: true });
+    const errors: any[] = [];
+    const transport = makeTransport(mock, resolveTarget, { reconnect: false });
+    transport.on('error', (e: any) => errors.push(e));
+    await expect(transport.open()).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' });
+    expect(mock.counts.helloRaceFrames).toBe(1);
+    expect(transport.state).toBe('error');
+    expect(errors.length).toBeGreaterThanOrEqual(1);
+    await transport.close();
+    await mock.close();
+  });
+});
