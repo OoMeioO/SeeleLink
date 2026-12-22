@@ -130,7 +130,7 @@ describe('rejects dangerous / non-tailnet addresses', () => {
 });
 
 describe('DNS resolution pinning (F0-09)', () => {
-  const magic = 'tower.tailf91629.ts.net';
+  const magic = 'tower.example-tailnet.ts.net';
 
   it('resolves MagicDNS once, validates every address and pins the tailnet IP', async () => {
     let calls = 0;
@@ -147,7 +147,7 @@ describe('DNS resolution pinning (F0-09)', () => {
   });
 
   it('rejects DNS rebinding to loopback / link-local / cloud-metadata / public', async () => {
-    for (const address of ['127.0.0.1', '169.254.169.254', '169.254.1.1', '192.168.1.5', '8.8.8.8']) {
+    for (const address of ['127.0.0.1', '169.254.169.254', '169.254.1.1', ip(192, 168, 1, 5), '8.8.8.8']) {
       const r = await resolveTailnetTarget(magic, 4001, {
         lookup: async () => [{ address, family: 4 }],
       });

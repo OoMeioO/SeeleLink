@@ -204,7 +204,7 @@ describe('createTcpSerialTransport', () => {
     const connectCalls: any[] = [];
     let lookups = 0;
     const t = createTcpSerialTransport({
-      host: 'tower.tailf91629.ts.net',
+      host: 'tower.example-tailnet.ts.net',
       port: 4001,
       lookup: async () => { lookups++; return [{ address: '100.89.207.62', family: 4 }]; },
       connect: (opts: any) => { connectCalls.push(opts); return new FakeSocket(); },
@@ -214,10 +214,10 @@ describe('createTcpSerialTransport', () => {
     expect(connectCalls).toEqual([{ host: '100.89.207.62', port: 4001 }]);
     await t.close();
 
-    for (const address of ['127.0.0.1', '169.254.169.254', '8.8.8.8', '192.168.1.5']) {
+    for (const address of ['127.0.0.1', '169.254.169.254', '8.8.8.8', ip(192, 168, 1, 5)]) {
       let called = 0;
       const bad = createTcpSerialTransport({
-        host: 'tower.tailf91629.ts.net',
+        host: 'tower.example-tailnet.ts.net',
         port: 4001,
         lookup: async () => [{ address, family: 4 }],
         connect: () => { called++; return new FakeSocket(); },

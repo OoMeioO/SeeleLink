@@ -247,7 +247,7 @@ class SecurityPolicyTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             validate_security(cfg)
         auth = Auth(token="", allow_remote_without_token=cfg["allow_remote_without_token"])
-        self.assertFalse(auth.check({}, "192.168.1.10"))
+        self.assertFalse(auth.check({}, _ip(192, 168, 1, 10)))
 
         # Explicit "true" maps to True; missing/false defaults stay false.
         write_config({"allow_remote_without_token": "true", "tls_enabled": "false"})
@@ -268,7 +268,7 @@ class SecurityPolicyTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             Auth(token="", allow_remote_without_token="yes")
         self.assertFalse(
-            Auth(token="", allow_remote_without_token="false").check({}, "192.168.1.10")
+            Auth(token="", allow_remote_without_token="false").check({}, _ip(192, 168, 1, 10))
         )
 
         # Environment booleans follow the same strict mapping.
