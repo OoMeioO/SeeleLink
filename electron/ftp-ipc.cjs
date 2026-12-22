@@ -476,10 +476,15 @@ function createFtpOps(deps) {
     }
   }
 
-  /** 取消一个正在下载的任务(只关闭该下载自己的连接,不影响会话) */
-  function cancel(transferId) {
+  /** 取消一个正在下载的任务(只关闭该下载自己的连接,不影响会话)。
+   *  R2-05: when ownerConnId is supplied, only cancel transfers belonging to
+   *  that FTP connection (WebBridge ownership / cross-client protection). */
+  function cancel(transferId, ownerConnId) {
     const t = activeTransfers.get(transferId);
     if (!t) return { ok: false, error: 'transfer not found' };
+    if (ownerConnId !== undefined && ownerConnId !== null && t.connId !== ownerConnId) {
+      return { ok: false, error: 'transfer not owned by this connection' };
+    }
     t.cancelled = true;
     try { t.client.disconnect(); } catch (e) { /* ignore */ }
     return { ok: true };
@@ -607,7 +612,7 @@ function registerFtpIpc(deps) {
   });
 
   ipcMain.handle('ftp:cancel', (event, params) => {
-    try { return ops.cancel(params && params.transferId); }
+    try { return ops.cancel(params && params.transferId, params && params.connId); }
     catch (e) { return { ok: false, error: e.message }; }
   });
 

@@ -53,6 +53,19 @@ function deterministicSerial(seed) {
   return `urn:uuid:${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 
+/**
+ * Deterministic RFC3339 timestamp (R2-08): honor SOURCE_DATE_EPOCH when set,
+ * otherwise use the Unix epoch so repeated SBOM generation is byte-identical.
+ */
+function deterministicTimestamp() {
+  const raw = process.env.SOURCE_DATE_EPOCH;
+  if (typeof raw === 'string' && /^\d+$/.test(raw.trim())) {
+    const ms = Number(raw.trim()) * 1000;
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return '1970-01-01T00:00:00.000Z';
+}
+
 function main() {
   const args = process.argv.slice(2);
   let outPath = path.join(ROOT, 'sbom.cdx.json');
@@ -109,7 +122,7 @@ function main() {
     serialNumber: deterministicSerial(lockRaw),
     version: 1,
     metadata: {
-      timestamp: new Date().toISOString(),
+      timestamp: deterministicTimestamp(),
       tools: [
         { vendor: 'SeeleLink', name: 'scripts/generate-sbom.cjs', version: '1.0.0' },
       ],

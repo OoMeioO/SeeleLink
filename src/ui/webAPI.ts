@@ -171,7 +171,7 @@ interface WebAPI {
   ftpDelete:     (connId: string, path: string) => Promise<{ ok: boolean; error?: string }>;
   ftpUpload:     (connId: string, localPath: string, remoteDir?: string) => Promise<{ ok: boolean; error?: string; code?: string; file?: string; remotePath?: string }>;
   ftpDownload:   (connId: string, remotePath: string, localDir: string, expectedSize?: number, transferId?: string) => Promise<{ ok: boolean; cancelled?: boolean; error?: string; file?: string; localPath?: string; received?: number }>;
-  ftpCancel:     (transferId: string) => Promise<{ ok: boolean; error?: string }>;
+  ftpCancel:     (transferId: string, connId?: string) => Promise<{ ok: boolean; error?: string }>;
   onFtpProgress: (connId: string, cb: (evt: FtpProgressEvent) => void) => void;
 
   // --- IR ---
@@ -1055,8 +1055,8 @@ class WebAPIClient {
   async ftpDownload(connId: string, remotePath: string, localDir: string, expectedSize?: number, transferId?: string): Promise<{ ok: boolean; cancelled?: boolean; error?: string; file?: string; localPath?: string; received?: number }> {
     return this.sendMessage('invoke', 'ftp:download', { connId, remotePath, localDir, expectedSize, transferId });
   }
-  async ftpCancel(transferId: string): Promise<{ ok: boolean; error?: string }> {
-    return this.sendMessage('invoke', 'ftp:cancel', { transferId });
+  async ftpCancel(transferId: string, connId?: string): Promise<{ ok: boolean; error?: string }> {
+    return this.sendMessage('invoke', 'ftp:cancel', { transferId, connId });
   }
   onFtpProgress(_connId: string, _cb: (evt: FtpProgressEvent) => void): void {
     // WebBridge mode: progress is surfaced via list/upload/download responses

@@ -3560,12 +3560,16 @@ function sendToWebBridgeByConnId(connId, dataType, payload) {
   }
 }
 
-/** Remember which WebBridge client owns a connection (for data routing + cleanup). */
+/** Remember which WebBridge client owns a connection (for data routing + cleanup).
+ *  R2-05: never overwrite ownership already held by another client. */
 function trackWebBridgeConnection(clientId, connId) {
-  if (!clientId || !connId) return;
+  if (!clientId || !connId) return false;
+  const existingOwner = webBridgeOwnedConnections.get(connId);
+  if (existingOwner !== undefined && existingOwner !== clientId) return false;
   webBridgeOwnedConnections.set(connId, clientId);
   const client = webBridgeClients.get(clientId);
   if (client) client.connections.add(connId);
+  return true;
 }
 
 /** F0-10: release ownership from every disconnect/close/error path. */
@@ -3594,6 +3598,23 @@ function checkWebBridgeConnectionAvailable(connId, clientId) {
     ownedByClient: webBridgeOwnedConnections,
     activeConnections: active,
   });
+}
+
+/** R2-05: reject a deviceId that another client already owns or that is bound
+ *  to an active Android connection (duplicate device connect would otherwise
+ *  let a second client hijack android:stream:* ownership). */
+function checkWebBridgeDeviceAvailable(deviceId, clientId) {
+  if (!deviceId) return { allowed: false, error: 'deviceId required' };
+  const owner = webBridgeOwnedConnections.get(deviceId);
+  if (owner !== undefined && owner !== clientId) {
+    return { allowed: false, error: 'device already owned by another client: ' + deviceId };
+  }
+  for (const [existingConnId, info] of androidConnections) {
+    if (info && info.deviceId === deviceId) {
+      return { allowed: false, error: 'device already connected: ' + deviceId + ' (connId ' + existingConnId + ')' };
+    }
+  }
+  return { allowed: true, error: null };
 }
 
 // Tear down all connections owned by a WebBridge client (called on abrupt
@@ -4147,13 +4168,27 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'android:connect': {
         const claim = checkWebBridgeConnectionAvailable(connId, clientId);
         if (!claim.allowed) return { ok: false, error: claim.error };
+        const requestedDeviceId = sanitizeDeviceId(rest.deviceId);
+        if (!requestedDeviceId) return { ok: false, error: 'device ID required' };
+        const deviceClaim = checkWebBridgeDeviceAvailable(requestedDeviceId, clientId);
+        if (!deviceClaim.allowed) return { ok: false, error: deviceClaim.error };
         // Reuse the Control-API implementation (sanitizes deviceId, verifies
         // get-state, records the connection in androidConnections).
-        const r = await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: rest.deviceId }] });
+        const r = await handleControlCommand({ cmd: 'android:connect', args: [{ connId, deviceId: requestedDeviceId }] });
         if (r && r.ok) {
-          trackWebBridgeConnection(clientId, connId);
+          const boundDeviceId = r.deviceId || requestedDeviceId;
           // Stream actions are addressed by deviceId; bind it to this client too.
-          if (rest.deviceId && rest.deviceId !== connId) trackWebBridgeConnection(clientId, rest.deviceId);
+          // trackWebBridgeConnection refuses to steal another client's owner.
+          if (!trackWebBridgeConnection(clientId, boundDeviceId)) {
+            androidConnections.delete(connId);
+            releaseWebBridgeOwnership(connId);
+            return { ok: false, error: 'device already owned by another client: ' + boundDeviceId };
+          }
+          if (!trackWebBridgeConnection(clientId, connId)) {
+            releaseWebBridgeOwnership(boundDeviceId);
+            androidConnections.delete(connId);
+            return { ok: false, error: 'connection already owned by another client: ' + connId };
+          }
         }
         return r;
       }
@@ -4248,8 +4283,17 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
         return await ftpOps.upload(connId, rest.localPath, rest.remoteDir);
       case 'ftp:download':
         return await ftpOps.download(connId, rest.remotePath, rest.localDir, rest.expectedSize, rest.transferId);
-      case 'ftp:cancel':
-        return ftpOps.cancel(rest.transferId);
+      case 'ftp:cancel': {
+        // R2-05: ftp:cancel is connection-scoped (authorizeWebBridgeInvoke
+        // checked connId ownership) and the transfer must belong to that same
+        // owned connection; a transferId alone is never enough.
+        const transfer = ftpOps.activeTransfers && ftpOps.activeTransfers.get(rest.transferId);
+        if (!transfer) return { ok: false, error: 'transfer not found' };
+        if (transfer.connId !== connId) {
+          return { ok: false, error: 'transfer not owned by this connection' };
+        }
+        return ftpOps.cancel(rest.transferId, connId);
+      }
       case 'ftp:disconnect': {
         const r = ftpOps.disconnect(connId);
         releaseWebBridgeOwnership(connId);
@@ -6421,9 +6465,15 @@ async function startMcpServer(cfg) {
             if (!deviceId) return { content: [{ type: 'text', text: 'device ID required' }], isError: true };
             const safeDeviceId = sanitizeDeviceId(deviceId);
             if (!safeDeviceId) return { content: [{ type: 'text', text: 'Invalid device ID' }], isError: true };
+            if (androidConnections.has(id)) return { content: [{ type: 'text', text: 'Connection already exists: ' + id }], isError: true };
+            const dupDevice = Array.from(androidConnections.entries()).find(([, info]) => info && info.deviceId === safeDeviceId);
+            if (dupDevice) return { content: [{ type: 'text', text: 'Device already connected: ' + safeDeviceId }], isError: true };
             try {
               const r = await runAdbArgs(['-s', safeDeviceId, 'get-state'], 5000);
               if (r.code !== 0) throw new Error(r.stderr.trim() || 'device not found or offline');
+              if (androidConnections.has(id)) return { content: [{ type: 'text', text: 'Connection already exists: ' + id }], isError: true };
+              const racedDevice = Array.from(androidConnections.entries()).find(([, info]) => info && info.deviceId === safeDeviceId);
+              if (racedDevice) return { content: [{ type: 'text', text: 'Device already connected: ' + safeDeviceId }], isError: true };
               androidConnections.set(id, { deviceId: safeDeviceId, client: null });
               if (mainWindow) mainWindow.webContents.send('android:data:' + id, '[Android device connected: ' + safeDeviceId + ']\r\n');
               return { content: [{ type: 'text', text: 'Android device connected [' + id + ']: ' + safeDeviceId }] };
@@ -7945,12 +7995,27 @@ async function handleControlCommand(req, context = {}) {
       // Sanitize deviceId to prevent shell injection
       const deviceId = sanitizeDeviceId(rawDeviceId);
       if (!deviceId) return { ok: false, error: 'device ID required' };
+      // R2-05: reject duplicate connId / deviceId so a second connection cannot
+      // overwrite the first client's Android connection or stream ownership.
+      if (androidConnections.has(connId)) return { ok: false, error: 'connection already exists: ' + connId };
+      const existingDevice = Array.from(androidConnections.entries())
+        .find(([, info]) => info && info.deviceId === deviceId);
+      if (existingDevice) {
+        return { ok: false, error: 'device already connected: ' + deviceId + ' (connId ' + existingDevice[0] + ')' };
+      }
       if (androidConnections.size >= MAX_CONNECTIONS.android) return { ok: false, error: 'max Android connections reached' };
       try {
         // Check if device is connected
         const state = await runAdbArgs(['-s', deviceId, 'get-state'], 5000);
         if (state.code !== 0) {
           return { ok: false, error: 'device not found or offline' };
+        }
+        // Re-check after the async adb round-trip (concurrent connect race).
+        if (androidConnections.has(connId)) return { ok: false, error: 'connection already exists: ' + connId };
+        const racedDevice = Array.from(androidConnections.entries())
+          .find(([, info]) => info && info.deviceId === deviceId);
+        if (racedDevice) {
+          return { ok: false, error: 'device already connected: ' + deviceId + ' (connId ' + racedDevice[0] + ')' };
         }
 
         // Store connection

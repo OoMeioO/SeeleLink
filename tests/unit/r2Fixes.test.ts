@@ -17,6 +17,11 @@ const {
   isPrivateLanIPv4,
 } = require('../../electron/lan-policy.cjs');
 const {
+  validateTailnetTarget,
+  resolveTailnetTarget,
+} = require('../../electron/tailnet-policy.cjs');
+const { createFtpOps } = require('../../electron/ftp-ipc.cjs');
+const {
   registerDeviceIpc,
   buildDeviceConnectionConfig,
   resolveDeviceTlsOption,
@@ -94,7 +99,7 @@ describe('R2-02 LAN Device Agent explicit opt-in + allowlist', () => {
     expect(validateLanAllowlistEntry(ip(10, 0, 0, 5)).ok).toBe(true);
     expect(validateLanAllowlistEntry(ip(172, 20, 1, 5)).ok).toBe(true);
     expect(validateLanAllowlistEntry('agent.local')).toEqual({ ok: true, host: 'agent.local', normalized: 'agent.local' });
-    for (const bad of ['127.0.0.1', '169.254.169.254', '8.8.8.8', `http://${ip(192, 168, 1, 5)}`, 'user@host', '']) {
+    for (const bad of ['127.0.0.1', '169.254.169.254', '8.8.8.8', `http://${ip(192, 168, 1, 5)}`, 'user@host', '', 'localhost', 'foo.localhost', 'metadata.google.internal']) {
       expect(validateLanAllowlistEntry(bad).ok, bad).toBe(false);
     }
     expect(isPrivateLanIPv4(ip(192, 168, 1, 5))).toBe(true);
@@ -175,6 +180,15 @@ describe('R2-04 Device Agent TLS client', () => {
     expect(resolveDeviceTlsOption({}, () => ({ ca: 'CA' }))).toEqual({ ca: 'CA' });
     expect(resolveDeviceTlsOption({}, undefined)).toBe(false);
   });
+
+  it('strictly parses YAML string booleans for device.tls (R2-08)', () => {
+    expect(resolveDeviceTlsOption({}, () => 'true')).toBe(true);
+    expect(resolveDeviceTlsOption({}, () => ' TRUE ')).toBe(true);
+    expect(resolveDeviceTlsOption({}, () => 'false')).toBe(false);
+    expect(resolveDeviceTlsOption({}, () => 'yes')).toBe(false);
+    expect(resolveDeviceTlsOption({ tls: 'true' }, () => false)).toBe(true);
+    expect(resolveDeviceTlsOption({ tls: 'false' }, () => true)).toBe(false);
+  });
 });
 
 describe('R2-08 desktop hardening', () => {
@@ -201,6 +215,85 @@ describe('R2-08 desktop hardening', () => {
       decryptString: (b: Buffer) => b.toString(),
     }, 'linux');
     expect(strong.isEncryptionAvailable()).toBe(true);
+  });
+
+  it('normalizes IPv6 peer/allowlist/DNS-pin comparisons (R2-06)', async () => {
+    const compressed = 'fd7a:115c:a1e0::1';
+    const expanded = 'fd7a:115c:a1e0:0:0:0:0:1';
+    const upper = 'FD7A:115C:A1E0::1';
+    for (const target of [compressed, expanded, upper, `[${upper}]`]) {
+      const r = validateTailnetTarget(target, 4001, { allowlist: [expanded] });
+      expect(r.allowed, target).toBe(true);
+      expect(r.host).toBe(compressed);
+    }
+    for (const peerIp of [compressed, expanded, upper]) {
+      expect(validateTailnetTarget(expanded, 4001, {
+        requirePaired: true, peers: [{ ip: peerIp }],
+      }).allowed, peerIp).toBe(true);
+      expect(validateTailnetTarget(compressed, 4001, {
+        requirePaired: true, peers: [{ addresses: [peerIp] }],
+      }).allowed, peerIp).toBe(true);
+    }
+    expect(validateTailnetTarget(expanded, 4001, { allowlist: ['fd7a:115c:a1e0::2'] }).allowed).toBe(false);
+
+    const magic = 'tower.tailf91629.ts.net';
+    const resolved = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true,
+      peers: [{ dnsName: magic, ip: upper }],
+      lookup: async () => [{ address: compressed, family: 6 }],
+    });
+    expect(resolved.allowed).toBe(true);
+    expect(resolved.connectHost).toBe(compressed);
+    expect(resolved.resolvedAddresses).toEqual([compressed]);
+
+    const resolvedExpanded = await resolveTailnetTarget(magic, 4001, {
+      requirePaired: true,
+      peers: [{ dnsName: magic, addresses: [compressed] }],
+      lookup: async () => [{ address: expanded.toUpperCase(), family: 6 }],
+    });
+    expect(resolvedExpanded.allowed).toBe(true);
+    expect(resolvedExpanded.connectHost).toBe(compressed);
+  });
+
+  it('R2-05 WebBridge device ownership/duplicate guards and ftp:cancel ownership', () => {
+    // Source-level guards in main.cjs.
+    expect(MAIN).toContain('function checkWebBridgeDeviceAvailable(deviceId, clientId)');
+    expect(MAIN).toMatch(/function trackWebBridgeConnection\(clientId, connId\) \{[\s\S]{0,400}existingOwner !== undefined && existingOwner !== clientId[\s\S]{0,80}return false/);
+    expect(MAIN).toMatch(/case 'android:connect': \{[\s\S]{0,600}checkWebBridgeDeviceAvailable\(requestedDeviceId, clientId\)/);
+    expect(MAIN).toMatch(/case 'android:connect': \{[\s\S]{0,1400}device already connected/);
+    expect(MAIN).toMatch(/case 'ftp:cancel': \{[\s\S]{0,500}transfer\.connId !== connId/);
+    expect(MAIN).toContain("return ftpOps.cancel(rest.transferId, connId)");
+    expect(MAIN).toMatch(/const existingDevice = Array\.from\(androidConnections\.entries\(\)\)[\s\S]{0,300}device already connected/);
+
+    // ftp-ipc cancel enforces the owning connId when supplied.
+    const ops = createFtpOps({ log: () => {} });
+    let disconnected = 0;
+    ops.activeTransfers.set('t-r3', {
+      connId: 'c1', client: { disconnect: () => { disconnected++; } }, cancelled: false,
+    });
+    try {
+      const wrong = ops.cancel('t-r3', 'c2');
+      expect(wrong.ok).toBe(false);
+      expect(wrong.error).toMatch(/not owned/i);
+      expect(disconnected).toBe(0);
+      const ok = ops.cancel('t-r3', 'c1');
+      expect(ok.ok).toBe(true);
+      expect(disconnected).toBe(1);
+    } finally {
+      ops.activeTransfers.delete('t-r3');
+    }
+    expect(readFileSync(join(ROOT, 'src', 'ui', 'webAPI.ts'), 'utf8')).toContain("this.sendMessage('invoke', 'ftp:cancel', { transferId, connId })");
+    expect(readFileSync(join(ROOT, 'src', 'ui', 'components', 'FtpPage.tsx'), 'utf8')).toContain('ftpCancel?.(id, connId)');
+  });
+
+  it('R2-07/R2-08 SBOM timestamp + postinstall hardening', () => {
+    const sbomSrc = readFileSync(join(ROOT, 'scripts', 'generate-sbom.cjs'), 'utf8');
+    expect(sbomSrc).toContain('function deterministicTimestamp()');
+    expect(sbomSrc).toContain('SOURCE_DATE_EPOCH');
+    expect(sbomSrc).not.toContain('new Date().toISOString()');
+    const postinstall = readFileSync(join(ROOT, 'build', 'pkg-scripts', 'postinstall'), 'utf8');
+    expect(postinstall).not.toContain('pkill');
+    expect(postinstall).toContain('exit 0');
   });
 
   it('main enforces MCP body limit, constant-time token compare, and fixes FTP connId', () => {
