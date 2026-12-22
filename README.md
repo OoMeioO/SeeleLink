@@ -48,7 +48,7 @@ sudo ./install.sh --name my-device --token <token>
 
 ```bash
 npm ci                  # Node >= 22.12；使用官方 registry 与锁文件 integrity
-node node_modules/electron/install.js  # 下载 Electron 45 二进制（校验 checksums.json）
+npm run electron:install  # 安装/校验 Electron 45.8.2 二进制（checksums.json）
 npm run electron:dev   # 开发模式（构建 + 启动）
 npm run build           # 仅构建
 npm run test:offline    # 离线回环测试门禁

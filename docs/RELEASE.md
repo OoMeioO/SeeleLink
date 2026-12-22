@@ -42,7 +42,9 @@
    npm run check:public
    npm run build
    npm run test:unit
+   npm run test:agent
    npm run test:offline
+   npm run electron:install
    ```
 
 3. 推送公开仓库（GitHub 是 Gitee 的脱敏单提交镜像）：
@@ -60,8 +62,8 @@
    - 需要本地已有 GitHub 凭据（`gh auth login` 或 credential helper）。
 
 4. **GitHub Actions 已启用**（`.github/workflows/ci.yml`、`release.yml`，Actions 均固定到 commit SHA）：
-   - 推送到 `main` / PR：运行 `verify`（依赖门禁、生产审计、脱敏扫描、类型检查、构建、单测、离线回环、SBOM）与 macOS Electron E2E（含 Electron 内嵌 Node 单测）。
-   - 打 `v*` tag：先跑同样的 `verify`，再在 Windows/macOS/Linux runner 上构建；**发布任务要求签名/公证 secrets 齐全，缺失会失败**，不再产出免签 Release。
+   - 推送到 `main` / PR：运行 `verify`（依赖门禁、生产审计、脱敏扫描、类型检查、构建、单测、离线回环、SBOM）、`agent-tests`（Python Device Agent 41 个 unittest）与 macOS `electron-e2e`（缓存并安装校验 Electron 45.8.2 二进制、Electron 内嵌 Node 单测、updater digest 测试、Electron E2E）。
+   - 打 `v*` tag：先跑同样的 `verify`（含 `npm run test:agent`），再在 Windows/macOS/Linux runner 上构建，并执行 macOS `electron-e2e` 发布门禁；**发布任务要求签名/公证 secrets 齐全且依赖 `electron-e2e`，缺失会失败**，不再产出免签 Release。
 
 ### 发布所需 Secrets
 
@@ -82,7 +84,7 @@ macOS（Apple Silicon 或 Intel）：
 
 ```bash
 # 先确保 Electron 二进制已安装（Electron 45 不再有 npm postinstall 下载脚本）
-node node_modules/electron/install.js
+npm run electron:install
 
 # 若网络无法访问 GitHub Releases，可用经审计镜像；下载仍会用包内 checksums.json 校验 sha256
 # export ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/

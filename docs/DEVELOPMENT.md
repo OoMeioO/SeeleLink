@@ -10,7 +10,7 @@
 | macOS | Xcode Command Line Tools（`xcode-select --install`） |
 | Linux | `build-essential`、Python 3（node-pty 源码编译时需要） |
 
-> `npm ci` 使用官方 registry 与锁文件 integrity；依赖安装脚本需在 `package.json#allowScripts` 中按版本审批。`postinstall`（`scripts/fix-node-pty-permissions.cjs`）只校验 node-pty 无需旧补丁，并在 macOS 上补 `spawn-helper` 可执行位，不会原地改写依赖源码。Electron 45 的二进制通过 `node node_modules/electron/install.js` 安装（使用包内 `checksums.json` 校验）。详见 [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)。
+> `npm ci` 使用官方 registry 与锁文件 integrity；依赖安装脚本需在 `package.json#allowScripts` 中按版本审批。`postinstall`（`scripts/fix-node-pty-permissions.cjs`）只校验 node-pty 无需旧补丁，并在 macOS 上补 `spawn-helper` 可执行位，不会原地改写依赖源码。Electron 45 的二进制通过 `npm run electron:install`（`scripts/ensure-electron.cjs`）按需安装/校验（使用包内 `checksums.json` 校验，校验 dist 版本与锁文件一致）。详见 [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md)。
 
 ---
 
@@ -123,10 +123,12 @@ npm run audit          # 生产依赖 npm audit（high/critical 阻断）
 npm run sbom           # 生成 CycloneDX 1.5 SBOM（sbom.cdx.json）
 npm run typecheck      # TypeScript 类型检查
 npm run test:unit      # vitest 单元测试
+npm run test:agent     # Device Agent Python unittest（agent/tests）
 npm run test:offline   # 离线门禁：UI smoke + FTP loopback + 日志配额/滚动
-npm run test:electron  # Electron E2E（Playwright，需已构建 dist-electron）
+npm run electron:install  # 按需安装/校验 Electron 45.8.2 二进制
+npm run test:electron  # Electron E2E（Playwright，需已构建 dist-electron；自动 ensure 二进制）
 npm run test:updater   # 更新包 digest 校验动态测试（Electron，本地 mock Release）
-node scripts/run-unit-in-electron.cjs  # 在 Electron 内嵌 Node 下跑单测
+npm run test:unit:electron  # 在 Electron 内嵌 Node 下跑单测
 npm test               # 单测 + 在线集成（需先启动 SeeleLink 9380/9381）
 
 # 需要先启动 SeeleLink（Control API 9380 / MCP 9381）

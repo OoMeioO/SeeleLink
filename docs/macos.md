@@ -43,7 +43,7 @@ SeeleLink 已支持 macOS（Apple Silicon + Intel）。本文覆盖安装、权�
 ```bash
 xcode-select --install      # Xcode Command Line Tools
 npm ci                      # 按锁文件安装（Node >= 22.12）
-node node_modules/electron/install.js   # 下载 Electron 45 二进制（校验 checksums.json）
+npm run electron:install   # 安装/校验 Electron 45.8.2 二进制（checksums.json）
 npm run electron:dev        # 开发模式
 ```
 

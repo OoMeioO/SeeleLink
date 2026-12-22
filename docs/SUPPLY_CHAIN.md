@@ -45,7 +45,9 @@
 - 已启用 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml`，并移除 `.github/workflows-disabled/`。
 - 所有 `uses:` 均固定到 40 位 commit SHA（`tests/unit/supplyChain.test.ts` 会校验）。
 - CI `verify`（ubuntu-latest，Node 24）：`npm ci` → `check:deps` → `npm run audit` → `check:public` → `typecheck` → `build` → `test:unit` → `test:offline` → `sbom`。
-- CI `electron-e2e`（macos-latest，Node 24）：安装 Electron 二进制（用包内 `checksums.json` 校验）→ 构建 → 在 Electron 内嵌 Node 下跑单测 → `npm run test:electron`。
+- CI `agent-tests`（ubuntu-latest，Python 3.12 + Node 24）：运行 `scripts/run-agent-tests.cjs`（`python3 -m unittest discover -s tests -v`），覆盖 `agent/tests` 的 41 个 Device Agent 用例；目录缺失或没有测试文件时失败，不静默跳过。Release `verify` 也执行 `npm run test:agent`。
+- CI `electron-e2e`（macos-latest，Node 24）：`npm ci` → `check:deps` → 缓存 `~/Library/Caches/electron`（`actions/cache`，key 含 `package-lock.json` 哈希）→ `npm run electron:install`（`scripts/ensure-electron.cjs` 校验锁文件版本 45.8.2 与包内 `checksums.json`，缺失时运行 `node_modules/electron/install.js`）→ 构建 → `npm run test:unit:electron` → `npm run test:updater` → `npm run test:electron`。Release 工作流有同名 `electron-e2e` job 且 `publish` 依赖它。
+- 本地 `npm run test:electron` / `npm run test:updater` / `npm run test:unit:electron` 都会先调用 `scripts/ensure-electron.cjs`，clean `npm ci` 后无需手动安装 Electron 二进制。
 - `tests/run-all.cjs` 已修复假绿：
   - 默认模式要求 Control API（9380）与 MCP API（9381）在线；未启动时相关用例直接标记 `FAILED` 并以非零退出；
   - 缺测试文件、缺 `node_modules` 均标记失败，不再静默跳过；
@@ -74,8 +76,8 @@
 
 ## 8. Electron 二进制与镜像
 
-- Electron 45 起 npm 包不再带 `postinstall` 下载脚本，首次 `require('electron')` 或显式 `node node_modules/electron/install.js` 时才下载二进制；下载会使用包内 `checksums.json` 校验 sha256。
-- CI 显式执行 `node node_modules/electron/install.js`，失败即停止。
+- Electron 45 起 npm 包不再带 `postinstall` 下载脚本，首次 `require('electron')` 或显式执行 `node node_modules/electron/install.js` 时才下载二进制；下载会使用包内 `checksums.json` 校验 sha256。
+- `npm run electron:install`（`scripts/ensure-electron.cjs`）会检查锁文件版本（当前 45.8.2）、`node_modules/electron/path.txt`、`dist/version` 与可执行文件；缺失时自动运行 `install.js` 并在安装后再次校验，失败即非零退出。CI 的 `electron-e2e` 与 Release 构建/测试 job 使用该脚本，`electron-e2e` 还通过 `actions/cache` 缓存 Electron 下载目录以减少重复下载（缓存命中后仍由 `install.js` 按 `checksums.json` 校验并解压）。
 - 若网络无法访问 GitHub Releases，可在本地/受控环境设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/` 等经审计镜像；由于校验值来自 npm 包内 `checksums.json`，镜像内容仍受官方哈希约束。CI 默认使用官方 GitHub Releases。
 
 ## 9. 待 Owner 决定 / 遗留风险

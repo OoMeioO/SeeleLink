@@ -48,7 +48,7 @@ See [agent/README.md](agent/README.md).
 
 ```bash
 npm ci                  # Node >= 22.12; official registry + lockfile integrity
-node node_modules/electron/install.js  # download Electron 45 binary (checksums.json verified)
+npm run electron:install  # install/verify Electron 45.8.2 binary (checksums.json)
 npm run electron:dev   # development (build + launch)
 npm run build          # build only
 npm run test:offline    # offline loopback test gate

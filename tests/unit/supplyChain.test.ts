@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const require = createRequire(import.meta.url);
 
 describe('supply chain gates', () => {
   it('package-lock uses only the official registry with integrity hashes', () => {
@@ -70,5 +73,44 @@ describe('supply chain gates', () => {
       expect(text).not.toMatch(/uses:\s*[^\s@]+@(v\d+|main|master)/);
     }
     expect(fs.existsSync(path.join(REPO, '.github', 'workflows-disabled'))).toBe(false);
+  });
+
+  it('CI runs agent unittest and installs/caches the Electron 45.8.2 binary', () => {
+    const ci = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'ci.yml'), 'utf8');
+    expect(ci).toMatch(/agent-tests:/);
+    expect(ci).toMatch(/scripts\/run-agent-tests\.cjs/);
+    expect(ci).toMatch(/actions\/setup-python@[0-9a-f]{40}/);
+    expect(ci).toMatch(/actions\/cache@[0-9a-f]{40}/);
+    expect(ci).toMatch(/npm run electron:install/);
+    expect(ci).toMatch(/npm run test:unit:electron/);
+    expect(ci).toMatch(/npm run test:updater/);
+    const release = fs.readFileSync(path.join(REPO, '.github', 'workflows', 'release.yml'), 'utf8');
+    expect(release).toMatch(/npm run test:agent/);
+    expect(release).toMatch(/electron-e2e:/);
+    expect(release).toMatch(/needs:\s*\[[^\]]*electron-e2e[^\]]*\]/);
+    expect(release).toMatch(/npm run electron:install/);
+  });
+
+  it('ensure-electron targets the lockfile Electron version (45.8.2)', () => {
+    const ensure = require('../../scripts/ensure-electron.cjs');
+    expect(ensure.expectedVersion()).toBe('45.8.2');
+    const info = ensure.installedInfo();
+    expect(typeof info.ok).toBe('boolean');
+    if (info.ok) expect(info.version).toBe('45.8.2');
+  });
+
+  it('run-agent-tests fails closed when agent/tests is missing', () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seele-agent-empty-'));
+    try {
+      const res = spawnSync(process.execPath, ['scripts/run-agent-tests.cjs', '--agent-dir', emptyDir], {
+        cwd: REPO,
+        encoding: 'utf8',
+      });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(/agent tests directory not found/);
+      expect(res.stdout).not.toMatch(/Ran \d+ tests/);
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
   });
 });
