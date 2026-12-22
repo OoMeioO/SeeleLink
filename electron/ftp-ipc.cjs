@@ -251,6 +251,10 @@ const ftpSessions = new Map();   // connId -> { client, webContents }
 // 取消某个下载不会影响文件浏览或其它传输。
 const activeTransfers = new Map();
 
+// R2-05/R4: connIds with an FTP login in flight (reject concurrent duplicate
+// connect attempts instead of letting the second one overwrite the session).
+const connectingFtp = new Set();
+
 // 已被本次进程预留的本地路径(小写),用于并发下载同名文件时去重。
 const reservedLocalPaths = new Set();
 
@@ -307,19 +311,28 @@ function createFtpOps(deps) {
   const log = deps.log || ((...a) => console.log('[FTP]', ...a));
 
   async function connect(connId, params) {
-    // Reconnect replaces any existing session with the same connId.
-    if (ftpSessions.has(connId)) {
-      try { ftpSessions.get(connId).client.disconnect(); } catch (e) {}
-      ftpSessions.delete(connId);
+    if (!connId) throw new FtpError('connId is required', 0);
+    if (connectingFtp.has(connId)) {
+      return { ok: false, error: 'connection already in progress: ' + connId };
     }
-    const client = new FtpClient(log);
-    const host = params && params.host;
-    const port = parseInt((params && params.port) || DEFAULT_PORT, 10);
-    if (!host) throw new FtpError('host is required', 0);
-    await client.connect(host, port);
-    await client.login((params && params.username) || '', (params && params.password) || '');
-    ftpSessions.set(connId, { client });
-    return { ok: true, code: client.lastCode, cwd: client.cwd };
+    connectingFtp.add(connId);
+    try {
+      // Reconnect replaces any existing session with the same connId.
+      if (ftpSessions.has(connId)) {
+        try { ftpSessions.get(connId).client.disconnect(); } catch (e) {}
+        ftpSessions.delete(connId);
+      }
+      const client = new FtpClient(log);
+      const host = params && params.host;
+      const port = parseInt((params && params.port) || DEFAULT_PORT, 10);
+      if (!host) throw new FtpError('host is required', 0);
+      await client.connect(host, port);
+      await client.login((params && params.username) || '', (params && params.password) || '');
+      ftpSessions.set(connId, { client });
+      return { ok: true, code: client.lastCode, cwd: client.cwd };
+    } finally {
+      connectingFtp.delete(connId);
+    }
   }
 
   async function getClient(connId) {

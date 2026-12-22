@@ -298,6 +298,36 @@ function canClaimConnection({ connId, clientId, ownedByClient, activeConnections
   return { allowed: true, error: null };
 }
 
+/**
+ * Atomically reserve a connId for a WebBridge client (R2-05 / R4): the check
+ * and the ownership write happen synchronously, so two concurrent async
+ * connect attempts cannot both pass. `allowSameOwner` is false by default so
+ * an in-flight reservation (owner already written) also rejects duplicate
+ * connects by the same client. Callers must release/rollback the entry when
+ * the async connect fails.
+ */
+function claimConnection({ connId, clientId, ownedByClient, activeConnections, allowSameOwner = false } = {}) {
+  if (!connId) return { allowed: false, error: 'connId required' };
+  if (!clientId) return { allowed: false, error: 'clientId required' };
+  if (!ownedByClient || typeof ownedByClient.get !== 'function' || typeof ownedByClient.set !== 'function') {
+    return { allowed: false, error: 'ownership map unavailable' };
+  }
+  const owner = ownedByClient.get(connId);
+  if (owner !== undefined && (!allowSameOwner || owner !== clientId)) {
+    return {
+      allowed: false,
+      error: owner === clientId
+        ? 'connection already claimed: ' + connId
+        : 'connection already owned by another client: ' + connId,
+    };
+  }
+  if (activeConnections && typeof activeConnections.has === 'function' && activeConnections.has(connId)) {
+    return { allowed: false, error: 'connection already exists: ' + connId };
+  }
+  ownedByClient.set(connId, clientId);
+  return { allowed: true, error: null };
+}
+
 function authorizeWebBridgeInvoke({ action, cmd, data, clientId, ownedByClient } = {}) {
   const act = String(action || '');
   const legacyCmd = cmd === undefined || cmd === null ? '' : String(cmd);
@@ -365,6 +395,7 @@ module.exports = {
   actionRequiresOwnership,
   extractConnId,
   canClaimConnection,
+  claimConnection,
   authorizeWebBridgeInvoke,
   authorizeControlAction,
 };
