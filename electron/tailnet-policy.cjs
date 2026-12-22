@@ -19,6 +19,7 @@
 'use strict';
 
 const net = require('net');
+const dns = require('dns');
 
 const CLOUD_METADATA_V4 = new Set(['169.254.169.254', '169.254.170.2']);
 const CLOUD_METADATA_V6 = new Set(['fd00:ec2::254']);
@@ -200,6 +201,89 @@ function validateTailnetTarget(host, port, options = {}) {
   return { allowed: true, reason: null, error: null, host: lower, port: portNum, kind: 'magicdns', endpoint: `${lower}:${portNum}` };
 }
 
+/**
+ * Validate a resolved IP address against the tailnet-only policy (used after
+ * DNS resolution to prevent MagicDNS rebinding to loopback/metadata/public).
+ */
+function validateResolvedTailnetAddress(address, port) {
+  return validateTailnetTarget(address, port, { allowlist: [], requirePaired: false });
+}
+
+/**
+ * Resolve + validate + pin a tailnet target (F0-09).
+ *
+ * MagicDNS hostnames are resolved once (injectable `lookup` for tests) and
+ * EVERY returned address must be a tailnet 100.64.0.0/10 address; otherwise
+ * the target is rejected. The caller must connect to the returned
+ * `connectHost` (pinned IP) rather than re-resolving the hostname.
+ */
+async function resolveTailnetTarget(host, port, options = {}) {
+  const base = validateTailnetTarget(host, port, options);
+  if (!base.allowed) return { ...base, connectHost: null };
+  const address = base.host;
+  if (net.isIP(address) === 4) {
+    return { ...base, connectHost: address, resolvedAddresses: [address] };
+  }
+  let addrs;
+  try {
+    const lookup = typeof options.lookup === 'function'
+      ? options.lookup
+      : (h) => dns.promises.lookup(h, { all: true, verbatim: true });
+    addrs = await lookup(address);
+  } catch (e) {
+    return {
+      allowed: false,
+      reason: 'dns-error',
+      error: `DNS resolution failed for ${address}: ${e && e.message ? e.message : e}`,
+      host: null,
+      port: Number(port),
+      connectHost: null,
+    };
+  }
+  if (!Array.isArray(addrs)) addrs = addrs && addrs.address ? [addrs] : [];
+  if (addrs.length === 0) {
+    return {
+      allowed: false,
+      reason: 'dns-error',
+      error: `DNS resolution failed for ${address}: no addresses`,
+      host: null,
+      port: Number(port),
+      connectHost: null,
+    };
+  }
+  const resolved = [];
+  for (const entry of addrs) {
+    const addr = typeof entry === 'string' ? entry : entry && entry.address;
+    const check = validateResolvedTailnetAddress(addr, port);
+    if (!check.allowed) {
+      return {
+        allowed: false,
+        reason: 'resolved-address-rejected',
+        error: `resolved address rejected for ${address}: ${addr} (${check.reason || check.error})`,
+        host: null,
+        port: Number(port),
+        connectHost: null,
+      };
+    }
+    resolved.push(addr);
+  }
+  let pinned = resolved[0];
+  if (base.peer && base.peer.ip) {
+    if (!resolved.includes(base.peer.ip)) {
+      return {
+        allowed: false,
+        reason: 'peer-ip-mismatch',
+        error: `resolved address for ${address} does not match paired peer IP ${base.peer.ip}`,
+        host: null,
+        port: Number(port),
+        connectHost: null,
+      };
+    }
+    pinned = base.peer.ip;
+  }
+  return { ...base, connectHost: pinned, resolvedAddresses: resolved };
+}
+
 module.exports = {
   CLOUD_METADATA_V4,
   CLOUD_METADATA_V6,
@@ -208,4 +292,6 @@ module.exports = {
   isValidHostname,
   isValidPort,
   validateTailnetTarget,
+  validateResolvedTailnetAddress,
+  resolveTailnetTarget,
 };

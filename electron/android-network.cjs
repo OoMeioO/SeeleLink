@@ -46,4 +46,25 @@ function findLocalIpForTarget(targetIp, interfaces) {
   return { ok: false, error: 'No suitable network interface found' };
 }
 
-module.exports = { findLocalIpForTarget };
+/**
+ * Validate a single explicit Android scan target (F0-07).
+ * Rejects invalid/loopback/link-local/cloud-metadata/multicast/broadcast/
+ * unspecified addresses; implicit /24 scanning is gated separately in main.
+ */
+function validateAndroidScanTarget(targetIp) {
+  if (typeof targetIp !== 'string' || !targetIp.trim()) return { ok: false, error: 'targetIp required' };
+  const parts = targetIp.trim().split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return { ok: false, error: 'invalid target IP' };
+  }
+  const [a, b] = parts;
+  if (a === 0) return { ok: false, error: 'target address rejected (unspecified)' };
+  if (a === 127) return { ok: false, error: 'target address rejected (loopback)' };
+  if (targetIp.trim() === '169.254.169.254') return { ok: false, error: 'target address rejected (cloud-metadata)' };
+  if (a === 169 && b === 254) return { ok: false, error: 'target address rejected (link-local)' };
+  if (a >= 224 && a <= 239) return { ok: false, error: 'target address rejected (multicast)' };
+  if (a >= 240) return { ok: false, error: 'target address rejected (reserved/broadcast)' };
+  return { ok: true, ip: targetIp.trim() };
+}
+
+module.exports = { findLocalIpForTarget, validateAndroidScanTarget };

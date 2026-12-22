@@ -63,7 +63,9 @@ SeeleLink 作为 MCP（Model Context Protocol）服务器运行，允许 OpenCla
 | `ssh_disconnect` | `{id}` | — | 断开 SSH |
 | `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?}` | — | 连接本地串口（默认 `transport:'local'`，旧 `port` payload 兼容）或 tailnet TCP 桥（`transport:'tcp'`；仅允许 `100.64.0.0/10` / MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/公网）。共享端口要求相同波特率；自动波特率探测需 `allowProbe:true`（或 `settings.serial.autoProbe=true`） |
 
-> **凭据/日志**：MCP token、WebBridge token、连接密码、设备 token 使用 Electron `safeStorage` 加密存储（`safe:v1:` blob，`config.yaml` `0600`/目录 `0700`）；`mcp_api_get_config`/`web_bridge_get_config` 仅返回 `tokenSet`/`hasToken`，不返回 token；工具调用日志脱敏 token/password/`data`/`payload`；会话日志默认只记元数据与长度（`log.transcript:false`）。
+> **凭据/日志**：MCP token、WebBridge token、连接密码、设备 token 使用 Electron `safeStorage` 加密存储（`safe:v1:` blob，`config.yaml` `0600`/目录 `0700`）；`mcp_api_get_config`/`web_bridge_get_config` 仅返回 `tokenSet`/`hasToken`，不返回 token；工具调用日志脱敏 token/password/`data`/`payload`/`command`/`cmd`/`text`/`script`/`query`，URL 查询值统一掩码；会话日志默认只记元数据与长度（`log.transcript:false`）。
+>
+> **Device/扫描**：`device_*` 工具走 tailnet/白名单/配对策略（默认 `requirePaired:true`，拒绝 loopback/link-local/云元数据/私网 LAN/公网；MagicDNS 解析后固定已验证 IP）；`android_scan_network` 默认禁止隐式 `/24` 扫描，需 `targetIp` 或 `allowSubnetScan:true`。
 | `serial_send` | `{id,data,newline?}` | string | 向串口发送数据（同样支持 `transport:'tcp'`） |
 | `serial_disconnect` | `{id}` | — | 断开串口 |
 | `serial_list` | — | `string[]` | 列出本机 COM 端口 |

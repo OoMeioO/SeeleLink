@@ -20,7 +20,7 @@
 const net = require('net');
 const { EventEmitter } = require('events');
 const { isValidSerialPort } = require('./utils.cjs');
-const { validateTailnetTarget } = require('./tailnet-policy.cjs');
+const { validateTailnetTarget, resolveTailnetTarget } = require('./tailnet-policy.cjs');
 
 const SERIAL_TRANSPORTS = new Set(['local', 'tcp']);
 const DEFAULT_NETWORK_BAUD = 115200;
@@ -193,7 +193,7 @@ function createLocalSerialTransport(options = {}) {
  * BEFORE any socket is created; there is no probing/scanning.
  */
 function createTcpSerialTransport(options = {}) {
-  const { host, port, policy = {}, connect, timeoutMs = 10000, localAddress } = options;
+  const { host, port, policy = {}, connect, timeoutMs = 10000, localAddress, lookup } = options;
   const check = validateTailnetTarget(host, port, policy);
   if (!check.allowed) {
     const err = new Error(check.error || 'target not allowed');
@@ -216,55 +216,75 @@ function createTcpSerialTransport(options = {}) {
     target: check,
     get isOpen() { return !!socket && !socket.destroyed && state === 'open'; },
     open() {
-      return new Promise((resolve, reject) => {
-        if (state === 'open') return resolve();
-        if (state === 'connecting') return reject(new Error('serial transport already connecting'));
-        state = 'connecting';
-        let settled = false;
-        const finish = (err) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (err) {
-            state = 'closed';
-            reject(err);
-          } else {
-            state = 'open';
-            resolve();
-          }
-        };
-        const timer = setTimeout(() => {
-          try { if (socket) socket.destroy(); } catch (e) { /* ignore */ }
-          finish(new Error('serial connection timeout'));
-        }, timeoutMs);
+      if (state === 'open') return Promise.resolve();
+      if (state === 'connecting') return Promise.reject(new Error('serial transport already connecting'));
+      state = 'connecting';
+      return (async () => {
+        // F0-09: resolve MagicDNS once and validate every resolved address;
+        // pin the validated IP for the actual connection (no DNS rebinding).
+        let target;
         try {
-          const connectOpts = { host: check.host, port: check.port };
-          if (localAddress) connectOpts.localAddress = localAddress;
-          socket = connectFn(connectOpts);
+          target = await resolveTailnetTarget(host, port, { ...policy, lookup });
         } catch (e) {
-          finish(e);
-          return;
-        }
-        if (socket && typeof socket.setNoDelay === 'function') {
-          try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
-        }
-        if (socket && typeof socket.setKeepAlive === 'function') {
-          try { socket.setKeepAlive(true, 30000); } catch (e) { /* ignore */ }
-        }
-        socket.once('connect', () => finish(null));
-        socket.once('error', (e) => {
-          if (!settled) {
-            finish(e);
-          } else if (emitter.listenerCount('error') > 0) {
-            emitter.emit('error', e);
-          }
-        });
-        socket.on('data', (chunk) => emitter.emit('data', chunk));
-        socket.on('close', (hadError) => {
           state = 'closed';
-          emitter.emit('close', !!hadError);
+          throw e;
+        }
+        if (!target.allowed) {
+          state = 'closed';
+          const err = new Error(target.error || 'target not allowed');
+          err.code = 'TAILNET_TARGET_REJECTED';
+          err.reason = target.reason;
+          throw err;
+        }
+        transport.target = target;
+        return await new Promise((resolve, reject) => {
+          let settled = false;
+          let timer = null;
+          const finish = (err) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            if (err) {
+              state = 'closed';
+              reject(err);
+            } else {
+              state = 'open';
+              resolve();
+            }
+          };
+          timer = setTimeout(() => {
+            try { if (socket) socket.destroy(); } catch (e) { /* ignore */ }
+            finish(new Error('serial connection timeout'));
+          }, timeoutMs);
+          try {
+            const connectOpts = { host: target.connectHost, port: target.port };
+            if (localAddress) connectOpts.localAddress = localAddress;
+            socket = connectFn(connectOpts);
+          } catch (e) {
+            finish(e);
+            return;
+          }
+          if (socket && typeof socket.setNoDelay === 'function') {
+            try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
+          }
+          if (socket && typeof socket.setKeepAlive === 'function') {
+            try { socket.setKeepAlive(true, 30000); } catch (e) { /* ignore */ }
+          }
+          socket.once('connect', () => finish(null));
+          socket.once('error', (e) => {
+            if (!settled) {
+              finish(e);
+            } else if (emitter.listenerCount('error') > 0) {
+              emitter.emit('error', e);
+            }
+          });
+          socket.on('data', (chunk) => emitter.emit('data', chunk));
+          socket.on('close', (hadError) => {
+            state = 'closed';
+            emitter.emit('close', !!hadError);
+          });
         });
-      });
+      })();
     },
     write(data, cb) {
       if (!transport.isOpen) throw new Error('serial transport is not open');

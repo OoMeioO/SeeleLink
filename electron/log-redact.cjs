@@ -8,9 +8,9 @@
  * Pure CJS (no Electron imports) for unit tests.
  */
 
-// Key names whose values must never be logged. `data`/`payload`/`transcript`
-// cover serial/terminal payloads (MCP serial_send etc.).
-const SENSITIVE_KEY_RE = /^(token|password|passwd|passphrase|secret|authorization|proxy[_-]?authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|cookie|set[_-]?cookie|credential|credentials|devicetoken|device[_-]?token|data|payload|transcript)$/i;
+// Key names whose values must never be logged. Payload-like keys cover serial/
+// terminal/command payloads (F0-05: command/cmd/text/script/query included).
+const SENSITIVE_KEY_RE = /^(token|password|passwd|passphrase|secret|authorization|proxy[_-]?authorization|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|cookie|set[_-]?cookie|credential|credentials|devicetoken|device[_-]?token|data|payload|transcript|command|cmd|text|script|query|input|stdin|args|body|content|message)$/i;
 
 const REDACTED = '***';
 
@@ -70,16 +70,17 @@ function redactText(input) {
     userinfo === '***' || userinfo === '***:***' ? m : `$1${REDACTED}@`
   ));
 
-  // 3) Sensitive URL query/fragment parameters
-  s = s.replace(/([?&#](?:token|access_token|refresh_token|id_token|api_key|apikey|key|password|passwd|secret|auth|authorization|session|sessionid|sig|signature)=)([^&#\s'"]*)/gi, `$1${REDACTED}`);
+  // 3) URL query/fragment parameters: redact ALL values (F0-05: arbitrary
+  //    non-sensitive-looking query names can still carry sentinel secrets).
+  s = s.replace(/([?&#][^=\s&#]+=)([^&#\s'"]*)/g, `$1${REDACTED}`);
 
   // 4) Authorization headers / bearer/basic tokens
   s = s.replace(/((?:proxy-)?authorization\s*[:=]\s*)(?:bearer\s+|basic\s+)?[^\s,;'"]+/gi, `$1${REDACTED}`);
   s = s.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{4,}/gi, `$1${REDACTED}`);
   s = s.replace(/\b(Basic\s+)[A-Za-z0-9+/=]{4,}/gi, `$1${REDACTED}`);
 
-  // 5) JSON / quoted key-value pairs: "token":"secret" / "authorization":"Bearer x"
-  const sensitiveKey = 'token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|authorization|devicetoken|device[_-]?token';
+  // 5) JSON / quoted key-value pairs: "token":"secret" / "command":"..."
+  const sensitiveKey = 'token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|privatekey|authorization|devicetoken|device[_-]?token|command|cmd|text|script|query|input|stdin|args|body|content|message';
   s = s.replace(
     new RegExp(`(["']?(?:${sensitiveKey})["']?\\s*[:=]\\s*)(["'])(?!\\*\\*\\*)([\\s\\S]*?)(\\2)`, 'gi'),
     (_m, prefix, quote) => `${prefix}${quote}${REDACTED}${quote}`,
@@ -92,7 +93,13 @@ function redactText(input) {
 
   // 6) Unquoted key=value / key: value pairs
   s = s.replace(
-    /(\b(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|devicetoken|device[_-]?token)\s*[:=]\s*)(?!\*\*\*)([^\s,;'"&]+)/gi,
+    /(\b(?:token|password|passwd|passphrase|secret|api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|private[_-]?key|devicetoken|device[_-]?token|command|cmd|text|script|query|input|stdin|body|content|message)\s*[:=]\s*)(?!\*\*\*)([^\s,;'"&]+)/gi,
+    `$1${REDACTED}`,
+  );
+  // 6b) Free-form command/text/script values may contain spaces: redact the
+  // rest of the line (e.g. `command=echo SENTINEL`, `script: cat ...`).
+  s = s.replace(
+    /(\b(?:command|cmd|text|script)\s*[:=]\s*)[^\r\n]+/gi,
     `$1${REDACTED}`,
   );
 

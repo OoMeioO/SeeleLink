@@ -20,7 +20,9 @@ const MIN_REMOTE_WEB_BRIDGE_TOKEN_LENGTH = 24;
 const DEFAULT_CONTROL_API_CONFIG = { enabled: true, host: '127.0.0.1', port: 9380 };
 const DEFAULT_MCP_CONFIG = { enabled: false, host: '127.0.0.1', port: 9381, token: null };
 const DEFAULT_WEB_BRIDGE_CONFIG = { enabled: true, host: '127.0.0.1', port: 9382, allowRemote: false };
-const DEFAULT_NET_SERIAL_CONFIG = { allowlist: [], requirePaired: false, peers: [] };
+// F0-09: default to paired/verified tailnet peers only; tailnet IP/MagicDNS
+// without an explicit peer/allowlist entry is rejected until configured.
+const DEFAULT_NET_SERIAL_CONFIG = { allowlist: [], requirePaired: true, peers: [] };
 
 const LOOPBACK_NAMES = new Set(['localhost', 'ip6-localhost', 'localhost.localdomain']);
 
@@ -161,6 +163,13 @@ const WEB_BRIDGE_DENIED_ACTIONS = new Set([
   'plugin:uninstall',
   'serial:release',
   'serial:detectBaud',
+  // F0-02: MCP control plane / secret reveal / restart must never be reachable
+  // through the WebBridge cross-channel path (local IPC only).
+  'mcpApi:getConfig',
+  'mcpApi:getCopyConfig',
+  'mcpApi:setConfig',
+  'mcpApi:restart',
+  'mcpApi:findAvailablePort',
 ]);
 
 // Actions restricted to local callers on every channel.
@@ -187,7 +196,11 @@ const CONNECTION_SCOPED_ACTIONS = new Set([
 ]);
 
 function isWebBridgeActionDenied(action) {
-  return WEB_BRIDGE_DENIED_ACTIONS.has(String(action || ''));
+  const act = String(action || '');
+  if (WEB_BRIDGE_DENIED_ACTIONS.has(act)) return true;
+  // Deny the whole MCP control plane over WebBridge (future mcpApi:* actions too).
+  if (act.startsWith('mcpApi:')) return true;
+  return false;
 }
 
 function isLocalOnlyAction(action) {
@@ -215,6 +228,25 @@ function extractConnId(action, payload) {
  * Authorize a WebBridge invoke. Checks deny list (action or legacy data.cmd),
  * local-only rules, and per-connection ownership.
  */
+/**
+ * Check whether a WebBridge client may claim a connId for a new connection:
+ * another client's connId is forbidden, and an already-active connId must not
+ * be overwritten (F0-10).
+ */
+function canClaimConnection({ connId, clientId, ownedByClient, activeConnections } = {}) {
+  if (!connId) return { allowed: false, error: 'connId required' };
+  const owner = ownedByClient && typeof ownedByClient.get === 'function'
+    ? ownedByClient.get(connId)
+    : undefined;
+  if (owner !== undefined && owner !== clientId) {
+    return { allowed: false, error: 'connection already owned by another client: ' + connId };
+  }
+  if (activeConnections && typeof activeConnections.has === 'function' && activeConnections.has(connId)) {
+    return { allowed: false, error: 'connection already exists: ' + connId };
+  }
+  return { allowed: true, error: null };
+}
+
 function authorizeWebBridgeInvoke({ action, cmd, data, clientId, ownedByClient } = {}) {
   const act = String(action || '');
   const legacyCmd = cmd === undefined || cmd === null ? '' : String(cmd);
@@ -278,6 +310,7 @@ module.exports = {
   isLocalOnlyAction,
   actionRequiresOwnership,
   extractConnId,
+  canClaimConnection,
   authorizeWebBridgeInvoke,
   authorizeControlAction,
 };

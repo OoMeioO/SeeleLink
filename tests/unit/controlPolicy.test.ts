@@ -36,6 +36,11 @@ describe('default bind posture', () => {
       token: null,
     });
   });
+
+  it('network serial defaults to paired/verified tailnet peers only (F0-09)', () => {
+    expect(policy.DEFAULT_NET_SERIAL_CONFIG.requirePaired).toBe(true);
+    expect(policy.DEFAULT_NET_SERIAL_CONFIG.allowlist).toEqual([]);
+  });
 });
 
 describe('isLoopbackHost / isLoopbackAddress', () => {
@@ -162,6 +167,38 @@ describe('WebBridge per-action policy', () => {
       expect(policy.authorizeWebBridgeInvoke({ action, data: {} }).allowed, action).toBe(false);
     }
     expect(policy.isWebBridgeActionDenied('serial:list')).toBe(false);
+  });
+
+  it('denies the whole MCP control plane over WebBridge (F0-02 cross-channel privilege)', () => {
+    for (const action of [
+      'mcpApi:getConfig',
+      'mcpApi:getCopyConfig',
+      'mcpApi:setConfig',
+      'mcpApi:restart',
+      'mcpApi:findAvailablePort',
+      'mcpApi:futureAction',
+    ]) {
+      expect(policy.isWebBridgeActionDenied(action), action).toBe(true);
+      const r = policy.authorizeWebBridgeInvoke({ action, data: {} });
+      expect(r.allowed, action).toBe(false);
+      expect(r.error, action).toMatch(/denied/i);
+    }
+    // Legacy data.cmd form is also denied.
+    expect(policy.authorizeWebBridgeInvoke({ action: 'ping', cmd: 'mcpApi:getCopyConfig', data: {} }).allowed).toBe(false);
+  });
+
+  it('canClaimConnection rejects another client ownership and active connId reuse (F0-10)', () => {
+    const owned = new Map([['c1', 1]]);
+    expect(policy.canClaimConnection({ connId: 'c1', clientId: 1, ownedByClient: owned }).allowed).toBe(true);
+    const other = policy.canClaimConnection({ connId: 'c1', clientId: 2, ownedByClient: owned });
+    expect(other.allowed).toBe(false);
+    expect(other.error).toMatch(/owned by another client/i);
+    const active = policy.canClaimConnection({
+      connId: 'c2', clientId: 1, ownedByClient: owned, activeConnections: new Set(['c2']),
+    });
+    expect(active.allowed).toBe(false);
+    expect(active.error).toMatch(/already exists/i);
+    expect(policy.canClaimConnection({ connId: '', clientId: 1, ownedByClient: owned }).allowed).toBe(false);
   });
 
   it('denies serial:release even when the legacy data.cmd carries it', () => {
