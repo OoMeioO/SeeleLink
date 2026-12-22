@@ -24,6 +24,7 @@ Security / concurrency model
 import base64
 import errno
 import fcntl
+import fnmatch
 import glob
 import logging
 import os
@@ -69,11 +70,20 @@ def _allowed_realpaths(patterns):
         if not _valid_pattern(pattern):
             continue
         if glob.has_magic(pattern):
+            base_dir = os.path.realpath(os.path.dirname(pattern) or "/")
+            base_pattern = os.path.basename(pattern)
             for match in glob.glob(pattern):
                 try:
-                    allowed.add(os.path.realpath(match))
+                    real = os.path.realpath(match)
                 except OSError:
                     continue
+                # Do not let a symlink matching the glob pull in a target
+                # outside the pattern's own directory/name semantics.
+                if (
+                    os.path.dirname(real) == base_dir
+                    and fnmatch.fnmatchcase(os.path.basename(real), base_pattern)
+                ):
+                    allowed.add(real)
         else:
             allowed.add(os.path.realpath(pattern))
     return allowed
@@ -119,14 +129,46 @@ def _set_exclusive(fd):
     if tioc is None and sys.platform.startswith("linux"):
         tioc = 0x540C
     if tioc is None:
-        return
+        raise ValueError("TIOCEXCL is not available on this platform")
     try:
         fcntl.ioctl(fd, tioc)
     except OSError as exc:
-        if exc.errno in (errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
-            LOG.warning("TIOCEXCL not supported by serial device: %s", exc)
-            return
-        raise
+        raise ValueError(
+            "cannot set TIOCEXCL exclusive mode: %s" % (exc.strerror or exc)
+        )
+
+
+def _list_ports(patterns):
+    ports = []
+    seen = set()
+    for pattern in patterns:
+        if not _valid_pattern(pattern):
+            continue
+        matches = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
+        for path in matches:
+            try:
+                real, _ = validate_device_path(path, patterns)
+            except (ValueError, OSError):
+                continue
+            if real in seen:
+                continue
+            seen.add(real)
+            ports.append({"path": real, "description": _describe_port(real)})
+    return ports
+
+
+def _describe_port(path):
+    name = os.path.basename(path)
+    try:
+        uevent = "/sys/class/tty/%s/device/uevent" % name
+        if os.path.exists(uevent):
+            with open(uevent) as handle:
+                for line in handle:
+                    if line.startswith("PRODUCT=") or line.startswith("DRIVER="):
+                        return line.strip()
+    except OSError:
+        pass
+    return ""
 
 
 class _Session:
@@ -179,38 +221,23 @@ class SerialBridgeBackend(Backend):
         self._session_ttl = float(config.get("serial_session_ttl", 3600.0))
         self._idle_timeout = float(config.get("serial_idle_timeout", 300.0))
 
+    @classmethod
+    def probe(cls, config):
+        patterns = list(config.get("serial_allow") or DEFAULT_PATTERNS)
+        return {
+            "ports": _list_ports(patterns),
+            "open": None,
+            "actions": ["status", "list", "open", "close", "write"],
+            "probe": True,
+        }
+
     # -- discovery ---------------------------------------------------------
     def list_ports(self):
-        ports = []
-        seen = set()
-        for pattern in self.patterns:
-            if not _valid_pattern(pattern):
-                continue
-            matches = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
-            for path in matches:
-                try:
-                    real, _ = validate_device_path(path, self.patterns)
-                except (ValueError, OSError):
-                    continue
-                if real in seen:
-                    continue
-                seen.add(real)
-                ports.append({"path": real, "description": self._describe(real)})
-        return ports
+        return _list_ports(self.patterns)
 
     @staticmethod
     def _describe(path):
-        name = os.path.basename(path)
-        try:
-            uevent = "/sys/class/tty/%s/device/uevent" % name
-            if os.path.exists(uevent):
-                with open(uevent) as handle:
-                    for line in handle:
-                        if line.startswith("PRODUCT=") or line.startswith("DRIVER="):
-                            return line.strip()
-        except OSError:
-            pass
-        return ""
+        return _describe_port(path)
 
     # -- open / close ------------------------------------------------------
     def open_port(self, dev, baud=115200, client_id=None):
@@ -385,8 +412,14 @@ class SerialBridgeBackend(Backend):
         while not session.stop.is_set():
             reason = self._expiry_reason(session, time.monotonic())
             if reason:
-                self._expire_session(session, reason)
-                break
+                if self._expire_session(session, reason):
+                    break
+                # _op_lock is held (e.g. by a slow write or close): do not
+                # abandon the session with a live fd and no reader.  Wait
+                # briefly and retry until the lock is free or stop is set.
+                if session.stop.wait(0.05):
+                    break
+                continue
             fd = session.fd
             if fd is None or fd < 0:
                 break

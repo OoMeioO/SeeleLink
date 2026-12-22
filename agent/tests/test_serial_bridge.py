@@ -1,6 +1,7 @@
 """Serial whitelist / concurrency tests for B-03."""
 
 import base64
+import errno
 import os
 import pty
 import select
@@ -87,6 +88,20 @@ class SerialWhitelistTests(unittest.TestCase):
         backend = SerialBridgeBackend({"serial_allow": [pattern]})
         paths = [p["path"] for p in backend.list_ports()]
         self.assertIn(os.path.realpath(self.path), paths)
+
+    def test_glob_symlink_target_must_match_pattern_semantics(self):
+        link_dir = tempfile.mkdtemp(prefix="seelelink-glob-")
+        self.addCleanup(shutil.rmtree, link_dir, True)
+        link = os.path.join(link_dir, "ttyUSB0")
+        os.symlink(self.path, link)
+        pattern = os.path.join(link_dir, "ttyUSB*")
+        # Symlink matches the glob path but its real target is outside the
+        # pattern's directory/name semantics -> rejected.
+        with self.assertRaises(ValueError):
+            validate_device_path(self.path, [pattern])
+        # Exact allowlist entries still resolve via realpath.
+        real, _ = validate_device_path(link, [link])
+        self.assertEqual(real, os.path.realpath(self.path))
 
     def test_open_rejects_non_allowlisted_device(self):
         other_master, other_slave, other_path = make_pty()
@@ -228,6 +243,18 @@ class SerialSessionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend.write_port("not base64!!!")
 
+    def test_tiocexcl_failure_fails_closed(self):
+        backend = SerialBridgeBackend({"serial_allow": [self.path]})
+        self.addCleanup(backend.stop)
+        with mock.patch.object(
+            tty_bridge.fcntl,
+            "ioctl",
+            side_effect=OSError(errno.ENOTTY, "not a tty"),
+        ):
+            with self.assertRaises(ValueError):
+                backend.open_port(self.path, 115200)
+        self.assertIsNone(backend.status()["open"])
+
     def test_tcgetattr_failure_closes_fd(self):
         real, st = validate_device_path(self.path, [self.path])
         backend = SerialBridgeBackend({"serial_allow": [self.path]})
@@ -344,6 +371,46 @@ class SerialSessionTests(unittest.TestCase):
         while backend.status()["open"] is not None and time.monotonic() < deadline:
             time.sleep(0.02)
         self.assertIsNone(backend.status()["open"])
+
+    def test_ttl_expiry_retries_while_op_lock_is_contended(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 0.2,
+             "serial_idle_timeout": 10.0}
+        )
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        session = backend._session
+        self.assertIsNotNone(session)
+        # Hold _op_lock past the TTL (like a slow write_port): the reader must
+        # stay alive and retry instead of exiting with the session/fd leaked.
+        with backend._op_lock:
+            time.sleep(0.35)
+            self.assertIs(backend.status()["open"] is not None, True)
+            self.assertTrue(session.thread.is_alive())
+        deadline = time.monotonic() + 2.0
+        while backend.status()["open"] is not None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(backend.status()["open"])
+        self.assertFalse(session.thread.is_alive())
+        self.assertEqual(session.fd, -1)
+
+    def test_idle_expiry_retries_while_op_lock_is_contended(self):
+        backend = SerialBridgeBackend(
+            {"serial_allow": [self.path], "serial_session_ttl": 10.0,
+             "serial_idle_timeout": 0.2}
+        )
+        self.addCleanup(backend.stop)
+        backend.open_port(self.path, 115200, client_id="ws:1")
+        session = backend._session
+        with backend._op_lock:
+            time.sleep(0.35)
+            self.assertIsNotNone(backend.status()["open"])
+            self.assertTrue(session.thread.is_alive())
+        deadline = time.monotonic() + 2.0
+        while backend.status()["open"] is not None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(backend.status()["open"])
+        self.assertFalse(session.thread.is_alive())
 
     def test_concurrent_open_close_stress_no_ebadf(self):
         backend = SerialBridgeBackend({"serial_allow": [self.path]})
