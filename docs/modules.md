@@ -20,7 +20,8 @@
 | 设备 Agent 客户端 | `electron/device-ipc.cjs`：UDP 9399 发现、HTTP 9400 命令、WebSocket 事件 |
 | 控制面暴露/权限策略 | `electron/control-policy.cjs`：WebBridge/Control API 默认回环、远程 opt-in+强 token、per-action 拒绝表与 WebBridge 连接所有权、`serial:release` 仅本地 |
 | Tailnet 目标策略 | `electron/tailnet-policy.cjs`：仅允许 `100.64.0.0/10` 与 MagicDNS `*.ts.net`，拒绝回环/link-local/云元数据/私网/公网；配对/白名单 |
-| 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket）+ `serial:connect` payload 规范化（旧 payload 默认 local） |
+| 串口传输适配 | `electron/serial-transport.cjs`：统一 transport 接口（local SerialPort / tcp net.Socket）+ `serial:connect` payload 规范化（旧 payload 默认 local）；本地 `lock:true` 申请 OS 独占 |
+| 串口仲裁/共享 | `electron/serial-arbiter.cjs`（端口别名规范化、Serial/IR/probe 租约、不同波特率拒绝）、`electron/serial-hub.cjs`（每端口单套监听器按活跃 connId 分发 + generation 防迟到事件） |
 | Android 网络辅助 | `electron/android-network.cjs`：`findLocalIpForTarget` 纯函数（IPC/Control API 共用） |
 | OS 密钥库 | `electron/secret-store.cjs`：Electron `safeStorage` 封装（Keychain/DPAPI/libsecret），`safe:v1:` blob，密钥库不可用时抛错不回退明文 |
 | 私有文件权限 | `electron/secure-fs.cjs`：敏感目录 `0700`、文件 `0600`（config.yaml/日志/会话转录） |

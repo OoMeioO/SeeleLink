@@ -107,7 +107,7 @@ Tools use `snake_case` naming. Arguments are passed as an object.
 | `ssh_connect` | `{id,host,username,password}` | — | Connect SSH |
 | `ssh_execute` | `{id,command}` | string | Execute SSH command |
 | `ssh_disconnect` | `{id}` | — | Disconnect SSH |
-| `serial_connect` | `{id,port?,baudRate?,transport?,host?,tcpPort?}` | — | Connect local serial (default `transport:'local'`, legacy `port` payload unchanged) or tailnet TCP bridge (`transport:'tcp'`; only `100.64.0.0/10` / MagicDNS `*.ts.net`, rejects loopback/link-local/cloud-metadata/public) |
+| `serial_connect` | `{id,port?,baudRate?,allowProbe?,transport?,host?,tcpPort?}` | — | Connect local serial (default `transport:'local'`, legacy `port` payload unchanged) or tailnet TCP bridge (`transport:'tcp'`; only `100.64.0.0/10` / MagicDNS `*.ts.net`, rejects loopback/link-local/cloud-metadata/public). Shared ports require the same baud; auto baud probing requires `allowProbe:true` (or `settings.serial.autoProbe=true`) |
 | `serial_send` | `{id,data,newline?}` | string | Send data to serial (also works for `transport:'tcp'`) |
 | `serial_disconnect` | `{id}` | — | Disconnect serial |
 | `serial_list` | — | `string[]` | List local COM ports |

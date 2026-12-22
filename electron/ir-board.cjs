@@ -34,6 +34,12 @@ let leakHandler = null; // 由 main 注入:close 失败时把句柄交给 main �
 let onCreate = null; // 由 main 注入:记录每个实例,便于统一强关遗留句柄
 let lastProbe = { at: 0, result: null };
 let listInFlight = null; // 并发调用 irboard:list 时共享同一次探测,避免同一端口被重复打开
+// Injectable for tests / arbitration wiring (set via registerIrBoard deps).
+let serialPortCtorOverride = null;
+let listPortsOverride = null;
+let validatePortFn = null;
+let allowProbeProvider = null;
+let arbiterRef = null;
 
 function isKnownBoard(portPath) {
   const at = knownBoards.get(portPath);
@@ -58,12 +64,20 @@ function classifyAck(buf) {
 }
 
 function isBusyError(message) {
-  return /access denied|busy|in use|占用|error 5\b/i.test(String(message || ''));
+  return /access denied|busy|in use|占用|cannot lock|lock port|error 5\b/i.test(String(message || ''));
 }
 
 function SerialPortCtor() {
+  if (serialPortCtorOverride) return serialPortCtorOverride;
   // 延迟加载原生模块(启动时不占时间)
   return require('serialport').SerialPort;
+}
+
+function isValidBoardPort(portPath) {
+  if (typeof validatePortFn === 'function') {
+    try { return !!validatePortFn(portPath); } catch (e) { return false; }
+  }
+  return typeof portPath === 'string' && portPath.length > 0;
 }
 
 /** 组官方 5 字节帧:<header> F1 <addrHi> <addrLo> <cmd>
@@ -86,6 +100,7 @@ function parseHex(input) {
 }
 
 function listSerialPorts() {
+  if (typeof listPortsOverride === 'function') return Promise.resolve(listPortsOverride());
   const { SerialPort } = require('serialport');
   return SerialPort.list().catch(() => []);
 }
@@ -93,10 +108,14 @@ function listSerialPorts() {
 /** 探测单个串口:打开 9600 → 写 A1F1 00FF 00 → 等 F1(严格短 ACK) */
 function probePort(portPath) {
   return new Promise((resolve) => {
+    // B-02: validate the endpoint BEFORE opening/writing.
+    if (!isValidBoardPort(portPath)) {
+      return resolve({ ok: false, reason: 'invalid-port', busy: false, invalid: true });
+    }
     const SerialPort = SerialPortCtor();
     let sp;
     try {
-      sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false });
+      sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false, lock: true });
     } catch (e) {
       return resolve({ ok: false, reason: e.message, busy: isBusyError(e.message) });
     }
@@ -189,21 +208,25 @@ function probePort(portPath) {
 /** 扫描所有串口并标记哪些是红外小板(5s 缓存,避免重复探测) */
 async function list(opts = {}) {
   const now = Date.now();
-  if (!opts.force && lastProbe.result && now - lastProbe.at < 5000) return lastProbe.result;
+  if (!opts.force && opts.probe !== true && lastProbe.result && now - lastProbe.at < 5000) return lastProbe.result;
   // 并发调用(IR 页自动探测 + 手动点检测)共享同一次扫描:
   // 否则同一个端口会被两个 probe 同时打开,既误判又容易留下僵尸句柄。
   if (listInFlight) return listInFlight;
-  listInFlight = doList(now).finally(() => { listInFlight = null; });
+  listInFlight = doList(now, opts).finally(() => { listInFlight = null; });
   return listInFlight;
 }
 
-async function doList(now) {
+async function doList(now, opts = {}) {
   // 上一轮探测如果有 close 失败留下的句柄,先尝试回收,避免这次探测全被判 busy
   if (leakedPorts.size) releaseLeaked();
   const ports = await listSerialPorts();
   const openPorts = new Set(Array.from(sessions.values()).map(s => s.port));
   // Serial 页正在使用的端口不要探测(探测会短暂独占端口,造成误判/打断会话)
   const busyPorts = new Set(typeof busyPortsProvider === 'function' ? (busyPortsProvider() || []) : []);
+  // B-02: probing opens ports and writes bytes; require explicit opt-in
+  // (opts.probe === true from an explicit user action, or config opt-in).
+  const allowProbe = opts.probe === true
+    || (typeof allowProbeProvider === 'function' && allowProbeProvider() === true);
   const out = [];
   for (const p of ports) {
     // 已被本模块打开(遥控器正在用)→ 直接判定为小板,不再抢端口
@@ -223,7 +246,29 @@ async function doList(now) {
       out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: false, reason: 'not usb-serial' });
       continue;
     }
-    const r = await probePort(p.path);
+    if (!isValidBoardPort(p.path)) {
+      out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: false, reason: 'invalid-port' });
+      continue;
+    }
+    if (!allowProbe) {
+      out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: isKnownBoard(p.path), reason: 'probe-disabled' });
+      continue;
+    }
+    // B-02: serialize probe with Serial/IR via shared arbiter; never probe a busy port.
+    const probeOwner = `ir-probe:${p.path}`;
+    if (arbiterRef) {
+      const acq = arbiterRef.acquire(p.path, { owner: probeOwner, kind: 'probe', baudRate: 0 });
+      if (!acq.ok) {
+        out.push({ path: p.path, manufacturer: p.manufacturer, isBoard: isKnownBoard(p.path), reason: 'busy' });
+        continue;
+      }
+    }
+    let r;
+    try {
+      r = await probePort(p.path);
+    } finally {
+      if (arbiterRef) arbiterRef.release(p.path, probeOwner);
+    }
     if (r.ok) {
       rememberBoard(p.path);
     } else if (!r.busy) {
@@ -247,6 +292,8 @@ async function doList(now) {
 function connect(connId, portPath) {
   return new Promise((resolve) => {
     if (!connId || !portPath) return resolve({ ok: false, error: 'connId/port required' });
+    if (!isValidBoardPort(portPath)) return resolve({ ok: false, error: 'invalid serial port' });
+    const owner = `ir:${connId}`;
     const old = sessions.get(connId);
     if (old) {
       // close 失败也要记账,否则旧句柄会变成没人引用的僵尸
@@ -261,15 +308,30 @@ function connect(connId, portPath) {
         });
       } catch (e) { /* ignore */ }
       sessions.delete(connId);
+      if (arbiterRef) arbiterRef.release(old.port, old.owner || owner);
     }
-    const SerialPort = SerialPortCtor();
-    const sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false });
+    if (arbiterRef) {
+      const acq = arbiterRef.acquire(portPath, { owner, kind: 'ir', baudRate: BAUD });
+      if (!acq.ok) return resolve({ ok: false, error: acq.error, code: acq.code });
+    }
+    let SerialPort;
+    let sp;
+    try {
+      SerialPort = SerialPortCtor();
+      sp = new SerialPort({ path: portPath, baudRate: BAUD, autoOpen: false, lock: true });
+    } catch (e) {
+      if (arbiterRef) arbiterRef.release(portPath, owner);
+      return resolve({ ok: false, error: e.message });
+    }
     if (typeof onCreate === 'function') {
       try { onCreate(portPath, sp); } catch (e) { /* ignore */ }
     }
     sp.open((err) => {
-      if (err) return resolve({ ok: false, error: err.message });
-      sessions.set(connId, { sp, port: portPath });
+      if (err) {
+        if (arbiterRef) arbiterRef.release(portPath, owner);
+        return resolve({ ok: false, error: err.message });
+      }
+      sessions.set(connId, { sp, port: portPath, owner });
       resolve({ ok: true, port: portPath });
     });
   });
@@ -326,6 +388,7 @@ function disconnect(connId) {
         }
       });
     } catch (e) { /* ignore */ }
+    if (arbiterRef) arbiterRef.release(s.port, s.owner || `ir:${connId}`);
     sessions.delete(connId);
   }
   return { ok: true };
@@ -348,7 +411,10 @@ function releaseLeaked() {
 }
 
 function cleanupAll() {
-  for (const [, s] of sessions) { try { s.sp.close(); } catch (e) { /* ignore */ } }
+  for (const [connId, s] of sessions) {
+    try { s.sp.close(); } catch (e) { /* ignore */ }
+    if (arbiterRef) arbiterRef.release(s.port, s.owner || `ir:${connId}`);
+  }
   sessions.clear();
   releaseLeaked();
 }
@@ -359,6 +425,12 @@ function registerIrBoard(deps = {}) {
   if (typeof deps.getBusyPorts === 'function') busyPortsProvider = deps.getBusyPorts;
   if (typeof deps.onLeak === 'function') leakHandler = deps.onLeak;
   if (typeof deps.onCreate === 'function') onCreate = deps.onCreate;
+  // B-02 arbitration / validation / explicit opt-in wiring (also injectable for tests).
+  serialPortCtorOverride = deps.SerialPortCtor || null;
+  listPortsOverride = deps.listPorts || null;
+  validatePortFn = deps.validatePort || null;
+  allowProbeProvider = deps.allowProbe || null;
+  arbiterRef = deps.arbiter || null;
   if (ipcMain) {
     ipcMain.handle('irboard:list', (event, opts) => list(opts || {}));
     ipcMain.handle('irboard:connect', (event, params) => connect(params && params.connId, params && params.port));

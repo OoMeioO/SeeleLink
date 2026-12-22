@@ -95,7 +95,7 @@ export interface ElectronAPI {
 
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
-  serialDetectBaud: (port: string, opts?: { force?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
+  serialDetectBaud: (port: string, opts?: { force?: boolean; allowProbe?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
   serialConnect:   (config: { connId: string; port?: string; baudRate: string; transport?: 'local' | 'tcp'; host?: string; tcpPort?: number }) => Promise<void>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<void>;
@@ -247,7 +247,7 @@ export interface ElectronAPI {
   irLoad: () => Promise<unknown>;
   irSave: (data: unknown) => Promise<string>;
   // --- USB IR board (PL2303/CH340 NEC blaster) ---
-  irBoardList: (opts?: { force?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
+  irBoardList: (opts?: { force?: boolean; probe?: boolean }) => Promise<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>;
   irBoardConnect: (connId: string, port: string) => Promise<{ ok: boolean; port?: string; error?: string }>;
   irBoardSend: (connId: string, header: number, addr: number, cmd: number) => Promise<{ ok: boolean; ack?: boolean; frame?: string; error?: string }>;
   irBoardSendRaw: (connId: string, hex: string) => Promise<{ ok: boolean; bytes?: number; hex?: string; error?: string }>;

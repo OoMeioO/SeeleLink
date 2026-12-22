@@ -68,7 +68,8 @@
 | `serialConnect(config)` | `ipcMain.handle('serial:connect')` | invoke | 连接串口；`config` 兼容旧 `{connId,port,baudRate}`（`transport` 默认 `local`），可选 `{transport:'tcp',host,tcpPort}` 连接 tailnet 目标（受目标策略约束） |
 | `serialExecute(connId, data)` | `ipcMain.handle('serial:execute')` | invoke | 发送数据 |
 | `serialDisconnect(connId)` | `ipcMain.handle('serial:disconnect')` | invoke | 断开串口 |
-| `serialDetectBaud(port, opts)` | `ipcMain.handle('serial:detectBaud')` | invoke | 本地波特率探测（仅本地路径） |
+| `serialDetectBaud(port, opts)` | `ipcMain.handle('serial:detectBaud')` | invoke | 本地波特率探测（仅本地路径；需 `allowProbe:true` 或 `settings.serial.autoProbe=true`；经串口仲裁租约，不探测繁忙/非法端口） |
+| `irBoardList(opts)` | `ipcMain.handle('irboard:list')` | invoke | 列出 IR 小板；`probe:true`（或 `settings.serial.irProbe=true`）才打开并写入探测帧 |
 | `onSerialData(connId, cb)` | `webContents.send('serial:data:' + connId)` | on | 接收数据 |
 
 > 凭据：`saveConnection` 的密码经 OS 密钥库（Electron `safeStorage`）加密后写入 `config.yaml`（`0600`/目录 `0700`）；`loadConnections` 只返回 `hasPassword`，不返回明文密码。`sshConnect`/`ftpConnect` 可传 `connectionId` 由主进程从密钥库解析已保存密码。WebBridge/MCP token 仅返回 `hasToken/tokenSet`（重置时一次性 reveal）。

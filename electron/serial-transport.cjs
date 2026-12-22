@@ -81,6 +81,7 @@ function normalizeSerialConnectRequest(params, opts = {}) {
     return { ok: false, error: 'unsupported serial transport: ' + String(transportRaw) };
   }
   const baudRate = raw.baudRate;
+  const allowProbe = raw.allowProbe === true;
 
   if (transport === 'local') {
     const port = raw.port;
@@ -95,6 +96,7 @@ function normalizeSerialConnectRequest(params, opts = {}) {
       host: null,
       tcpPort: null,
       baudRate,
+      allowProbe,
       target: null,
     };
   }
@@ -122,6 +124,7 @@ function normalizeSerialConnectRequest(params, opts = {}) {
     host: check.host,
     tcpPort: check.port,
     baudRate,
+    allowProbe,
     target: check,
   };
 }
@@ -138,11 +141,13 @@ function createLocalSerialTransport(options = {}) {
     parity: 'none',
     stopBits: 1,
     autoOpen,
+    // OS-level exclusivity: flock(LOCK_EX|LOCK_NB) on POSIX / exclusive open on Windows.
+    lock: options.lock !== false,
   });
   const emitter = new EventEmitter();
   raw.on('open', () => emitter.emit('open'));
   raw.on('data', (d) => emitter.emit('data', d));
-  raw.on('error', (e) => emitter.emit('error', e));
+  raw.on('error', (e) => { if (emitter.listenerCount('error') > 0) emitter.emit('error', e); });
   raw.on('close', (hadError) => emitter.emit('close', hadError));
 
   const transport = {

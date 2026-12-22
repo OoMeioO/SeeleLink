@@ -12,6 +12,8 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 
 > **安全边界（C-01）**：Control API **无认证**，默认只绑定回环 `127.0.0.1`（本机任意进程均可调用）。绑定非回环地址必须显式设置 `SEELELINK_ALLOW_REMOTE_CONTROL=1`，届时网络上的任意主机都将获得完全控制权，不建议开启。`serial:release` 为本地专用命令，WebBridge 与远程 Control API 默认拒绝。
 >
+> **串口共享与仲裁（B-01/B-02）**：同一物理串口（含别名 `COM3`/`com3`、macOS `/dev/cu.X`/`/dev/tty.X`）只挂一套端口级监听器，按活跃 `connId` 分发；断开一个标签只清理其路由/缓冲/日志，最后一个断开才关闭句柄。共享端口仅允许相同波特率，不同波特率明确拒绝。Serial/IR/波特率探测共用进程内租约仲裁 + OS 级独占锁（`serialport lock:true`，POSIX flock / Windows 独占打开）。自动波特率探测与 IR 探测默认不打开/不写入端口，需显式 opt-in（`serial:connect` 的 `allowProbe:true` 或 `settings.serial.autoProbe:true`；IR 列表 `probe:true` 或 `settings.serial.irProbe:true`）；探测前校验端点，网络端点不走本地 `SerialPort` 探测。
+>
 > **网络串口目标策略**：`serial:connect` 支持可选 `transport`（默认 `local`，旧 payload 兼容）；`transport:'tcp'` 使用 `host` + `tcpPort`（或 `port:'host:port'`），目标仅允许 tailnet（`100.64.0.0/10` 或 MagicDNS `*.ts.net`），拒绝回环/link-local/云元数据/私网 LAN/公网地址；不做隐式网段扫描。可在 `settings.netSerial` 配置 `allowlist` / `requirePaired` + `peers`。
 >
 > **凭据与日志（A-03 / D-01 / D-02）**：连接密码、WebBridge/MCP token、设备 token 由 Electron `safeStorage`（Keychain/DPAPI/libsecret）加密为 `safe:v1:` blob 存入 `config.yaml`（文件 `0600`、目录 `0700`）；密钥库不可用时明确报错，不回退明文。通用配置/连接查询只返回 `hasToken/tokenSet/hasPassword`；`mcpApi:getCopyConfig` 为显式一次性 reveal 且 TCP 拒绝。日志 sink 统一脱敏；会话日志默认只记元数据与字节长度（`log.transcript:false`），显式开启后写脱敏内容并受 `retentionDays` 限制；日志文件 `0600`、目录 `0700`。
@@ -166,7 +168,7 @@ Control API 是一个 TCP JSON 服务器，允许外部程序完全控制 SeeleL
 | `serial:execute` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据 |
 | `serial:send` | `[{connId,data}]` 或 `[connId,data]` | 向串口连接发送数据（MCP/WebBridge 共用） |
 | `serial:disconnect` | `[connId]` 或 `[{connId}]` | 断开串口 |
-| `serial:detectBaud` | `[{port,force?}]` 或 `[port]` | 本地波特率探测（仅本地路径；WebBridge 拒绝） |
+| `serial:detectBaud` | `[{port,force?,allowProbe?}]` 或 `[port]` | 本地波特率探测（仅本地路径；WebBridge 拒绝；需显式 opt-in `allowProbe:true` 或 `settings.serial.autoProbe=true`；占用仲裁租约，不打开/写入繁忙或非法端口） |
 | `serial:state` | — | 串口连接状态（含 `transport`） |
 | `serial:release` | `[{port}]` 或 `[port]` | 强制释放卡住的本地句柄（**仅本地**；WebBridge/远程 Control API 拒绝） |
 | `serial:presets:get/save` | `[{connId}]` / `[connId]` | 串口预设按钮 |

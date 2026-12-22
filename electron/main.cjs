@@ -71,7 +71,13 @@ const {
   createTcpSerialTransport,
   resolveNetworkBaud,
 } = require('./serial-transport.cjs');
+const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
+const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
 const { findLocalIpForTarget } = require('./android-network.cjs');
+
+// B-01/B-02: in-process serial arbitration shared by Serial sessions, baud
+// probing and IR board probing (OS-level flock/exclusive via serialport lock).
+const serialArbiter = createSerialArbiter();
 
 // ============================================================
 // Config Management — 统一用户配置文件 ~/.seelelink/config.yaml
@@ -90,6 +96,8 @@ const defaultConfig = {
   mcpApi: { ...DEFAULT_MCP_CONFIG },
   webBridge: { ...DEFAULT_WEB_BRIDGE_CONFIG },
   netSerial: { ...DEFAULT_NET_SERIAL_CONFIG, allowlist: [], peers: [] },
+  // B-02: probing opens ports and writes probe bytes; explicit opt-in only.
+  serial: { autoProbe: false, irProbe: false },
   log: { enabled: true, path: null, transcript: false, retentionDays: 7 },
   deviceToken: null, // encrypted OS-keychain blob (never plaintext)
   windowCapture: { mode: 'auto' }, // "auto" | "foreground" | "gdi"
@@ -194,6 +202,7 @@ function loadConfig() {
       allowlist: Array.isArray(s.netSerial && s.netSerial.allowlist) ? s.netSerial.allowlist : [],
       peers: Array.isArray(s.netSerial && s.netSerial.peers) ? s.netSerial.peers : [],
     },
+    serial: { ...defaultConfig.serial, ...(s.serial || {}) },
     log: { ...defaultConfig.log, ...s.log },
     windowCapture: { ...defaultConfig.windowCapture, ...s.windowCapture },
     startup: { ...defaultConfig.startup, ...s.startup },
@@ -598,8 +607,13 @@ const { detectBaud: detectSerialBaud } = require('./serial-baud.cjs');
 const irBoardOps = registerIrBoard({
   ipcMain, log,
   getBusyPorts: () => Array.from(serialPortRefCount.keys()),
+  // B-02: validate endpoints before opening; serialize with Serial via arbiter;
+  // probing requires explicit opt-in (opts.probe or settings.serial.irProbe).
+  validatePort: isValidSerialPort,
+  arbiter: serialArbiter,
+  allowProbe: () => !!(appConfig && appConfig.serial && appConfig.serial.irProbe === true),
   // 红外探测 close 失败/超时 → 交给串口模块的僵尸句柄表,下次连接先强关
-  onLeak: (port, sp) => suspectSerialPorts.set(port, sp),
+  onLeak: (port, sp) => markSuspectSerialPort(port, sp),
   // 记录每个探测/遥控器实例,connect 前可统一强关遗留句柄
   onCreate: (port, sp) => trackSerialPort(port, sp),
 });
@@ -2123,33 +2137,57 @@ function friendlySerialError(port, err) {
   return msg;
 }
 
-// close 时报错、OS 句柄可能仍被占用的串口对象(portPath -> SerialPort)。
+// close 时报错、OS 句柄可能仍被占用的串口对象(portKey -> SerialPort)。
 // serialport 的 close 出错时不会真正释放句柄;若这时丢掉引用,就只能重启进程才能解开
 // (2026-11-12 COM10 的 SetCommTimeouts error 22 就是这样把端口永久锁死的)。
 const suspectSerialPorts = new Map();
 // 每个路径最近一次创建的串口对象,供手动/自动回收僵尸句柄时使用
 const lastSerialPortByPath = new Map();
-// 所有创建过的串口对象(portPath -> Set<SerialPort>)。
+// 所有创建过的串口对象(portKey -> Set<SerialPort>)。
 // 只保留"最近一个"是不够的:探测/重连会反复 new SerialPort,某个旧实例 close 没真正
 // 释放时,丢掉引用就再也没法强关 → 端口永久 Access denied(只能重启进程)。
 const serialPortInstances = new Map();
 
+// B-01: one hub (one set of listeners) per open port; active connIds are fanned
+// out from the hub. Generation identity guards against late close/error events
+// from an older handle cleaning up a newer session.
+const serialPortHubs = new Map(); // portKey -> hub
+const serialPortLocks = new Map(); // portKey -> Promise tail (serialize connect)
+let serialGenerationCounter = 0;
+function nextSerialGeneration() { return ++serialGenerationCounter; }
+function serialKey(portPath) { return canonicalSerialPortKey(portPath); }
+function markSuspectSerialPort(portPath, sp) {
+  suspectSerialPorts.set(serialKey(portPath), sp);
+}
+
+/** Serialize connection attempts for the same physical port. */
+function withSerialPortLock(portKey, fn) {
+  const prev = serialPortLocks.get(portKey) || Promise.resolve();
+  const run = prev.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  serialPortLocks.set(portKey, tail);
+  tail.finally(() => { if (serialPortLocks.get(portKey) === tail) serialPortLocks.delete(portKey); });
+  return run;
+}
+
 /** 记录一个串口对象,供后续强关僵尸句柄使用 */
 function trackSerialPort(portPath, sp) {
   if (!sp) return;
-  let set = serialPortInstances.get(portPath);
-  if (!set) { set = new Set(); serialPortInstances.set(portPath, set); }
+  const key = serialKey(portPath);
+  let set = serialPortInstances.get(key);
+  if (!set) { set = new Set(); serialPortInstances.set(key, set); }
   set.add(sp);
 }
 
 /** 当前仍被活跃会话(Serial 页 / IR 遥控器)占用的对象,强关时必须跳过 */
 function activeSerialPortObjects(portPath) {
+  const key = serialKey(portPath);
   const active = new Set();
   for (const info of serialConnections.values()) {
-    if (info.portPath === portPath && info.port) active.add(info.port.raw || info.port);
+    if ((info.portKey || serialKey(info.portPath)) === key && info.port) active.add(info.port.raw || info.port);
   }
   for (const s of irBoardOps.sessions.values()) {
-    if (s.port === portPath && s.sp) active.add(s.sp);
+    if (serialKey(s.port) === key && s.sp) active.add(s.sp);
   }
   return active;
 }
@@ -2159,7 +2197,8 @@ function activeSerialPortObjects(portPath) {
  * resolve(true) 表示该端口没有遗留的打开实例(或全部关闭成功)。
  */
 function releaseSerialPortInstances(portPath, opts = {}) {
-  const set = serialPortInstances.get(portPath);
+  const key = serialKey(portPath);
+  const set = serialPortInstances.get(key);
   if (!set || set.size === 0) return Promise.resolve(true);
   const skip = opts.skipActive === false ? new Set() : activeSerialPortObjects(portPath);
   const targets = Array.from(set).filter((sp) => !skip.has(sp));
@@ -2177,7 +2216,7 @@ function releaseSerialPortInstances(portPath, opts = {}) {
         resolve(true);
       } else {
         // close 报错说明句柄可能还在:保留引用,交给 suspect 表下次强关
-        suspectSerialPorts.set(portPath, sp);
+        suspectSerialPorts.set(key, sp);
         log('Force close failed for', portPath, ':', msg);
         resolve(false);
       }
@@ -2186,21 +2225,22 @@ function releaseSerialPortInstances(portPath, opts = {}) {
     setTimeout(() => done(new Error('close timeout')), 1200);
   }));
   return Promise.all(tasks).then((results) => {
-    if (set.size === 0) serialPortInstances.delete(portPath);
+    if (set.size === 0) serialPortInstances.delete(key);
     return results.every(Boolean);
   });
 }
 
 /** 尝试把端口彻底关闭;resolve(true) 表示已关闭/无需关闭 */
 function tryForceCloseSerialPort(sp, portPath) {
+  const key = serialKey(portPath);
   return new Promise((resolve) => {
     if (!sp) return resolve(true);
     let settled = false;
     const done = (ok) => {
       if (settled) return;
       settled = true;
-      if (ok) suspectSerialPorts.delete(portPath);
-      else suspectSerialPorts.set(portPath, sp);
+      if (ok) suspectSerialPorts.delete(key);
+      else suspectSerialPorts.set(key, sp);
       resolve(ok);
     };
     const isNotOpen = (e) => /not open/i.test((e && e.message) || '');
@@ -2221,23 +2261,74 @@ function tryForceCloseSerialPort(sp, portPath) {
   });
 }
 
-/** Shared serial data/error forwarding for local and network transports. */
-function attachSerialForwarders(sp, connId, portPath, logId) {
-  sp.on('data', (data) => {
-    const text = decodeTermData(connId, data);
-    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, text);
-    sendToWebBridgeByConnId(connId, 'data', text);
-    if (logId) writeSessionLog(logId, 'receive', text);
-    recordOutput(connId, text);
+// ── Port hub (B-01): exactly one listener set per open port ───────────────
+function createPortHub(portKey, portPath, transport, raw, baudRate, transportKind) {
+  const hub = createPortHubBase({
+    portKey,
+    portPath,
+    transport,
+    raw,
+    baudRate,
+    transportKind: transportKind || 'local',
+    generation: nextSerialGeneration(),
+    isCurrent: (h) => serialPortHubs.get(portKey) === h,
+    getSessions: () => serialConnections,
+    onData: (cid, data, info) => {
+      const text = decodeTermData(cid, data);
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + cid, text);
+      sendToWebBridgeByConnId(cid, 'data', text);
+      if (info.logId) writeSessionLog(info.logId, 'receive', text);
+      recordOutput(cid, text);
+    },
+    onError: (cid, e) => {
+      log('Serial error on', portPath, ':', e.message);
+      const msg = e.disconnected
+        ? '[Device disconnected (hot unplug)]\r\n'
+        : '[Error] ' + e.message + '\r\n';
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + cid, msg);
+      sendToWebBridgeByConnId(cid, 'data', msg);
+    },
+    onClose: (h, hadError) => {
+      log('Serial close event for', portPath, 'hadError:', hadError);
+      if (hadError) {
+        if (raw) suspectSerialPorts.set(portKey, raw);
+        log('Serial close reported error; keeping handle for release:', portPath);
+      } else if (h.transportKind === 'local') {
+        suspectSerialPorts.delete(portKey);
+      }
+      for (const [cid, info] of serialConnections) {
+        if (info.hub !== h || info.generation !== h.generation) continue;
+        if (mainWindow) {
+          const msg = hadError ? '[Disconnected due to error]\r\n' : '[Device disconnected]\r\n';
+          mainWindow.webContents.send('serial:data:' + cid, msg);
+          sendToWebBridgeByConnId(cid, 'data', msg);
+        }
+        if (info.logId) closeSessionLog(info.logId);
+        serialConnections.delete(cid);
+        utf8Decoders.delete(cid);
+        clearOutputBuffer(cid);
+        serialArbiter.release(info.portKey || info.portPath, cid);
+      }
+      serialPortHubs.delete(portKey);
+      if (![...serialConnections.values()].some((i) => (i.portKey || serialKey(i.portPath)) === portKey)) {
+        serialPortRefCount.delete(portKey);
+      }
+    },
   });
-  sp.on('error', (e) => {
-    log('Serial error on', portPath, ':', e.message);
-    const msg = e.disconnected
-      ? '[Device disconnected (hot unplug)]\r\n'
-      : '[Error] ' + e.message + '\r\n';
-    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
-    sendToWebBridgeByConnId(connId, 'data', msg);
-  });
+  return hub;
+}
+
+function addHubSession(hub, info) {
+  hub.sessions.set(info.connId, info);
+  serialConnections.set(info.connId, info);
+  serialPortRefCount.set(hub.key, hub.sessions.size);
+}
+
+function removeHubSession(hub, connId) {
+  if (hub && hub.sessions) hub.sessions.delete(connId);
+  if (hub && hub.key) {
+    if (hub.sessions && hub.sessions.size > 0) serialPortRefCount.set(hub.key, hub.sessions.size);
+  }
 }
 
 function getNetSerialPolicyOptions() {
@@ -2264,7 +2355,9 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
     throw new Error((request && request.error) || 'invalid serial request');
   }
   if (request.transport === 'local') {
-    const resolvedBaud = await resolveSerialBaud(request.port, request.baudRate, opts.notify || null);
+    const resolvedBaud = await resolveSerialBaud(request.port, request.baudRate, opts.notify || null, {
+      allowProbe: request.allowProbe === true,
+    });
     const message = await connectSerial(connId, request.port, resolvedBaud);
     return { port: request.port, portPath: request.port, baudRate: resolvedBaud, transport: 'local', message };
   }
@@ -2284,11 +2377,11 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
 function connectNetSerial(connId, request) {
   if (!request || request.transport !== 'tcp') return Promise.reject(new Error('invalid network serial request'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
+  if (serialConnections.has(connId)) return Promise.reject(new Error('serial connection already exists: ' + connId));
   const portPath = request.displayPort || `${request.host}:${request.tcpPort}`;
-  for (const info of serialConnections.values()) {
-    if (info.portPath === portPath && info.transport === 'tcp') {
-      return Promise.reject(new Error('serial endpoint already connected: ' + portPath));
-    }
+  const portKey = `tcp:${portPath}`;
+  if (serialPortHubs.has(portKey)) {
+    return Promise.reject(new Error('serial endpoint already connected: ' + portPath));
   }
 
   let transport;
@@ -2306,38 +2399,24 @@ function connectNetSerial(connId, request) {
   const logId = createSessionLog('serial', `${portPath}_${request.baudRate}`, {
     Transport: 'tcp', Host: request.host, TcpPort: String(request.tcpPort), BaudRate: String(request.baudRate),
   });
-  attachSerialForwarders(transport, connId, portPath, logId);
+  const hub = createPortHub(portKey, portPath, transport, null, request.baudRate, 'tcp');
+  serialPortHubs.set(portKey, hub);
   const info = {
-    port: transport, portPath, connId, baudRate: request.baudRate, logId, transport: 'tcp', shared: false,
+    port: transport, portPath, portKey, connId, baudRate: request.baudRate, logId,
+    transport: 'tcp', shared: false, hub, generation: hub.generation,
   };
-  serialConnections.set(connId, info);
-  serialPortRefCount.set(portPath, 1);
-
-  transport.on('close', (hadError) => {
-    log('Serial network close event for', portPath, 'hadError:', hadError);
-    for (const [cid, cur] of serialConnections) {
-      if (cur.portPath === portPath && cur.port === transport) {
-        if (mainWindow) {
-          const msg = hadError ? '[Disconnected due to error]\r\n' : '[Device disconnected]\r\n';
-          mainWindow.webContents.send('serial:data:' + cid, msg);
-          sendToWebBridgeByConnId(cid, 'data', msg);
-        }
-        if (cur.logId) closeSessionLog(cur.logId);
-        serialConnections.delete(cid);
-        utf8Decoders.delete(cid);
-        clearOutputBuffer(cid);
-      }
-    }
-    if (![...serialConnections.values()].some((i) => i.portPath === portPath)) serialPortRefCount.delete(portPath);
-  });
+  addHubSession(hub, info);
 
   return transport.open().then(() => {
     if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + portPath + ' at ' + request.baudRate + ']\r\n');
     return 'connected';
   }).catch((e) => {
-    const cur = serialConnections.get(connId);
-    if (cur && cur.port === transport) serialConnections.delete(connId);
-    if (serialPortRefCount.get(portPath) === 1) serialPortRefCount.delete(portPath);
+    if (hub.sessions) hub.sessions.delete(connId);
+    serialConnections.delete(connId);
+    hub.closed = true;
+    detachPortHub(hub);
+    if (serialPortHubs.get(portKey) === hub) serialPortHubs.delete(portKey);
+    if (serialPortRefCount.get(portKey) === 1 || !hub.sessions || hub.sessions.size === 0) serialPortRefCount.delete(portKey);
     if (logId) closeSessionLog(logId);
     utf8Decoders.delete(connId);
     clearOutputBuffer(connId);
@@ -2349,148 +2428,165 @@ function connectNetSerial(connId, request) {
 function connectSerial(connId, port, baudRate = 115200) {
   if (!isValidSerialPort(port)) return Promise.reject(new Error('invalid serial port'));
   if (serialConnections.size >= MAX_CONNECTIONS.serial) return Promise.reject(new Error('max serial connections reached'));
+  if (serialConnections.has(connId)) return Promise.reject(new Error('serial connection already exists: ' + connId));
+  const portKey = serialKey(port);
+  const requestedBaud = parseInt(baudRate, 10) || 115200;
 
-  const logId = createSessionLog('serial', `${port}_${baudRate}`, {
-    Port: port, BaudRate: String(baudRate)
-  });
+  return withSerialPortLock(portKey, async () => {
+    if (serialConnections.has(connId)) throw new Error('serial connection already exists: ' + connId);
+    if (serialConnections.size >= MAX_CONNECTIONS.serial) throw new Error('max serial connections reached');
 
-  // P1-17: refCount allows multiple tabs to share the same port path
-  const existingCount = serialPortRefCount.get(port) || 0;
-  const isNewPort = existingCount === 0;
-
-  // Per-tab data + error forwarding (attached for both fresh and shared handles)
-  const attachForwarders = (sp) => attachSerialForwarders(sp, connId, port, logId);
-
-  if (!isNewPort) {
-    // Port already open by another tab: reuse the shared handle instead of
-    // opening it again (Windows denies a second no-share handle with
-    // ERROR_ACCESS_DENIED -> "Opening <port>: Access denied").
-    const existing = [...serialConnections.values()].find(e => e.portPath === port && e.port);
-    if (!existing || !existing.port) {
-      if (logId) closeSessionLog(logId);
-      serialPortRefCount.delete(port);
-      return Promise.reject(new Error('serial refcount mismatch for ' + port));
-    }
-    const sp = existing.port;
-    serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, shared: true, transport: 'local' });
-    serialPortRefCount.set(port, existingCount + 1);
-    attachForwarders(sp);
-    if (sp.isOpen) {
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
-      return Promise.resolve('connected');
-    }
-    // 共享句柄已经死了时不能让调用方无限等待
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error('serial port ' + port + ' is not open (shared handle)'));
-      }, 3000);
-      sp.once('open', () => {
-        clearTimeout(timer);
-        if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ' (shared)]\r\n');
-        resolve('connected');
+    // Shared handle: same physical port (including aliases COM3/com3 or
+    // /dev/cu.X / /dev/tty.X). Different baud is explicitly rejected.
+    const existingHub = serialPortHubs.get(portKey);
+    if (existingHub && !existingHub.closed && existingHub.transport && existingHub.transport.isOpen) {
+      const hubBaud = parseInt(existingHub.baudRate, 10) || 0;
+      if (hubBaud && requestedBaud && hubBaud !== requestedBaud) {
+        throw new Error(`serial port ${port} is already open at ${hubBaud} baud (requested ${requestedBaud})`);
+      }
+      const acq = serialArbiter.acquire(port, {
+        owner: connId, kind: 'serial', baudRate: hubBaud || requestedBaud, share: true,
       });
-      sp.once('error', (e) => { clearTimeout(timer); reject(new Error(e.message)); });
+      if (!acq.ok) throw new Error(acq.error);
+      const sharedBaud = hubBaud || requestedBaud;
+      const logId = createSessionLog('serial', `${port}_${sharedBaud}`, {
+        Port: port, BaudRate: String(sharedBaud), Shared: 'yes',
+      });
+      const info = {
+        port: existingHub.transport, portPath: port, portKey, connId, baudRate: sharedBaud,
+        logId, shared: true, transport: 'local', hub: existingHub, generation: existingHub.generation,
+      };
+      addHubSession(existingHub, info);
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, `[Connected to ${port} at ${sharedBaud} (shared)]\r\n`);
+      return 'connected';
+    }
+    if (existingHub) {
+      // Stale/closed hub left in the map: detach and release before reopening.
+      existingHub.closed = true;
+      detachPortHub(existingHub);
+      if (serialPortHubs.get(portKey) === existingHub) serialPortHubs.delete(portKey);
+      serialArbiter.releaseAll(port);
+      try { existingHub.transport?.close?.(() => {}); } catch (e) { /* ignore */ }
+    }
+
+    const acq = serialArbiter.acquire(port, {
+      owner: connId, kind: 'serial', baudRate: requestedBaud, share: true,
     });
-  }
+    if (!acq.ok) throw new Error(acq.error);
 
-  return (async () => {
-    // 上一次 close 报错可能留下僵尸句柄:先强关再开,否则必然 Access denied
-    const stale = suspectSerialPorts.get(port);
-    if (stale) {
-      const released = await tryForceCloseSerialPort(stale, port);
-      if (!released) {
-        if (logId) closeSessionLog(logId);
-        throw new Error('serial port ' + port + ' is in a broken state (previous close failed); replug the USB adapter or restart SeeleLink');
-      }
-    }
+    const logId = createSessionLog('serial', `${port}_${requestedBaud}`, {
+      Port: port, BaudRate: String(requestedBaud),
+    });
+    let leaseHeld = true;
+    const releaseLease = () => {
+      if (!leaseHeld) return;
+      leaseHeld = false;
+      serialArbiter.release(port, connId);
+    };
 
-    let sp = null;
-    let attempt = 0;
-    for (;;) {
-      // 该端口上可能有探测/旧连接遗留的实例(close 报错后被丢掉的僵尸句柄),
-      // 先全部强关再打开,否则必然 Access denied。
-      await releaseSerialPortInstances(port);
-
-      try {
-        // Unified transport interface; SerialPort specifics stay in serial-transport.cjs.
-        sp = createLocalSerialTransport({
-          path: port, baudRate: parseInt(baudRate), autoOpen: true,
-        });
-      } catch (e) {
-        if (logId) closeSessionLog(logId);
-        throw e;
-      }
-      const rawSp = sp.raw || sp;
-      trackSerialPort(port, rawSp);
-      lastSerialPortByPath.set(port, rawSp);
-      serialConnections.set(connId, { port: sp, portPath: port, connId, baudRate, logId, transport: 'local' });
-      serialPortRefCount.set(port, 1);
-
-      // Physical port lifecycle: notify ALL connIds sharing this port and clear.
-      sp.on('close', (hadError) => {
-        log('Serial close event for', port, 'hadError:', hadError);
-        // close 报错时 OS 句柄可能没有真正释放(如 PL2303 SetCommTimeouts error 22),
-        // 必须保留引用,否则就只能重启进程才能解开。
-        if (hadError) {
-          suspectSerialPorts.set(port, rawSp);
-          log('Serial close reported error; keeping handle for release:', port);
-        } else {
-          suspectSerialPorts.delete(port);
+    try {
+      // 上一次 close 报错可能留下僵尸句柄:先强关再开,否则必然 Access denied
+      const stale = suspectSerialPorts.get(portKey);
+      if (stale) {
+        const released = await tryForceCloseSerialPort(stale, port);
+        if (!released) {
+          throw new Error('serial port ' + port + ' is in a broken state (previous close failed); replug the USB adapter or restart SeeleLink');
         }
-        for (const [cid, info] of serialConnections) {
-          // 只清理属于这个 sp 的会话:重试时旧对象的 close 事件可能迟到,
-          // 不能把新连接的记录/refCount 一起删掉。
-          if (info.portPath === port && info.port === sp) {
-            if (mainWindow) {
-              if (hadError) mainWindow.webContents.send('serial:data:' + cid, '[Disconnected due to error]\r\n');
-              else mainWindow.webContents.send('serial:data:' + cid, '[Device disconnected]\r\n');
-            }
-            if (info.logId) closeSessionLog(info.logId);
-            serialConnections.delete(cid);
-            utf8Decoders.delete(cid);
-            clearOutputBuffer(cid);
-          }
-        }
-        if (![...serialConnections.values()].some((i) => i.portPath === port)) serialPortRefCount.delete(port);
-      });
-      attachForwarders(sp);
+      }
 
-      try {
-        await new Promise((resolve, reject) => {
-          let opened = false;
-          sp.once('open', () => { opened = true; resolve(); });
-          // Fail the caller fast when the port cannot be opened instead of hanging.
-          sp.once('error', (e) => { if (!opened) reject(new Error(e.message)); });
-        });
-        break;
-      } catch (e) {
-        // 打开失败必须回滚占位,否则 refCount 虚高,后续连接会被带进"共享死句柄"分支
-        const cur = serialConnections.get(connId);
-        if (cur && cur.port === sp) {
+      let attempt = 0;
+      for (;;) {
+        // 该端口上可能有探测/旧连接遗留的实例(close 报错后被丢掉的僵尸句柄),
+        // 先全部强关再打开,否则必然 Access denied。
+        await releaseSerialPortInstances(port);
+
+        let transport;
+        try {
+          // Unified transport interface; OS-level lock via serialport `lock:true`.
+          transport = createLocalSerialTransport({
+            path: port, baudRate: requestedBaud, autoOpen: true, lock: true,
+          });
+        } catch (e) {
+          throw e;
+        }
+        const rawSp = transport.raw || transport;
+        trackSerialPort(port, rawSp);
+        lastSerialPortByPath.set(portKey, rawSp);
+
+        const hub = createPortHub(portKey, port, transport, rawSp, requestedBaud, 'local');
+        serialPortHubs.set(portKey, hub);
+        const info = {
+          port: transport, portPath: port, portKey, connId, baudRate: requestedBaud,
+          logId, shared: false, transport: 'local', hub, generation: hub.generation,
+        };
+        addHubSession(hub, info);
+
+        try {
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            let timer = null;
+            const finish = (err) => {
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
+              try { transport.off?.('open', onOpen); } catch (e) { /* ignore */ }
+              try { transport.off?.('error', onErr); } catch (e) { /* ignore */ }
+              if (err) reject(err); else resolve();
+            };
+            const onOpen = () => finish(null);
+            const onErr = (e) => finish(new Error(e.message || String(e)));
+            transport.once('open', onOpen);
+            transport.once('error', onErr);
+            if (transport.isOpen) finish(null);
+            timer = setTimeout(() => finish(new Error('serial open timeout')), 5000);
+          });
+          break;
+        } catch (e) {
+          // Roll back this attempt before retrying/failing.
+          if (hub.sessions) hub.sessions.delete(connId);
           serialConnections.delete(connId);
-          if (serialPortRefCount.get(port) === 1) serialPortRefCount.delete(port);
-        }
-        // 半开对象也要尝试关闭,避免留下新句柄
-        try { sp.close(() => {}); } catch (err) { /* ignore */ }
+          hub.closed = true;
+          detachPortHub(hub);
+          if (serialPortHubs.get(portKey) === hub) serialPortHubs.delete(portKey);
+          if (serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
+          utf8Decoders.delete(connId);
+          clearOutputBuffer(connId);
+          try { transport.close(() => {}); } catch (err) { /* ignore */ }
 
-        const busy = /access denied|busy|in use|占用|error 5\b|error 16\b|error 32\b/i.test(e.message || '');
-        if (attempt === 0 && busy) {
-          attempt++;
-          log('Serial open failed (busy); force-releasing stale handles and retrying:', port, e.message);
-          const released = await releaseSerialPortInstances(port);
-          if (released) {
-            await new Promise((r) => setTimeout(r, 150));
-            continue;
+          const busy = /access denied|busy|in use|占用|cannot lock|lock port|error 5\b|error 16\b|error 32\b/i.test(e.message || '');
+          if (attempt === 0 && busy) {
+            attempt++;
+            log('Serial open failed (busy); force-releasing stale handles and retrying:', port, e.message);
+            const released = await releaseSerialPortInstances(port);
+            if (released) {
+              await new Promise((r) => setTimeout(r, 150));
+              continue;
+            }
           }
+          throw e;
         }
-        if (logId) closeSessionLog(logId);
-        throw e;
       }
-    }
 
-    if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + baudRate + ']\r\n');
-    return 'connected';
-  })();
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + requestedBaud + ']\r\n');
+      return 'connected';
+    } catch (e) {
+      const cur = serialConnections.get(connId);
+      if (cur && cur.hub) {
+        if (cur.hub.sessions) cur.hub.sessions.delete(connId);
+        serialConnections.delete(connId);
+        cur.hub.closed = true;
+        detachPortHub(cur.hub);
+        if (serialPortHubs.get(portKey) === cur.hub) serialPortHubs.delete(portKey);
+        try { cur.port?.close?.(() => {}); } catch (err) { /* ignore */ }
+      }
+      if (serialPortRefCount.get(portKey) === 1) serialPortRefCount.delete(portKey);
+      if (logId) closeSessionLog(logId);
+      utf8Decoders.delete(connId);
+      clearOutputBuffer(connId);
+      releaseLease();
+      throw e;
+    }
+  });
 }
 
 /**
@@ -2498,7 +2594,9 @@ function connectSerial(connId, port, baudRate = 115200) {
  * 探测顺序 115200 → 921600/460800/... → 9600,全不通兜底 115200。
  * notify 用于把探测进度写进终端(IPC 路径),WebBridge/Control API 可不传。
  */
-async function resolveSerialBaud(port, baudRate, notify) {
+async function resolveSerialBaud(port, baudRate, notify, opts = {}) {
+  // B-02: validate the endpoint before any probe/open.
+  if (!isValidSerialPort(port)) throw new Error('invalid serial port');
   const raw = typeof baudRate === 'string' ? baudRate.trim() : baudRate;
   const auto = raw === undefined || raw === null || raw === ''
     || /^auto$/i.test(String(raw)) || String(raw) === '自动';
@@ -2508,14 +2606,35 @@ async function resolveSerialBaud(port, baudRate, notify) {
   }
 
   // 同一端口已有会话(共享句柄)时沿用现有波特率,避免重新探测打断数据流
-  const existing = [...serialConnections.values()].find(e => e.portPath === port && e.baudRate);
+  const portKey = serialKey(port);
+  const existingHub = serialPortHubs.get(portKey);
+  if (existingHub && existingHub.baudRate) {
+    const n = parseInt(existingHub.baudRate, 10);
+    if (Number.isFinite(n) && n > 0) return n;
+  }
+  const existing = [...serialConnections.values()].find(e => (e.portKey || serialKey(e.portPath)) === portKey && e.baudRate);
   if (existing) {
     const n = parseInt(existing.baudRate, 10);
     if (Number.isFinite(n) && n > 0) return n;
   }
 
+  // B-02: auto baud probing is explicit opt-in (per-request allowProbe or
+  // settings.serial.autoProbe). Default falls back to 115200 without writing.
+  const allowProbe = opts.allowProbe === true
+    || !!(appConfig && appConfig.serial && appConfig.serial.autoProbe === true);
+  if (!allowProbe) {
+    if (notify) notify('[Auto-detect disabled; using 115200]\r\n');
+    return 115200;
+  }
+
+  // Never probe a port currently leased by Serial/IR/probe.
+  if (serialArbiter.isBusy(port)) {
+    if (notify) notify('[Port is busy; using 115200]\r\n');
+    return 115200;
+  }
+
   // 上一次探测/连接 close 失败可能留下僵尸句柄:先强关,否则探测必然 Access denied
-  const stale = suspectSerialPorts.get(port);
+  const stale = suspectSerialPorts.get(portKey);
   if (stale) {
     const released = await tryForceCloseSerialPort(stale, port);
     if (!released) {
@@ -2527,8 +2646,11 @@ async function resolveSerialBaud(port, baudRate, notify) {
   if (notify) notify('[Auto-detecting baud rate...]\r\n');
   const r = await detectSerialBaud(port, {
     log,
+    validatePort: isValidSerialPort,
+    arbiter: serialArbiter,
+    owner: `baud-probe:${port}`,
     // 探测 close 失败时把句柄交给已有的僵尸句柄表,下次连接会先强关
-    onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+    onLeak: (p, sp) => markSuspectSerialPort(p, sp),
     // 记录探测创建的实例,连接前统一强关,避免 open 超时竞态留下僵尸句柄
     onCreate: (p, sp) => trackSerialPort(p, sp),
   });
@@ -2593,31 +2715,55 @@ function disconnectSerialByConnId(connId) {
   const info = serialConnections.get(connId);
   if (!info) return 'not found';
   const portPath = info.portPath;
+  const portKey = info.portKey || serialKey(portPath);
+  const hub = info.hub;
   if (info.logId) closeSessionLog(info.logId);
   serialConnections.delete(connId);
   utf8Decoders.delete(connId);
   clearOutputBuffer(connId);
+  if (hub && hub.sessions) hub.sessions.delete(connId);
+  serialArbiter.release(portKey, connId);
 
-  // P1-17: decrement refCount, only close port when last connId disconnects
-  const remaining = (serialPortRefCount.get(portPath) || 1) - 1;
+  // Only close the physical port when the last connId disconnects. Shared
+  // tabs keep the single hub listener set alive for the remaining sessions.
+  const remaining = hub && hub.sessions ? hub.sessions.size : Math.max(0, (serialPortRefCount.get(portKey) || 1) - 1);
   if (remaining <= 0) {
-    serialPortRefCount.delete(portPath);
-    // 不再用 isOpen 短路:close 出错后 isOpen 可能已是 false,但句柄还占着
-    try {
-      if (info.port) {
-        info.port.close((err) => {
+    serialPortRefCount.delete(portKey);
+    if (hub) {
+      hub.closed = true;
+      detachPortHub(hub);
+      if (serialPortHubs.get(portKey) === hub) serialPortHubs.delete(portKey);
+      // Detach hub listeners first so a late close event cannot touch a new
+      // generation/connId; then close the underlying handle.
+      try {
+        if (info.port) {
+          info.port.close((err) => {
+            if (err) {
+              log('Serial close failed for', portPath, ':', err.message);
+              if (info.transport !== 'tcp' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
+            }
+          });
+        }
+      } catch (e) {
+        log('Serial close threw for', portPath, ':', e.message);
+        if (info.transport !== 'tcp' && hub.raw) suspectSerialPorts.set(portKey, hub.raw);
+      }
+    } else {
+      // Fallback for legacy entries without a hub.
+      try {
+        if (info.port) info.port.close((err) => {
           if (err) {
             log('Serial close failed for', portPath, ':', err.message);
-            if (info.transport !== 'tcp') suspectSerialPorts.set(portPath, info.port.raw || info.port);
+            if (info.transport !== 'tcp') suspectSerialPorts.set(portKey, info.port.raw || info.port);
           }
         });
+      } catch (e) {
+        log('Serial close threw for', portPath, ':', e.message);
+        if (info.transport !== 'tcp') suspectSerialPorts.set(portKey, info.port.raw || info.port);
       }
-    } catch (e) {
-      log('Serial close threw for', portPath, ':', e.message);
-      if (info.transport !== 'tcp') suspectSerialPorts.set(portPath, info.port.raw || info.port);
     }
   } else {
-    serialPortRefCount.set(portPath, remaining);
+    serialPortRefCount.set(portKey, remaining);
   }
   return 'disconnected';
 }
@@ -4459,6 +4605,7 @@ function buildMcpTools() {
           host: { type: 'string', description: 'Tailnet peer host for transport=tcp (100.64.0.0/10 or *.ts.net)' },
           tcpPort: { type: 'number', description: 'TCP port for transport=tcp (1-65535)' },
           baudRate: { type: 'number', description: 'Baud rate', default: 115200 },
+          allowProbe: { type: 'boolean', description: 'Explicit opt-in to write auto-baud probe bytes when baudRate=auto (default false; also settings.serial.autoProbe)' },
         },
         required: ['id'],
       },
@@ -5944,6 +6091,7 @@ async function startMcpServer(cfg) {
               host: args.host,
               tcpPort: args.tcpPort,
               baudRate: args.baudRate,
+              allowProbe: args.allowProbe,
             });
             if (!request.ok) return { content: [{ type: 'text', text: request.error }], isError: true };
             try {
@@ -6908,7 +7056,7 @@ async function startMcpServer(cfg) {
 
           // ── IR board ───────────────────────────────────────────────────
           case 'irboard_list':
-            return ok(await irBoardOps.list({ force: !!args.force }));
+            return ok(await irBoardOps.list({ force: !!args.force, probe: args.probe === true }));
           case 'irboard_connect':
             return ok(await irBoardOps.connect(args.connId, args.port));
           case 'irboard_send':
@@ -7447,13 +7595,20 @@ async function handleControlCommand(req, context = {}) {
     case 'serial:detectBaud': {
       const port = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
       const force = typeof args[0] === 'object' ? !!(args[0] && args[0].force) : false;
+      const optIn = (typeof args[0] === 'object' && args[0] && args[0].allowProbe === true)
+        || !!(appConfig.serial && appConfig.serial.autoProbe === true);
       if (!port) return { ok: false, error: 'port required' };
       if (!isValidSerialPort(port)) return { ok: false, error: 'invalid serial port' };
+      if (!optIn) return { ok: false, error: 'baud probe requires explicit opt-in (allowProbe:true or settings.serial.autoProbe=true)' };
       try {
         const r = await detectSerialBaud(port, {
           force,
           log,
-          onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+          validatePort: isValidSerialPort,
+          arbiter: serialArbiter,
+          owner: `baud-probe:${port}`,
+          onLeak: (p, sp) => markSuspectSerialPort(p, sp),
+          onCreate: (p, sp) => trackSerialPort(p, sp),
         });
         return { ok: true, ...r };
       } catch (e) {
@@ -7466,6 +7621,7 @@ async function handleControlCommand(req, context = {}) {
       return {
         connections: Array.from(serialConnections.values()).map(i => ({
           connId: i.connId, port: i.portPath, transport: i.transport || 'local', isOpen: !!(i.port && i.port.isOpen), shared: !!i.shared,
+          generation: i.generation,
         })),
         refCounts: Object.fromEntries(serialPortRefCount),
         suspects: Array.from(suspectSerialPorts.keys()),
@@ -7478,13 +7634,18 @@ async function handleControlCommand(req, context = {}) {
     case 'serial:release': {
       const portPath = typeof args[0] === 'object' ? args[0] && args[0].port : args[0];
       if (!portPath) return { ok: false, error: 'port required' };
-      const sp = suspectSerialPorts.get(portPath) || lastSerialPortByPath.get(portPath);
+      const portKey = serialKey(portPath);
+      // Local-only force release: close any active hub sessions for this port first.
+      const active = [...serialConnections.values()].filter(i => (i.portKey || serialKey(i.portPath)) === portKey);
+      for (const info of active) { try { disconnectSerialByConnId(info.connId); } catch (e) { /* ignore */ } }
+      serialArbiter.releaseAll(portPath);
+      const sp = suspectSerialPorts.get(portKey) || lastSerialPortByPath.get(portKey);
       let released = false;
       if (sp) released = await tryForceCloseSerialPort(sp, portPath);
       // 不再只关 suspect/last 一个对象:该端口上所有历史实例都尝试关一遍,
       // 否则关到的是已经关闭的旧对象,真正的僵尸句柄还在。
       const allReleased = await releaseSerialPortInstances(portPath, { skipActive: false });
-      const remaining = (serialPortInstances.get(portPath) || new Set()).size;
+      const remaining = (serialPortInstances.get(portKey) || new Set()).size;
       if (released || allReleased) return { ok: true, released: true, port: portPath, remaining };
       if (remaining === 0) return { ok: true, released: false, reason: 'no tracked handle for ' + portPath };
       return { ok: false, error: 'handle still held for ' + portPath + '; replug the USB adapter or restart SeeleLink' };
@@ -8977,11 +9138,18 @@ ipcMain.handle('serial:detectBaud', async (event, params) => {
   const port = params && params.port;
   if (!port) return { ok: false, error: 'port required' };
   if (!isValidSerialPort(port)) return { ok: false, error: 'invalid serial port' };
+  const optIn = !!(params && params.allowProbe === true)
+    || !!(appConfig.serial && appConfig.serial.autoProbe === true);
+  if (!optIn) return { ok: false, error: 'baud probe requires explicit opt-in (allowProbe:true or settings.serial.autoProbe=true)' };
   try {
     const r = await detectSerialBaud(port, {
       force: !!(params && params.force),
       log,
-      onLeak: (p, sp) => suspectSerialPorts.set(p, sp),
+      validatePort: isValidSerialPort,
+      arbiter: serialArbiter,
+      owner: `baud-probe:${port}`,
+      onLeak: (p, sp) => markSuspectSerialPort(p, sp),
+      onCreate: (p, sp) => trackSerialPort(p, sp),
     });
     return { ok: true, ...r };
   } catch (e) {
