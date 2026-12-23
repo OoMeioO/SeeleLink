@@ -6,8 +6,11 @@
  * using the single TerminalPanel instance inside `children` (visibleTabIds is
  * passed by App so both panes stay mounted and no session is duplicated).
  *
- * In Classic / Home / tool views App passes `passthrough`, which renders the
- * children as a fragment so the Classic DOM stays unchanged.
+ * The wrapper structure is ALWAYS rendered (Classic, Home, tool views and
+ * session views, with headers hidden when there are zero panes) so the
+ * keep-alive children inside (TerminalPanel, Android/FTP/Device/IR pages)
+ * never unmount/remount when activeView/layout switches — no duplicate
+ * connects and terminal scrollback is preserved (MED-R1).
  */
 import React from 'react';
 import { PaneHeader } from './PaneHeader';
@@ -15,7 +18,6 @@ import type { SessionPaneModel } from './sessionAreaModel';
 import type { WorkSession } from '../store/workspaceStore';
 
 export interface SessionAreaProps {
-  passthrough?: boolean;
   panes?: SessionPaneModel[];
   sessionsByKey?: Map<string, WorkSession> | null;
   activeKey?: string | null;
@@ -34,7 +36,6 @@ export interface SessionAreaProps {
 }
 
 export function SessionArea({
-  passthrough,
   panes = [],
   sessionsByKey,
   activeKey,
@@ -51,11 +52,8 @@ export function SessionArea({
   style,
   children,
 }: SessionAreaProps) {
-  if (passthrough || panes.length === 0) {
-    return <>{children}</>;
-  }
-
   const isSplit = split ?? panes.length > 1;
+  const hasPanes = panes.length > 0;
 
   return (
     <div
@@ -74,7 +72,7 @@ export function SessionArea({
       <div
         data-testid="session-area-headers"
         style={{
-          display: 'flex',
+          display: hasPanes ? 'flex' : 'none',
           alignItems: 'stretch',
           flexShrink: 0,
           minWidth: 0,

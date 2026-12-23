@@ -2015,7 +2015,7 @@ export default function App() {
 
   // Render empty state content
   const renderEmptyContent = () => (
-    <div style={{ 
+    <div key="empty-content" style={{
       display: 'flex', 
       flexDirection: 'column', 
       alignItems: 'center', 
@@ -2072,7 +2072,7 @@ export default function App() {
     const dotClass = (health?: string) => health === 'running' ? 'status-dot status-dot--ok' : health === 'error' ? 'status-dot status-dot--err' : health === 'disabled' ? 'status-dot status-dot--idle' : 'status-dot status-dot--warn';
 
     return (
-      <div className="settings-page" data-testid="settings-page">
+      <div key="settings-page" className="settings-page" data-testid="settings-page">
         {/* Left: 216px section navigation */}
         <nav className="settings-nav" aria-label="设置分区" data-testid="settings-nav">
           <div className="settings-nav-title">设置</div>
@@ -2502,7 +2502,7 @@ export default function App() {
     // 仅 websocket 空态使用该占位页(其余页面都有真实组件)
     if (tabId !== 'websocket') return null;
     return (
-      <div style={{
+      <div key="websocket-protocol-page" style={{
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
         height: '100%', color: colors.textSecondary,
       }}>
@@ -2960,9 +2960,10 @@ export default function App() {
             </div>
           )}
 
-          {/* N2 SessionArea：Omni 单/双窗格 + 窗格头；Classic/Home/工具页 passthrough 保持原 DOM */}
+          {/* N2 SessionArea：单/双窗格 + 窗格头。外层结构在所有布局/视图下固定，
+              避免 TerminalPanel 等 keep-alive 子树在 activeView/布局切换时被重挂载
+              （MED-R1：不重复 connect、保留终端历史）。 */}
           <SessionArea
-            passthrough={!isOmni || activeView === 'home' || activeView.kind !== 'session' || sessionPanes.length === 0}
             panes={sessionPanes}
             sessionsByKey={sessionMap}
             activeKey={activeKey}
@@ -2985,13 +2986,14 @@ export default function App() {
           {/* Tailnet 串口：经典布局保留顶部状态栏；Omni 下状态/错误/重连/日志迁入窗格头 + Inspector */}
           {!isOmni && activeTab === 'netserial' && activeNetSerialSession && (
             <NetSerialStatusBar
+              key="netserial-status-bar"
               session={activeNetSerialSession}
               onClose={() => closeGlobalSession(activeNetSerialSession)}
             />
           )}
 
           {/* TerminalPanel is ALWAYS mounted — hidden via display:none when viewing other tabs */}
-          <div style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings', 'device', 'adb-bridge'].includes(activeTab) || (activeTab === 'netserial' && !activeNetSerialSession) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
+          <div key="terminal-panel-host" style={{ ...styles.terminalContainer, display: ['android', 'ftp', 'ir', 'presets', 'logs', 'settings', 'device', 'adb-bridge'].includes(activeTab) || (activeTab === 'netserial' && !activeNetSerialSession) || (activeTab === 'websocket' && connTabs.length === 0) ? 'none' : undefined }}>
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
@@ -3004,7 +3006,7 @@ export default function App() {
 
           {/* SSH 路径跟随文件面板：经典布局保留；Omni 下迁入 Inspector「文件」页签 */}
           {!isOmni && followEnabled && activeSshTab && (
-            <div style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            <div key="ssh-follow-panel" style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
               <div style={{ padding: '8px 10px', borderBottom: `1px solid ${colors.border}`, fontSize: 12, fontWeight: 600, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Folder size={13} style={{ verticalAlign: 'middle' }} /> 文件(跟随)
                 <button title="刷新" onClick={() => refreshFollowDir(activeSshTab.connId)} style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RefreshCw size={13} /></button>
@@ -3040,10 +3042,10 @@ export default function App() {
           {/* 会话型页面 keep-alive:常驻挂载,只切 display,与终端面板一致。
               切页不卸载组件 → FTP 不会在切走时断开(下载继续跑、目录/历史/
               传输进度保留),Android/IR/预设/日志的页面状态也原样保留。 */}
-          <div style={keepAliveStyle(activeTab === 'android')}>
+          <div key="keep-alive-android" style={keepAliveStyle(activeTab === 'android')}>
             <AndroidPage visible={activeTab === 'android'} />
           </div>
-          <div style={keepAliveStyle(activeTab === 'ftp')}>
+          <div key="keep-alive-ftp" style={keepAliveStyle(activeTab === 'ftp')}>
             {ftpSessions.length === 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 10, color: colors.textTertiary }}>
                 <Folder size={40} style={{ opacity: 0.3 }} />
@@ -3063,10 +3065,10 @@ export default function App() {
               </div>
             )}
           </div>
-          <div style={keepAliveStyle(activeTab === 'device')}>
+          <div key="keep-alive-device" style={keepAliveStyle(activeTab === 'device')}>
             <DevicePage visible={activeTab === 'device'} />
           </div>
-          <div style={keepAliveStyle(activeTab === 'netserial' && !activeNetSerialSession)}>
+          <div key="keep-alive-netserial" style={keepAliveStyle(activeTab === 'netserial' && !activeNetSerialSession)}>
             <NetSerialPage
               sessions={netSerialSessions}
               activeKey={activeKey}
@@ -3076,20 +3078,20 @@ export default function App() {
               onActivate={wsActivate}
             />
           </div>
-          <div style={keepAliveStyle(activeTab === 'ir')}>
+          <div key="keep-alive-ir" style={keepAliveStyle(activeTab === 'ir')}>
             <IRPage irData={irData} onIrDataChange={(data) => {
               setIrData(data);
               window.electronAPI?.irSave(data);
             }} view={irView} />
           </div>
-          <div style={keepAliveStyle(activeTab === 'presets')}>
+          <div key="keep-alive-presets" style={keepAliveStyle(activeTab === 'presets')}>
             <PresetPage onOpenLogs={() => setActiveTab('logs')} />
           </div>
-          <div style={keepAliveStyle(activeTab === 'logs')}>
+          <div key="keep-alive-logs" style={keepAliveStyle(activeTab === 'logs')}>
             <LogSessionsPage key="logs-page" />
           </div>
           {isOmni && (
-            <div style={keepAliveStyle(activeTab === 'adb-bridge')}>
+            <div key="keep-alive-adb-bridge" style={keepAliveStyle(activeTab === 'adb-bridge')}>
               <AdbBridgeToolView
                 tunnels={tunnels}
                 selectedTunnelId={selectedTunnelId}

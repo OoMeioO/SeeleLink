@@ -357,15 +357,19 @@ describe('N2 component surfaces (static)', () => {
     }
   });
 
-  it('SessionArea renders pane headers and preserves passthrough fragment', () => {
+  it('SessionArea renders pane headers inside an always-mounted wrapper (MED-R1)', () => {
     const src = read('src/ui/components/SessionArea.tsx');
     for (const token of [
       'data-testid="session-area"', 'data-pane-count', 'data-split',
       'data-testid="session-area-headers"', 'data-testid="session-area-content"',
-      'return <>{children}</>', '<PaneHeader', 'data-pane-cell',
+      'const hasPanes = panes.length > 0;', "display: hasPanes ? 'flex' : 'none'",
+      '<PaneHeader', 'data-pane-cell',
     ]) {
       expect(src, token).toContain(token);
     }
+    // Must not switch root element type (fragment vs div) across view switches.
+    expect(src).not.toContain('return <>{children}</>');
+    expect(src).not.toContain('passthrough');
   });
 
   it('PaneHeader has Tailnet state/error/reconnect controls and pane tools', () => {
@@ -422,7 +426,7 @@ describe('N2 component surfaces (static)', () => {
   it('App mounts SessionArea + Inspector and keeps NetSerialStatusBar classic-only', () => {
     const src = read('src/ui/App.tsx');
     for (const token of [
-      '<SessionArea', 'passthrough={!isOmni', '<Inspector',
+      '<SessionArea', '<Inspector',
       'visibleTabIds={splitActive ? splitPaneKeys : undefined}',
       'toggleSplit', 'openPaletteRowInSplit', 'resolveSplitPaneKeys',
       'toggleSplitPaneKeys', 'data-omni-inspector-host',
@@ -432,5 +436,8 @@ describe('N2 component surfaces (static)', () => {
     ]) {
       expect(src, token).toContain(token);
     }
+    // MED-R1: SessionArea must not be toggled into a passthrough/fragment mode
+    // when activeView moves between session/tool/home.
+    expect(src).not.toContain('passthrough={');
   });
 });

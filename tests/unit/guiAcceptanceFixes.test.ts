@@ -9,6 +9,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SessionArea } from '../../src/ui/components/SessionArea';
+import type { SessionPaneModel } from '../../src/ui/components/sessionAreaModel';
 
 const read = (rel: string) => readFileSync(resolve(__dirname, '../..', rel), 'utf-8');
 
@@ -24,6 +28,9 @@ const PANE_HEADER = read('src/ui/components/PaneHeader.tsx');
 const ANDROID_STORE = read('src/ui/store/androidStore.ts');
 const WORKSPACE_STORE = read('src/ui/store/workspaceStore.ts');
 const INDEX_CSS = read('src/ui/index.css');
+const SESSION_AREA = read('src/ui/components/SessionArea.tsx');
+const TERMINAL_CORE = read('src/ui/terminal/core/TerminalCore.tsx');
+const TERMINAL_PANEL = read('src/ui/terminal/panel/TerminalPanel.tsx');
 
 describe('BLK-01 Inspector stable Zustand selector', () => {
   it('does not filter inside the useTransferStore selector', () => {
@@ -228,5 +235,119 @@ describe('LOW-01 / LOW-02 copy fixes', () => {
     expect(APP).not.toContain('label="Username"');
     expect(APP).toContain('未检测到串口');
     expect(APP).toContain('请选择…');
+  });
+});
+
+describe('MED-R1 TerminalPanel keep-alive across session/tool/home switches', () => {
+  const PANE: SessionPaneModel = {
+    key: 'cmd-1', connId: 'tab-1', kind: 'cmd', title: '本地 Shell',
+    endpoint: 'local', kindLabel: '本地 Shell', badge: 'terminal', icon: 'terminal',
+    terminal: true, status: 'connected', statusLabel: '已连接', active: true,
+  };
+
+  it('SessionArea always renders the same wrapper (never fragment vs div)', () => {
+    expect(SESSION_AREA).not.toContain('return <>{children}</>');
+    expect(SESSION_AREA).not.toContain('passthrough');
+    expect(SESSION_AREA).toContain('const hasPanes = panes.length > 0;');
+    expect(SESSION_AREA).toContain("display: hasPanes ? 'flex' : 'none'");
+    // headers + content slots are always rendered so children stay reconciled
+    expect(SESSION_AREA).toContain('data-testid="session-area-headers"');
+    expect(SESSION_AREA).toContain('data-testid="session-area-content"');
+    expect(SESSION_AREA).toContain('{children}');
+  });
+
+  it('SessionArea renders the same root/content slots for home/tool, single and split views (runtime SSR)', () => {
+    const child = React.createElement('div', { 'data-testid': 'keepalive-child' }, 'keepalive');
+    const empty = renderToStaticMarkup(React.createElement(SessionArea, { panes: [], children: child }));
+    const single = renderToStaticMarkup(React.createElement(SessionArea, { panes: [PANE], children: child }));
+    const split = renderToStaticMarkup(React.createElement(SessionArea, {
+      panes: [PANE, { ...PANE, key: 'ssh-2', connId: 'tab-2', kind: 'ssh', title: 'prod-web' }],
+      children: child,
+    }));
+    for (const html of [empty, single, split]) {
+      // Root element type must never flip between Fragment and <div> (React would remount the subtree).
+      expect(html.startsWith('<div data-testid="session-area"')).toBe(true);
+      expect(html).toContain('data-testid="session-area-headers"');
+      expect(html).toContain('data-testid="session-area-content"');
+      // Keep-alive children always sit inside the content slot at the same fiber depth.
+      const contentIdx = html.indexOf('data-testid="session-area-content"');
+      const childIdx = html.indexOf('data-testid="keepalive-child"');
+      expect(contentIdx).toBeGreaterThan(-1);
+      expect(childIdx).toBeGreaterThan(contentIdx);
+    }
+    expect(empty).toContain('data-pane-count="0"');
+    expect(empty).toMatch(/data-testid="session-area-headers"[^>]*display:none/);
+    expect(single).toContain('data-pane-count="1"');
+    expect(single).toMatch(/data-testid="session-area-headers"[^>]*display:flex/);
+    expect(single).toContain('data-testid="pane-header"');
+    expect(split).toContain('data-pane-count="2"');
+    expect(split).toContain('data-split="true"');
+  });
+
+  it('App keeps one TerminalPanel inside SessionArea and never toggles passthrough', () => {
+    expect(APP).not.toContain('passthrough={');
+    expect(APP).not.toContain('activeView === \'home\' || activeView.kind !== \'session\' || sessionPanes.length === 0');
+    expect(APP.match(/<TerminalPanel\b/g)?.length).toBe(1);
+    expect(APP.match(/<SessionArea\b/g)?.length).toBe(1);
+    expect(APP).toContain('<SessionArea');
+    expect(APP).toContain('panes={sessionPanes}');
+    // TerminalPanel sits inside SessionArea's children (before </SessionArea>)
+    const areaStart = APP.indexOf('<SessionArea');
+    const areaEnd = APP.indexOf('</SessionArea>', areaStart);
+    const termIdx = APP.indexOf('<TerminalPanel', areaStart);
+    expect(areaStart).toBeGreaterThan(-1);
+    expect(areaEnd).toBeGreaterThan(areaStart);
+    expect(termIdx).toBeGreaterThan(areaStart);
+    expect(termIdx).toBeLessThan(areaEnd);
+  });
+
+  it('App gives every SessionArea child a stable key so conditionals never shift TerminalPanel/keep-alive fibers', () => {
+    const areaStart = APP.indexOf('<SessionArea');
+    const areaEnd = APP.indexOf('</SessionArea>', areaStart);
+    expect(areaStart).toBeGreaterThan(-1);
+    expect(areaEnd).toBeGreaterThan(areaStart);
+    const area = APP.slice(areaStart, areaEnd);
+    for (const key of [
+      'key="terminal-panel-host"',
+      'key="ssh-follow-panel"',
+      'key="netserial-status-bar"',
+      'key="keep-alive-android"',
+      'key="keep-alive-ftp"',
+      'key="keep-alive-device"',
+      'key="keep-alive-netserial"',
+      'key="keep-alive-ir"',
+      'key="keep-alive-presets"',
+      'key="keep-alive-logs"',
+      'key="keep-alive-adb-bridge"',
+    ]) {
+      expect(area, key).toContain(key);
+    }
+    // Slots rendered through helper functions are keyed on their returned roots.
+    expect(APP).toContain('key="settings-page"');
+    expect(APP).toContain('key="websocket-protocol-page"');
+    expect(APP).toContain('key="empty-content"');
+    // TerminalPanel's host div is the keyed element that wraps the single panel instance.
+    const hostIdx = area.indexOf('key="terminal-panel-host"');
+    const panelIdx = area.indexOf('<TerminalPanel');
+    expect(hostIdx).toBeGreaterThan(-1);
+    expect(panelIdx).toBeGreaterThan(hostIdx);
+  });
+
+  it('TerminalCore registers onReady once on mount and TerminalPanel never reconnects on re-render', () => {
+    expect(TERMINAL_CORE).toContain('Registers onReady once on mount (empty deps array), never on re-renders.');
+    expect(TERMINAL_CORE).toContain('initedRef.current');
+    expect(TERMINAL_CORE.match(/onReady\(tabId, handle\)/g)?.length).toBe(1);
+    // The init effect is keyed only by tabId and guards with initedRef; it never reruns on prop/state re-renders.
+    expect(TERMINAL_CORE).toMatch(/if \(!containerRef\.current \|\| initedRef\.current\) return;/);
+    expect(TERMINAL_CORE).toContain('}, [tabId]);');
+    expect(TERMINAL_CORE).toContain('initedRef.current = false;');
+    // IPC listeners are guarded by ipcReadyRef so re-renders don't re-subscribe.
+    expect(TERMINAL_PANEL).toContain('ipcReadyRef');
+    expect(TERMINAL_PANEL).toContain('if (ipcReadyRef.current.has(key)) continue;');
+    // One TerminalCore per tab, keyed by tab id; all tabs stay mounted and only visibility toggles.
+    expect(TERMINAL_PANEL).toContain('key={tab.id}');
+    expect(TERMINAL_PANEL).toContain("display: visible ? 'flex' : 'none'");
+    expect(TERMINAL_PANEL).toContain('if (!tab.isConnected)');
+    expect(TERMINAL_PANEL.match(/<TerminalCore/g)?.length).toBe(1);
   });
 });
