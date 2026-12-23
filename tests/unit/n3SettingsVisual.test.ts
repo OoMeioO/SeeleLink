@@ -37,7 +37,7 @@ describe('Settings model (N3 §6.1)', () => {
   });
 
   it('exposes zoom presets and Chinese-first language options', () => {
-    expect([...ZOOM_PRESETS]).toEqual([90, 100, 110, 125]);
+    expect([...ZOOM_PRESETS]).toEqual([90, 100, 125, 150]);
     expect(LANGUAGE_OPTIONS[0]).toMatchObject({ value: 'zh-CN', label: '简体中文' });
     expect(LANGUAGE_OPTIONS.some(o => o.value === 'en-US')).toBe(true);
   });

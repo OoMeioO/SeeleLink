@@ -14,7 +14,7 @@
  * | Close active tab, terminal focused  | Cmd+W                  | Ctrl+Shift+W             |
  * | Close window                        | Cmd+Shift+W (native)   | Alt+F4 / window button   |
  * | Cycle tabs (forward / backward)     | Ctrl+Tab / Ctrl+Shift+Tab | Ctrl+Tab / Ctrl+Shift+Tab |
- * | Focus search                        | Cmd+F / Ctrl+F (outside terminal) | Ctrl+F (outside terminal) |
+ * | Focus search / palette (Omni)       | Cmd+F / Ctrl+F (outside terminal) | Ctrl+F (outside terminal) |
  * | Paste into terminal                 | Cmd+V (Ctrl+V = literal-next) | Ctrl+V / Ctrl+Shift+V |
  *
  * The function is intentionally free of DOM/React imports so it can be
@@ -164,11 +164,11 @@ export function shortcutReference(platform: ShortcutPlatform): ShortcutReference
     { action: 'open-settings', keys: getShortcutLabel('open-settings', platform), label: '打开设置' },
     { action: 'shortcut-sheet', keys: getShortcutLabel('shortcut-sheet', platform), label: '快捷键速查' },
     { action: 'toggle-inspector', keys: getShortcutLabel('toggle-inspector', platform), label: '切换检查器', note: 'Omni 布局' },
-    { action: 'toggle-sidebar', keys: getShortcutLabel('toggle-sidebar', platform), label: '折叠 / 展开连接库侧栏', note: 'Omni 布局' },
+    { action: 'toggle-sidebar', keys: getShortcutLabel('toggle-sidebar', platform), label: '侧栏：展开 / 仅图标 / 隐藏', note: 'Omni 布局（循环切换）' },
     { action: 'toggle-split', keys: getShortcutLabel('toggle-split', platform), label: '切换左右分屏', note: '需要至少两个终端会话' },
     { action: 'close-tab', keys: getShortcutLabel('close-tab', platform), label: '关闭当前会话 / 标签', note: isMac ? '终端内同样生效' : '终端内使用 Ctrl+Shift+W' },
     { action: 'next-tab', keys: getShortcutLabel('next-tab', platform), label: '下一个会话' },
     { action: 'prev-tab', keys: getShortcutLabel('prev-tab', platform), label: '上一个会话' },
-    { action: 'focus-search', keys: getShortcutLabel('focus-search', platform), label: '聚焦当前视图搜索', note: '终端内保留给终端' },
+    { action: 'focus-search', keys: getShortcutLabel('focus-search', platform), label: '搜索（经典聚焦搜索框 / Omni 打开命令面板）', note: '终端内保留给终端' },
   ];
 }

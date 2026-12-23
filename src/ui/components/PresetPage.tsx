@@ -81,6 +81,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
   const fg = white(colors.bg);
 
   const [presets, setPresets] = useState<OperationPreset[]>([]);
+  const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<OperationPreset | null>(null);
   const [variant, setVariant] = useState<PresetVariant | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -220,12 +221,16 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
     power: '电源', install: '安装', log: '日志', inspect: '排查', process: '进程', tvlog: '电视日志',
   };
   const grouped: { cat: string; items: OperationPreset[] }[] = [];
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? presets.filter((p) => `${p.name || ''} ${p.description || ''} ${p.category || ''} ${p.id || ''}`.toLowerCase().includes(q))
+    : presets;
   const cOrder = ['power', 'install', 'log', 'inspect', 'process', 'tvlog'];
   for (const c of cOrder) {
-    const items = presets.filter((p) => (p.category || '').toLowerCase() === c);
+    const items = filtered.filter((p) => (p.category || '').toLowerCase() === c);
     if (items.length) grouped.push({ cat: catGroups[c] || c, items });
   }
-  const other = presets.filter((p) => !cOrder.includes((p.category || '').toLowerCase()));
+  const other = filtered.filter((p) => !cOrder.includes((p.category || '').toLowerCase()));
   if (other.length) grouped.push({ cat: '其他', items: other });
 
   return (
@@ -241,6 +246,18 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
             <RefreshCw size={13} /> 刷新
           </button>
         </div>
+        <input
+          type="search"
+          data-testid="preset-search"
+          aria-label="搜索预设"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索预设名称 / 分类 / 说明…"
+          style={{
+            width: '100%', boxSizing: 'border-box', marginBottom: 10, padding: '6px 10px', fontSize: 12,
+            borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, outline: 'none',
+          }}
+        />
         {grouped.map((g) => (
           <div key={g.cat} style={{ marginBottom: 10 }}>
             <div style={{ fontSize: 11, opacity: 0.55, marginBottom: 4, letterSpacing: 1 }}>
@@ -265,11 +282,15 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
             })}
           </div>
         ))}
-        {presets.length === 0 && (
+        {presets.length === 0 ? (
           <div style={{ opacity: 0.5, fontSize: 12, padding: 12 }}>
             暂无预设。
           </div>
-        )}
+        ) : filtered.length === 0 ? (
+          <div style={{ opacity: 0.5, fontSize: 12, padding: 12 }}>
+            无匹配预设。
+          </div>
+        ) : null}
       </div>
 
       {/* right: detail + run */}

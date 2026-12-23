@@ -455,7 +455,7 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
         await new Promise(r => setTimeout(r, 300));
         const output = await execAdb(['devices', '-l']);
         if (!output.includes(deviceId)) {
-          throw new Error('连接失败，请确认设备已开启无线ADB');
+          throw new Error('请确认设备已开启无线ADB');
         }
       }
 
@@ -481,7 +481,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       await refreshPageInfo(newTab);
       await scanDevices();
     } catch (e: any) {
-      set({ error: '连接失败: ' + e.message });
+      const raw = String(e?.message || e || '').trim();
+      const friendly = /failed to connect|连接失败/i.test(raw) ? '请确认设备已开启无线ADB' : raw;
+      set({ error: /^连接失败/.test(friendly) ? friendly : `连接失败：${friendly}` });
     } finally {
       set({ connecting: false, connectingId: null });
     }

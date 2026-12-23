@@ -72,8 +72,8 @@ export function getSettingsSection(id: SettingsSectionId): SettingsSectionDef {
   return SETTINGS_SECTIONS.find((s) => s.id === id) || SETTINGS_SECTIONS[0];
 }
 
-/** Appearance zoom segmented presets (§6.1). */
-export const ZOOM_PRESETS = [90, 100, 110, 125] as const;
+/** Appearance zoom segmented presets (§6.1; 150% included per brief). */
+export const ZOOM_PRESETS = [90, 100, 125, 150] as const;
 
 export interface LanguageOption {
   value: string;

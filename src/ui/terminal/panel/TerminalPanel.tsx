@@ -50,17 +50,21 @@ export interface TerminalPanelProps {
    */
   visibleTabIds?: string[] | null;
   onTerminalReady?: (tabId: string, connId: string, connType: string) => void;
+  /** Called whenever terminal data arrives for a tab (used for unread markers). */
+  onTerminalOutput?: (tabId: string) => void;
   /** v4.3: Omni moves serial presets into the serial domain panel fold; classic keeps the top strip. */
   showSerialPresets?: boolean;
 }
 
-export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady, showSerialPresets = true }: TerminalPanelProps) {
+export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady, onTerminalOutput, showSerialPresets = true }: TerminalPanelProps) {
   const handleMapRef   = useRef<Map<string, TerminalHandle>>(new Map());
   const adapterMapRef  = useRef<Map<string, ProtocolAdapter>>(new Map());
   const ipcReadyRef    = useRef<Set<string>>(new Set()); // connIds that have IPC listeners
   // P1-9 fix: use ref to always access latest connTabs (avoid stale closure)
   const connTabsRef    = useRef<TerminalPanelTab[]>(connTabs);
   connTabsRef.current = connTabs;
+  const onTerminalOutputRef = useRef(onTerminalOutput);
+  onTerminalOutputRef.current = onTerminalOutput;
 
   // Build adapters for new tabs
   useEffect(() => {
@@ -116,6 +120,9 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
       ipcReadyRef.current.add(key);
 
       const writeToHandle = (data: string) => {
+        for (const t of connTabsRef.current) {
+          if (t.connId === tab.connId) onTerminalOutputRef.current?.(t.id);
+        }
         for (const [tid, handle] of handleMapRef.current) {
           const t = connTabs.find(c => c.id === tid);
           if (t && t.connId === tab.connId) {

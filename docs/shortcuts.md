@@ -15,7 +15,7 @@
 | 关闭窗口 | `Cmd+Shift+W`（原生菜单） | `Alt+F4` / 窗口按钮 |
 | 下一个标签 | `Ctrl+Tab` | `Ctrl+Tab` |
 | 上一个标签 | `Ctrl+Shift+Tab` | `Ctrl+Shift+Tab` |
-| 聚焦侧栏搜索 | `Cmd+F` / `Ctrl+F`（焦点不在终端） | `Ctrl+F`（焦点不在终端） |
+| 聚焦搜索 / Omni 命令面板 | `Cmd+F` / `Ctrl+F`（焦点不在终端；Omni 聚焦侧栏搜索，侧栏不可用时打开命令面板） | `Ctrl+F`（焦点不在终端；同上） |
 | 新建连接 | `Cmd+N` / `Ctrl+N` | `Ctrl+N` |
 
 关键点：
@@ -34,6 +34,8 @@
 - **IME 组合期间不处理任何快捷键**（`KeyboardEvent.isComposing` 或
   keyCode 229）：避免中文/日文输入时 `Ctrl+Tab` 切标签并丢失组合串。
 - Windows/Linux 不拦截 `Win+F`；macOS 的 `Cmd+F` 与 `Ctrl+F` 都可聚焦搜索。
+  经典布局聚焦左栏搜索框；Omni 布局聚焦侧栏域搜索框（`omni-domain-search`），
+  侧栏隐藏/不可用时打开命令面板（⌘K）。
 
 ## 2. 终端复制 / 粘贴
 

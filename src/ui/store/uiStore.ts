@@ -28,7 +28,45 @@ export type SidebarMode = 'expanded' | 'icons' | 'hidden';
 export const INSPECTOR_OPEN_STORAGE_KEY = 'seelelink-inspector-open';
 export const RECENT_CONNECTIONS_STORAGE_KEY = 'seelelink-recent-connections';
 export const SPLIT_LAYOUT_STORAGE_KEY = 'seelelink-split-layout';
+export const ACTIVE_VIEW_STORAGE_KEY = 'seelelink-active-view';
 export const MAX_RECENT_CONNECTIONS = 8;
+
+/** Omni tool ids that render the docked domain/session shell (sidebar visible). */
+const RESTORABLE_VIEW_TOOL_IDS = new Set([
+  'ssh', 'powershell', 'cmd', 'websocket', 'serial', 'netserial',
+  'android', 'ir', 'device', 'ftp',
+]);
+
+function readRestoredActiveView(): OmniActiveView {
+  try {
+    if (typeof localStorage === 'undefined') return 'home';
+    const raw = localStorage.getItem(ACTIVE_VIEW_STORAGE_KEY);
+    if (!raw) return 'home';
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.kind === 'tool' && typeof parsed.id === 'string' && RESTORABLE_VIEW_TOOL_IDS.has(parsed.id)) {
+      return { kind: 'tool', id: parsed.id };
+    }
+    return 'home';
+  } catch {
+    return 'home';
+  }
+}
+
+/**
+ * Persist the last restorable (sidebar-visible) Omni view so reload returns
+ * to the working domain instead of always resetting to Home. Settings/tool
+ * views (which hide the app sidebar and keep no persisted sub-state) and Home
+ * are intentionally not stored.
+ */
+export function persistRestorableActiveView(view: OmniActiveView | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!view || view === 'home' || view.kind !== 'tool' || !RESTORABLE_VIEW_TOOL_IDS.has(view.id)) return;
+    localStorage.setItem(ACTIVE_VIEW_STORAGE_KEY, JSON.stringify({ kind: 'tool', id: view.id }));
+  } catch {
+    /* ignore quota/security errors */
+  }
+}
 
 function readStoredBool(key: string, fallback: boolean): boolean {
   try {
@@ -174,7 +212,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarMode: readSidebarMode(),
   layoutPreset: getLayoutPreset(),
   recentConnectionIds: readRecentConnections(),
-  activeView: 'home',
+  activeView: readRestoredActiveView(),
   unread: {},
   splitLayout: readSplitLayout(),
 
@@ -266,6 +304,9 @@ export const useUiStore = create<UiState>((set, get) => ({
 
 /** Test helper: reset the store to a clean default state. */
 export function resetUiStoreForTests(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(ACTIVE_VIEW_STORAGE_KEY);
+  } catch { /* ignore */ }
   useUiStore.setState({
     paletteOpen: false,
     shortcutsOpen: false,

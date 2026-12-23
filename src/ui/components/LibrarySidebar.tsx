@@ -42,6 +42,7 @@ import {
 import {
   connectionBadgeKey,
   connectionIconKey,
+  connectionEndpoint,
   sessionEndpoint,
 } from '../connectionFormat';
 import { SerialPresetBar } from './SerialPresetBar';
@@ -91,6 +92,8 @@ function RowIcon({ icon, badge }: { icon: string; badge?: string }) {
 export interface LibrarySidebarProps {
   /** 'expanded' = names rail + detail panel; 'icons' = 48px icon rail only. */
   mode: 'expanded' | 'icons';
+  /** Omni Home overview: no domain active/highlighted, panel shows a neutral library summary. */
+  homeOverview?: boolean;
   selectedDomain: DomainId;
   onSelectDomain: (id: DomainId) => void;
   overlay?: boolean;
@@ -186,6 +189,7 @@ const panelRowStyle: React.CSSProperties = {
 
 export function LibrarySidebar({
   mode,
+  homeOverview = false,
   selectedDomain,
   onSelectDomain,
   overlay,
@@ -275,6 +279,7 @@ export function LibrarySidebar({
   const [irBoards, setIrBoards] = useState<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>([]);
   const [irStatus, setIrStatus] = useState('');
   const [irSending, setIrSending] = useState(false);
+  const [panelQuery, setPanelQuery] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
 
   const domain = getDomain(selectedDomain);
@@ -294,7 +299,7 @@ export function LibrarySidebar({
   }, [netConfigLoaded, netLoadConfig]);
 
   useEffect(() => {
-    if (!expanded) return;
+    if (!expanded || homeOverview) return;
     if (selectedDomain === 'serial') {
       onRefreshSerial();
     } else if (selectedDomain === 'tailnet') {
@@ -308,7 +313,7 @@ export function LibrarySidebar({
       void loadIrBoards();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [expanded, selectedDomain]);
+  }, [expanded, homeOverview, selectedDomain]);
 
   useEffect(() => {
     if (!menuConnId) return;
@@ -340,6 +345,24 @@ export function LibrarySidebar({
     const savedIds = new Set(savedRows.map(r => r.conn.id));
     return domainSessions.filter(s => !s.conn?.id || !savedIds.has(s.conn.id));
   }, [domainSessions, savedRows]);
+
+  const panelQ = panelQuery.trim().toLowerCase();
+  const visibleSavedRows = useMemo(() => {
+    if (!panelQ) return savedRows;
+    return savedRows.filter(row => (
+      `${row.conn.name || ''} ${row.conn.id || ''} ${row.endpoint || ''} ${row.kindLabel || ''}`.toLowerCase().includes(panelQ)
+    ));
+  }, [savedRows, panelQ]);
+  const visibleExtraSessions = useMemo(() => {
+    if (!panelQ) return extraSessions;
+    return extraSessions.filter(s => `${s.title || ''} ${s.connId || ''}`.toLowerCase().includes(panelQ));
+  }, [extraSessions, panelQ]);
+  const homeMatches = useMemo(() => {
+    if (!panelQ) return [];
+    return connections.filter(c => (
+      `${c.name || ''} ${c.id || ''} ${c.host || ''} ${c.serialPort || ''} ${c.url || ''} ${c.type || ''}`.toLowerCase().includes(panelQ)
+    )).slice(0, 12);
+  }, [connections, panelQ]);
 
   const isConnActive = (connId: string) => sessions.some(s => s.key === activeKey && s.conn?.id === connId);
   const isConnOpen = (connId: string) => sessions.some(s => s.conn?.id === connId);
@@ -763,34 +786,27 @@ export function LibrarySidebar({
         <>
           {androidDevices.length === 0 ? (
             <div data-testid="domain-empty-android" style={emptyLineStyle}>
-              <span>{androidError || '未发现设备'}</span>
+              <span>未发现设备</span>
             </div>
           ) : (
-            <>
-              {androidError && (
-                <div data-testid="domain-error-android" role="alert" style={panelErrorStyle}>
-                  <span>{androidError}</span>
-                </div>
-              )}
-              {androidDevices.map(d => (
-                <button
-                  key={d.id}
-                  type="button"
-                  data-discovery-item={`android:${d.id}`}
-                  onClick={() => onConnectAndroid(d)}
-                  style={panelRowStyle}
-                  title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
-                >
-                  <RowIcon icon="smartphone" badge="android" />
-                  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                    <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
-                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}
-                    </span>
+            androidDevices.map(d => (
+              <button
+                key={d.id}
+                type="button"
+                data-discovery-item={`android:${d.id}`}
+                onClick={() => onConnectAndroid(d)}
+                style={panelRowStyle}
+                title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
+              >
+                <RowIcon icon="smartphone" badge="android" />
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
+                  <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}
                   </span>
-                </button>
-              ))}
-            </>
+                </span>
+              </button>
+            ))
           )}
           <div style={{ display: 'flex', gap: 4, padding: '6px 12px 2px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
@@ -807,6 +823,11 @@ export function LibrarySidebar({
               全部设备…
             </button>
           </div>
+          {androidError && (
+            <div data-testid="domain-error-android" role="alert" style={{ ...panelErrorStyle, margin: '4px 12px 4px' }}>
+              <span>{androidError}</span>
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 4, padding: '4px 12px 2px', alignItems: 'center' }}>
             <input
               type="text"
@@ -1103,7 +1124,7 @@ export function LibrarySidebar({
     >
       {DOMAINS.map((d) => {
         const Icon = RAIL_ICONS[d.icon] || Terminal;
-        const active = d.id === selectedDomain;
+        const active = !homeOverview && d.id === selectedDomain;
         if (!expanded) {
           return (
             <button
@@ -1239,7 +1260,8 @@ export function LibrarySidebar({
   const panel = expanded ? (
     <div
       data-testid="domain-panel"
-      data-domain-panel={selectedDomain}
+      data-domain-panel={homeOverview ? undefined : selectedDomain}
+      data-home-overview={homeOverview ? '1' : undefined}
       style={{
         width: 240,
         minWidth: 240,
@@ -1254,6 +1276,61 @@ export function LibrarySidebar({
         overflow: 'hidden',
       }}
     >
+      {homeOverview ? (
+        <>
+          <div
+            data-testid="domain-panel-header"
+            style={{
+              height: 44, minHeight: 44, padding: '0 12px', display: 'flex', alignItems: 'center', gap: 8,
+              borderBottom: '1px solid var(--border, #262A33)', flexShrink: 0, fontSize: 13, fontWeight: 600,
+              color: 'var(--text, #ECEDEF)',
+            }}
+          >
+            <FolderOpen size={16} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>连接库</span>
+          </div>
+          <div style={{ padding: '8px 12px 4px' }}>
+            <input
+              type="search"
+              data-testid="omni-domain-search"
+              aria-label="搜索连接"
+              placeholder="搜索连接 / 主机 / 端口…"
+              value={panelQuery}
+              onChange={e => setPanelQuery(e.target.value)}
+              style={{ ...panelInputStyle, width: '100%', boxSizing: 'border-box' }}
+            />
+          </div>
+          {panelQ ? (
+            <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 8 }}>
+              <PanelSection id="home-search" title="匹配连接" count={homeMatches.length}>
+                {homeMatches.length === 0 ? (
+                  <div style={emptyLineStyle}>无匹配连接</div>
+                ) : homeMatches.map(conn => (
+                  <button
+                    key={conn.id}
+                    type="button"
+                    data-testid={`home-search-item-${conn.id}`}
+                    onClick={() => onOpenConnection(conn)}
+                    style={panelRowStyle}
+                  >
+                    <RowIcon icon={connectionIconKey(conn.type)} badge={connectionBadgeKey(conn.type)} />
+                    <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                      <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{conn.name || conn.id}</span>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{connectionEndpoint(conn)}</span>
+                    </span>
+                  </button>
+                ))}
+              </PanelSection>
+            </div>
+          ) : (
+            <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8, fontSize: 11.5, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.55 }}>
+              <div>从左侧选择功能域，或新建连接。</div>
+              <div>{connections.length} 个已保存连接 · {sessions.length} 个会话</div>
+            </div>
+          )}
+        </>
+      ) : (
+      <>
       {/* Domain header */}
       <div
         data-testid="domain-panel-header"
@@ -1275,6 +1352,17 @@ export function LibrarySidebar({
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{domainDef.label}</span>
         <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 2 }}>{headerAction}</span>
       </div>
+      <div style={{ padding: '8px 12px 4px', flexShrink: 0 }}>
+        <input
+          type="search"
+          data-testid="omni-domain-search"
+          aria-label="搜索当前域"
+          placeholder="搜索当前域连接…"
+          value={panelQuery}
+          onChange={e => setPanelQuery(e.target.value)}
+          style={{ ...panelInputStyle, width: '100%', boxSizing: 'border-box' }}
+        />
+      </div>
 
       {/* Sections (max 3) */}
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 8 }}>
@@ -1294,13 +1382,13 @@ export function LibrarySidebar({
           </PanelSection>
         )}
 
-        <PanelSection id="saved" title="已保存 / 最近" count={savedRows.length + extraSessions.length}>
-          {savedRows.length === 0 && extraSessions.length === 0 ? (
-            <div style={emptyLineStyle}>暂无已保存</div>
+        <PanelSection id="saved" title="已保存 / 最近" count={visibleSavedRows.length + visibleExtraSessions.length}>
+          {visibleSavedRows.length === 0 && visibleExtraSessions.length === 0 ? (
+            <div style={emptyLineStyle}>{panelQ ? '无匹配连接' : '暂无已保存'}</div>
           ) : (
             <>
-              {savedRows.map(row => renderConnectionRow(row, 'saved'))}
-              {extraSessions.map(renderSessionRow)}
+              {visibleSavedRows.map(row => renderConnectionRow(row, 'saved'))}
+              {visibleExtraSessions.map(renderSessionRow)}
             </>
           )}
         </PanelSection>
@@ -1331,6 +1419,8 @@ export function LibrarySidebar({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   ) : null;
 

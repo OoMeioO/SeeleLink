@@ -45,7 +45,7 @@ import {
   DEFAULT_LAYOUT_PRESET,
   normalizeLayoutPreset,
 } from './store/uiPrefs';
-import { useUiStore } from './store/uiStore';
+import { useUiStore, persistRestorableActiveView } from './store/uiStore';
 import { CommandPalette } from './components/CommandPalette';
 import { ShortcutsSheet } from './components/ShortcutsSheet';
 import { GlobalBar } from './components/GlobalBar';
@@ -251,12 +251,18 @@ export default function App() {
   const colors = theme.colors;
   
   // State
-  const [activeTab, setActiveTab] = useState<TabType>('ssh');
+  // Restore the last restorable Omni view (domain tool id) before first render
+  // so activeTab/libraryFilter/selectedDomain match the restored activeView.
+  const initialActiveView = useUiStore.getState().activeView;
+  const initialRestoredDomain = initialActiveView !== 'home' && initialActiveView.kind === 'tool'
+    ? domainForToolId(initialActiveView.id)
+    : null;
+  const [activeTab, setActiveTab] = useState<TabType>(() => (initialRestoredDomain ? getDomain(initialRestoredDomain).tab : 'ssh'));
   const [savedConns, setSavedConns] = useState<SavedConn[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [newConnTab, setNewConnTab] = useState<TabType | null>(null);
   const [showProtocolPicker, setShowProtocolPicker] = useState(false);
-  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>(() => (initialRestoredDomain ? getDomain(initialRestoredDomain).libraryFilter : 'all'));
   const [omniHintDismissed, setOmniHintDismissed] = useState(() => {
     try { return localStorage.getItem('seelelink-omni-hint-dismissed') === '1'; } catch { return false; }
   });
@@ -468,7 +474,7 @@ export default function App() {
   const setSplitLayout = useUiStore(s => s.setSplitLayout);
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('details');
   // v4.3: selected functional domain + settings tool subview.
-  const [selectedDomain, setSelectedDomain] = useState<DomainId>('terminal');
+  const [selectedDomain, setSelectedDomain] = useState<DomainId>(initialRestoredDomain || 'terminal');
   const [settingsTool, setSettingsTool] = useState<SettingsToolId>('presets');
   const [irLibraryTab, setIrLibraryTab] = useState<'commands' | 'sequences' | 'types'>('commands');
   const isOmni = layoutPreset === 'omni';
@@ -819,6 +825,59 @@ export default function App() {
         : 'status-dot status-dot--idle';
   const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
   const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
+
+  // Persist the last restorable Omni view (domain tool id) so reload returns
+  // to the working domain instead of always resetting to Home. Session views
+  // map to their domain overview because sessions themselves are not persisted.
+  useEffect(() => {
+    if (!isOmni || activeView === 'home') return;
+    if (activeView.kind === 'tool') {
+      const d = domainForToolId(activeView.id);
+      if (d) persistRestorableActiveView({ kind: 'tool', id: getDomain(d).toolId });
+    } else if (activeView.kind === 'session') {
+      const sess = sessions.find(s => s.key === activeView.key);
+      if (sess) {
+        const d = domainForSessionKind(sess.kind);
+        persistRestorableActiveView({ kind: 'tool', id: getDomain(d).toolId });
+      }
+    }
+  }, [isOmni, activeView, sessions]);
+
+  // Unread markers: background terminal output (or output produced during a
+  // visit that is still unacknowledged when leaving) marks the session tab
+  // unread; activating a session clears it.
+  const terminalOutputSeqRef = useRef<Map<string, number>>(new Map());
+  const terminalSeenSeqRef = useRef<Map<string, number>>(new Map());
+  const prevActiveSessionRef = useRef<string | null>(null);
+  const activeSessionKindRef = useRef<SessionKind | null>(null);
+  const markTerminalOutput = useCallback((tabId: string) => {
+    if (!tabId) return;
+    const seq = (terminalOutputSeqRef.current.get(tabId) || 0) + 1;
+    terminalOutputSeqRef.current.set(tabId, seq);
+    const ui = useUiStore.getState();
+    const ws = useWorkspaceStore.getState();
+    const view = ui.activeView;
+    const isActive = ws.activeKey === tabId && view !== 'home' && view.kind === 'session' && view.key === tabId;
+    if (!isActive) ui.setUnread(tabId, true);
+  }, []);
+  useEffect(() => {
+    if (!isOmni) return;
+    const nextKey = activeView !== 'home' && activeView.kind === 'session' ? activeView.key : null;
+    const prevKey = prevActiveSessionRef.current;
+    if (prevKey && prevKey !== nextKey) {
+      const seq = terminalOutputSeqRef.current.get(prevKey) || 0;
+      const seen = terminalSeenSeqRef.current.get(prevKey) || 0;
+      if (seq > seen && sessions.some(s => s.key === prevKey)) {
+        useUiStore.getState().setUnread(prevKey, true);
+      }
+    }
+    prevActiveSessionRef.current = nextKey;
+    if (nextKey) {
+      const seq = terminalOutputSeqRef.current.get(nextKey) || 0;
+      terminalSeenSeqRef.current.set(nextKey, seq);
+      useUiStore.getState().clearUnread(nextKey);
+    }
+  }, [isOmni, activeView, sessions]);
 
   // 供 TerminalPanel 使用(合约不变)
   const connTabs: TerminalPanelTab[] = terminalSessions.map(s => ({
@@ -1276,14 +1335,27 @@ export default function App() {
     applySwitchTabRef.current = applySwitchTab;
   }, [applySwitchTab]);
 
-  // 关闭当前活动会话后若 activeView 指向不存在的会话，回到首页
+  // 关闭当前活动会话后若 activeView 指向不存在的会话，回落到该会话所属
+  // 功能域的概览视图（而不是直接跳回 Home），方便继续在域面板里操作。
   useEffect(() => {
     if (!isOmni) return;
     // Read the live store state: child effects (e.g. DeviceContext.syncDevices)
     // may register a session in the same commit before this parent effect runs.
     const current = useUiStore.getState().activeView;
-    if (current !== 'home' && current.kind === 'session'
-      && !useWorkspaceStore.getState().sessions.some(s => s.key === current.key)) {
+    if (current === 'home' || current.kind !== 'session') return;
+    if (useWorkspaceStore.getState().sessions.some(s => s.key === current.key)) {
+      const sess = useWorkspaceStore.getState().sessions.find(s => s.key === current.key);
+      if (sess) activeSessionKindRef.current = sess.kind;
+      return;
+    }
+    const kind = activeSessionKindRef.current;
+    const domain = kind ? domainForSessionKind(kind) : null;
+    if (domain) {
+      const def = getDomain(domain);
+      setLibraryFilter(def.libraryFilter);
+      setActiveTab(def.tab);
+      useUiStore.getState().setActiveView({ kind: 'tool', id: def.toolId });
+    } else {
       useUiStore.getState().setActiveView('home');
     }
   }, [isOmni, activeView, sessions, setActiveView]);
@@ -1320,6 +1392,14 @@ export default function App() {
       // Home → domain navigation closes the drawer via the activeView effect;
       // session views keep the drawer open so the switched panel is visible.
       if (isOmni && activeView === 'home') navigateToDomain(id);
+      return;
+    }
+    // Home is the global overview: no domain is active/highlighted, so
+    // clicking any domain (including the previously selected one) enters it.
+    if (isOmni && activeView === 'home') {
+      setSelectedDomain(id);
+      if (sidebarMode === 'icons') setSidebarMode('expanded');
+      navigateToDomain(id);
       return;
     }
     if (sidebarMode === 'expanded' && id === selectedDomain) {
@@ -1656,9 +1736,19 @@ export default function App() {
   }, [showToast]);
 
   const toggleInspectorFromPalette = useCallback(() => {
-    const next = useUiStore.getState().toggleInspector();
-    if (isOmni) showToast(next ? '已展开检查器' : '已收起检查器');
-    else showToast('经典布局不显示检查器（已保存 Omni 检查器偏好）');
+    if (isOmni) {
+      const view = useUiStore.getState().activeView;
+      const hasSessionView = view !== 'home' && view.kind === 'session';
+      if (!hasSessionView) {
+        showToast('需先打开会话才能使用检查器');
+        return;
+      }
+      const next = useUiStore.getState().toggleInspector();
+      showToast(next ? '已展开检查器' : '已收起检查器');
+      return;
+    }
+    useUiStore.getState().toggleInspector();
+    showToast('经典布局不显示检查器（已保存 Omni 检查器偏好）');
   }, [isOmni, showToast]);
 
   const commandActionContext: CommandActionContext = {
@@ -1971,7 +2061,19 @@ export default function App() {
       } else if (action === 'prev-tab') {
         switchConnTab(-1);
       } else if (action === 'focus-search') {
-        searchInputRef.current?.focus();
+        // Omni: focus the sidebar domain search when visible, otherwise open
+        // the command palette (settings/tool views hide the app sidebar).
+        if (isOmni) {
+          const el = document.querySelector<HTMLInputElement>('[data-testid="omni-domain-search"]');
+          if (el && el.getBoundingClientRect().width > 0) {
+            el.focus();
+            el.select?.();
+          } else {
+            useUiStore.getState().setPaletteOpen(true);
+          }
+        } else {
+          searchInputRef.current?.focus();
+        }
       } else if (action === 'command-palette') {
         useUiStore.getState().setPaletteOpen(true);
       } else if (action === 'new-connection') {
@@ -2261,45 +2363,8 @@ export default function App() {
             {settingsSection === 'appearance' && (
               <div data-settings-panel="appearance">
                 <div className="settings-group">
-                  <div className="settings-group-title">设计主题</div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 16px 8px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary, #A6AAB3)', flex: 1, minWidth: 180 }}>
-                      Atelier 曜石 / 月白置顶；保留原 16 套主题与上传 DESIGN.md / URL 导入。
-                    </span>
-                    <button type="button" data-testid="open-theme-gallery" onClick={() => setShowGallery(true)} title="主题画廊（含上传 DESIGN.md / URL 导入）" style={settingsBtnStyle}>打开主题画廊</button>
-                    <button type="button" data-testid="theme-reset-default" onClick={() => setDesignTheme(null)} title="恢复默认主题（Atelier 曜石）" style={settingsBtnStyle}>恢复默认主题</button>
-                  </div>
-                  <div className="settings-theme-grid" data-testid="settings-theme-grid">
-                    {themeCards.map(card => (
-                      <button
-                        key={card.id}
-                        type="button"
-                        className="settings-theme-card"
-                        data-testid={`settings-theme-${card.id}`}
-                        data-active={card.active ? 'true' : 'false'}
-                        onClick={() => {
-                          const t = availableDesignThemes.find(x => x.id === card.id);
-                          if (t) setDesignTheme(t);
-                        }}
-                        title={card.description}
-                      >
-                        <span style={{ display: 'flex', gap: 4 }}>
-                          {card.swatches.map((c, i) => (
-                            <span key={i} style={{ width: 14, height: 14, borderRadius: 4, backgroundColor: c, border: '1px solid var(--border, #262A33)' }} />
-                          ))}
-                        </span>
-                        <span style={{ fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{card.name}</span>
-                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', display: 'flex', gap: 4 }}>
-                          {card.atelier ? 'Atelier' : card.mode === 'light' ? '浅色' : '深色'}{card.active ? ' · 当前' : ''}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="settings-group">
                   <div className="settings-group-title">界面与布局</div>
-                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="预设 90 / 100 / 110 / 125%，也可使用 −/+ 微调（50–200%）">
+                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="预设 90 / 100 / 125 / 150%，也可使用 −/+ 微调（50–200%）">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       <div className="settings-segmented" role="group" aria-label="界面缩放">
                         {ZOOM_PRESETS.map(v => (
@@ -2358,6 +2423,43 @@ export default function App() {
                       <option value="classic">经典布局</option>
                     </select>
                   </SettingsRow>
+                </div>
+
+                <div className="settings-group">
+                  <div className="settings-group-title">设计主题</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 16px 8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary, #A6AAB3)', flex: 1, minWidth: 180 }}>
+                      Atelier 曜石 / 月白置顶；保留原 16 套主题与上传 DESIGN.md / URL 导入。
+                    </span>
+                    <button type="button" data-testid="open-theme-gallery" onClick={() => setShowGallery(true)} title="主题画廊（含上传 DESIGN.md / URL 导入）" style={settingsBtnStyle}>打开主题画廊</button>
+                    <button type="button" data-testid="theme-reset-default" onClick={() => setDesignTheme(null)} title="恢复默认主题（Atelier 曜石）" style={settingsBtnStyle}>恢复默认主题</button>
+                  </div>
+                  <div className="settings-theme-grid" data-testid="settings-theme-grid">
+                    {themeCards.map(card => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        className="settings-theme-card"
+                        data-testid={`settings-theme-${card.id}`}
+                        data-active={card.active ? 'true' : 'false'}
+                        onClick={() => {
+                          const t = availableDesignThemes.find(x => x.id === card.id);
+                          if (t) setDesignTheme(t);
+                        }}
+                        title={card.description}
+                      >
+                        <span style={{ display: 'flex', gap: 4 }}>
+                          {card.swatches.map((c, i) => (
+                            <span key={i} style={{ width: 14, height: 14, borderRadius: 4, backgroundColor: c, border: '1px solid var(--border, #262A33)' }} />
+                          ))}
+                        </span>
+                        <span style={{ fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{card.name}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', display: 'flex', gap: 4 }}>
+                          {card.atelier ? 'Atelier' : card.mode === 'light' ? '浅色' : '深色'}{card.active ? ' · 当前' : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
             )}
@@ -2469,9 +2571,9 @@ export default function App() {
                       </label>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>主机</span>
-                        <input data-testid="control-host" value={controlCfg.host} onChange={e => setControlCfg({ ...controlCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
+                        <input data-testid="control-host" aria-label="Control API 主机" value={controlCfg.host} onChange={e => setControlCfg({ ...controlCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>端口</span>
-                        <input data-testid="control-port" value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
+                        <input data-testid="control-port" aria-label="Control API 端口" value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
                         <button data-testid="control-save" onClick={saveControlCfg} style={settingsPrimaryBtnStyle}>保存</button>
                         <button data-testid="control-restart" onClick={() => window.electronAPI?.controlApiRestart?.()} style={settingsGhostBtnStyle}>重启服务</button>
                       </div>
@@ -2501,9 +2603,9 @@ export default function App() {
                       </label>
                       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>主机</span>
-                        <input data-testid="mcp-host" disabled={!isElectronShell} value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
+                        <input data-testid="mcp-host" aria-label="MCP Server 主机" disabled={!isElectronShell} value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>端口</span>
-                        <input data-testid="mcp-port" disabled={!isElectronShell} value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
+                        <input data-testid="mcp-port" aria-label="MCP Server 端口" disabled={!isElectronShell} value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
                         <button data-testid="mcp-save" disabled={!isElectronShell} onClick={saveMcpCfg} style={settingsPrimaryBtnStyle}>保存</button>
                         <button data-testid="mcp-restart" disabled={!isElectronShell} onClick={restartMcpCfg} style={settingsGhostBtnStyle}>重启服务</button>
                       </div>
@@ -2991,6 +3093,7 @@ export default function App() {
           {!effectiveSidebarCollapsed && (
           <LibrarySidebar
             mode={isNarrow ? 'expanded' : (sidebarMode === 'icons' ? 'icons' : 'expanded')}
+            homeOverview={isOmni && activeView === 'home'}
             selectedDomain={selectedDomain}
             onSelectDomain={handleSelectDomain}
             connections={savedConns}
@@ -3024,7 +3127,11 @@ export default function App() {
             onOpenIrPage={() => { setLibraryFilter('ir'); goTool('ir'); }}
             onOpenIrLibrary={() => goTool('ir-library')}
             onOpenDevicePage={() => { setLibraryFilter('device'); goTool('device'); }}
-            onOpenFtpPage={() => { setLibraryFilter('ftp'); setActiveTab('ftp'); }}
+            onOpenFtpPage={() => {
+              setLibraryFilter('ftp');
+              setActiveTab('ftp');
+              if (isOmni) setActiveView({ kind: 'tool', id: 'ftp' });
+            }}
             overlay={isNarrow && narrowDrawerOpen}
             platform={caps?.os || window.electronAPI?.platform || ''}
             caps={caps}
@@ -3241,6 +3348,7 @@ export default function App() {
               activeConnTabId={activeConnTabId}
               visibleTabIds={splitActive ? splitPaneKeys : undefined}
               showSerialPresets={!isOmni}
+              onTerminalOutput={markTerminalOutput}
               onTerminalReady={(tabId, connId, connType) => {
                 // Kept for external notification; IPC routing is internal to TerminalPanel
               }}
@@ -3290,7 +3398,7 @@ export default function App() {
           </div>
           <div key="keep-alive-ftp" style={keepAliveStyle(activeTab === 'ftp')}>
             {ftpSessions.length === 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 10, color: colors.textTertiary }}>
+              <div data-testid="ftp-page" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 10, color: colors.textTertiary }}>
                 <Folder size={40} style={{ opacity: 0.3 }} />
                 <div style={{ fontSize: 13 }}>左侧选择已保存的 FTP 连接打开,或点左侧"+"新建 FTP 会话</div>
                 <div style={{ fontSize: 11, opacity: 0.7 }}>可同时打开多个 FTP,标签栏切换(会话标签在顶部)</div>

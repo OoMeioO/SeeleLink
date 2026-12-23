@@ -90,6 +90,7 @@ describe('androidStore USB 连接', () => {
     const s = useAndroidStore.getState();
     expect(s.tabs).toHaveLength(0);
     expect(s.error).toContain('连接失败');
+    expect(s.error).not.toMatch(/连接失败[:：]\s*连接失败/);
     expect(s.manualIp).toBe('192.0.2.1:5555');
     expect(execAdb.mock.calls.some((c) => c[0]?.[0] === 'connect' && c[0]?.[1] === '192.0.2.1:5555')).toBe(true);
   });
