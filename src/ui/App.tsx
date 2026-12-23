@@ -40,13 +40,15 @@ import {
 } from './netSerialLogic';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
-import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities, LayoutPreset } from './types';
+import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities, LayoutPreset, OperationPreset } from './types';
 import {
   DEFAULT_LAYOUT_PRESET,
-  getLayoutPreset,
   normalizeLayoutPreset,
-  setLayoutPreset as persistLayoutPreset,
 } from './store/uiPrefs';
+import { useUiStore } from './store/uiStore';
+import { CommandPalette } from './components/CommandPalette';
+import { ShortcutsSheet } from './components/ShortcutsSheet';
+import type { CommandActionContext, NewConnectionTarget, PaletteTabType } from './commandActions';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
 import { resolveShortcut } from './shortcuts';
 import { getCopyConfigAvailability } from './mcpConfig';
@@ -209,6 +211,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabType>('ssh');
   const [savedConns, setSavedConns] = useState<SavedConn[]>([]);
   const [showModal, setShowModal] = useState(false);
+  const [newConnTab, setNewConnTab] = useState<TabType | null>(null);
   const [form, setForm] = useState({
     name: '', host: '', port: '22', username: '', password: '',
     serialPort: '', baudRate: '115200', url: 'ws://localhost:8080'
@@ -367,20 +370,6 @@ export default function App() {
     (window as any).__seelelink_active_tab_type = activeTab;
   }, [activeTab]);
 
-  // Global keyboard shortcuts for menu actions
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const ctrl = e.ctrlKey || e.metaKey;
-      if (ctrl && e.key === 'n') {
-        if (hasOpenModal()) return; // don't stack dialogs
-        e.preventDefault();
-        setShowModal(true);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   const [windowCaptureMode, setWindowCaptureMode] = useState<'auto' | 'foreground' | 'gdi'>('auto');
 
   // Zoom state (50-200, default 100) — zoom implementation pending
@@ -407,24 +396,24 @@ export default function App() {
   }, [zoom]);
 
   // 布局预设（N0 仅存储与设置项；N1 的 Omni 外壳消费它；默认 Omni，经典布局为回退）
-  const [layoutPreset, setLayoutPresetState] = useState<LayoutPreset>(() => getLayoutPreset());
+  const layoutPreset = useUiStore(s => s.layoutPreset);
+  const setLayoutPresetState = useUiStore(s => s.setLayoutPreset);
+  const paletteOpen = useUiStore(s => s.paletteOpen);
+  const shortcutsOpen = useUiStore(s => s.shortcutsOpen);
+  const recentConnectionIds = useUiStore(s => s.recentConnectionIds);
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.uiGetConfig) return;
     api.uiGetConfig().then(cfg => {
       if (cfg && cfg.layoutPreset != null) {
-        const preset = normalizeLayoutPreset(cfg.layoutPreset);
-        setLayoutPresetState(preset);
-        persistLayoutPreset(preset);
+        setLayoutPresetState(normalizeLayoutPreset(cfg.layoutPreset));
       }
     }).catch(() => {});
-  }, []);
+  }, [setLayoutPresetState]);
   const updateLayoutPreset = useCallback((value: LayoutPreset | string) => {
-    const preset = normalizeLayoutPreset(value);
-    setLayoutPresetState(preset);
-    persistLayoutPreset(preset);
+    const preset = setLayoutPresetState(value);
     window.electronAPI?.uiSetConfig?.({ layoutPreset: preset }).catch(() => {});
-  }, []);
+  }, [setLayoutPresetState]);
 
   // Control API `window:switchTab` → 切换主导航页(之前未订阅,功能失效)
   // 与 irData/配置同款:浏览器模式挂载时 electronAPI 可能未就绪,连接就绪后重挂
@@ -659,6 +648,7 @@ export default function App() {
   const ftpSessions = sessions.filter(s => s.kind === 'ftp');
   const netSerialSessions = sessions.filter(s => s.kind === 'netserial');
   const activeNetSerialSession = netSerialSessions.find(s => s.key === activeKey) || null;
+  const activeSession = sessions.find(s => s.key === activeKey) || null;
   const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
   const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
 
@@ -676,6 +666,7 @@ export default function App() {
 
   // 打开会话(terminal 类型可多开;ftp 同连接去重聚焦)
   const openConnection = useCallback((conn: SavedConn) => {
+    if (conn.id) useUiStore.getState().markConnectionUsed(conn.id);
     if (conn.type === 'ftp') {
       const existing = ftpSessions.find(t => t.conn?.id === conn.id);
       if (existing) { wsActivate(existing.key); return; }
@@ -875,6 +866,179 @@ export default function App() {
     }
     wsClose(sess.key);
   }, [wsClose]);
+
+  // ── N0 命令面板 / 快捷键速查动作上下文 ─────────────────────────────────
+  const nextDesignTheme = (() => {
+    if (!availableDesignThemes.length) return null;
+    const idx = availableDesignThemes.findIndex(t => t.id === designTheme?.id);
+    return availableDesignThemes[(idx + 1) % availableDesignThemes.length] || null;
+  })();
+
+  // 新建连接（N0 简版：按目标协议打开现有 NewConnectionModal；IR/Tailnet/Android 跳到对应页）
+  const openNewConnection = useCallback((target?: NewConnectionTarget) => {
+    if (target === 'ir') {
+      setActiveTab('ir');
+      showToast('已打开 IR 设备页');
+      return;
+    }
+    if (target === 'netserial') {
+      setActiveTab('netserial');
+      showToast('已打开 Tailnet 串口页');
+      return;
+    }
+    if (target === 'android') {
+      setActiveTab('android');
+      showToast('已打开 Android 设备页');
+      return;
+    }
+    let tab: TabType;
+    if (target === 'shell') {
+      tab = caps?.features?.powershell ? 'powershell' : 'cmd';
+    } else if (target === 'ssh' || target === 'serial' || target === 'ftp' || target === 'websocket') {
+      tab = target;
+    } else {
+      tab = (['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'ftp'] as TabType[]).includes(activeTab)
+        ? activeTab
+        : 'ssh';
+    }
+    setNewConnTab(tab);
+    setShowModal(true);
+  }, [activeTab, caps?.features?.powershell, showToast]);
+
+  const switchThemeFromPalette = useCallback(() => {
+    const next = nextDesignTheme;
+    if (!next) {
+      showToast('没有可切换的主题');
+      return;
+    }
+    setDesignTheme(next);
+    showToast(`已切换主题：${next.name}`);
+  }, [nextDesignTheme, setDesignTheme, showToast]);
+
+  const switchLayoutFromPalette = useCallback((preset?: LayoutPreset) => {
+    const target = preset || (layoutPreset === 'classic' ? 'omni' : 'classic');
+    updateLayoutPreset(target);
+    showToast(`已切换布局预设：${target === 'classic' ? '经典' : 'Omni'}（N1 接入后生效）`);
+  }, [layoutPreset, updateLayoutPreset, showToast]);
+
+  const disconnectActiveSession = useCallback(() => {
+    if (!activeSession) {
+      showToast('没有活动的会话');
+      return;
+    }
+    closeGlobalSession(activeSession);
+    showToast(`已断开：${activeSession.title}`);
+  }, [activeSession, closeGlobalSession, showToast]);
+
+  const reconnectActiveSession = useCallback(() => {
+    if (!activeSession) {
+      showToast('没有活动的会话');
+      return;
+    }
+    if (activeSession.kind === 'netserial') {
+      showToast('Tailnet 串口请在状态栏使用重连开关或等待自动重连');
+      return;
+    }
+    const reconnectable = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'ftp'];
+    if (activeSession.conn && reconnectable.includes(activeSession.kind)) {
+      const kind = activeSession.kind;
+      const conn = activeSession.conn;
+      const title = activeSession.title;
+      wsClose(activeSession.key);
+      const connId = `${kind === 'ftp' ? 'ftpsess' : 'tab'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      wsOpen({ kind, connId, title, conn });
+      showToast(`正在重新连接：${title}`);
+      return;
+    }
+    showToast('当前会话不支持重连');
+  }, [activeSession, wsClose, wsOpen, showToast]);
+
+  const copySshCommandFromPalette = useCallback(async () => {
+    if (!activeSession || activeSession.kind !== 'ssh' || !activeSession.conn) {
+      showToast('当前没有活动的 SSH 会话');
+      return;
+    }
+    const conn = activeSession.conn;
+    const hostPart = conn.host || '';
+    const userPart = conn.username ? `${conn.username}@` : '';
+    const portPart = conn.port && conn.port !== '22' ? ` -p ${conn.port}` : '';
+    const cmd = `ssh ${userPart}${hostPart}${portPart}`.trim();
+    try {
+      await navigator.clipboard.writeText(cmd);
+      showToast(`已复制 SSH 命令：${cmd}`);
+    } catch {
+      showToast('复制失败：无法写入剪贴板');
+    }
+  }, [activeSession, showToast]);
+
+  const openInSplitPlaceholder = useCallback(() => {
+    showToast('分屏将在后续版本提供（N2）');
+  }, [showToast]);
+
+  const pairNetSerialFromPalette = useCallback(() => {
+    setActiveTab('netserial');
+    void useNetSerialStore.getState().runDiscover();
+    showToast('已打开 Tailnet 串口配对页');
+  }, [showToast]);
+
+  const scanAndroidFromPalette = useCallback(() => {
+    setActiveTab('android');
+    void useAndroidStore.getState().scanDevices();
+    showToast('正在扫描 Android 设备…');
+  }, [showToast]);
+
+  const refreshAdbStatusFromPalette = useCallback(() => {
+    window.electronAPI?.adbGetStatus?.().then(list => {
+      showToast(`ADB 设备：${Array.isArray(list) ? list.length : 0} 台`);
+    }).catch(() => showToast('无法获取 ADB 状态'));
+  }, [showToast]);
+
+  const toggleInspectorFromPalette = useCallback(() => {
+    const next = useUiStore.getState().toggleInspector();
+    showToast(`检查器：${next ? '开' : '关'}（N1/N2 接入占位）`);
+  }, [showToast]);
+
+  const commandActionContext: CommandActionContext = {
+    platform: caps?.os || window.electronAPI?.platform || '',
+    hasActiveSession: !!activeSession,
+    activeSessionKind: activeSession?.kind || null,
+    currentThemeId: designTheme?.id || null,
+    currentThemeName: designTheme?.name || '默认',
+    nextThemeName: nextDesignTheme?.name,
+    currentLayout: layoutPreset,
+    openSettings: () => setActiveTab('settings'),
+    openShortcuts: () => {
+      useUiStore.getState().setPaletteOpen(false);
+      useUiStore.getState().setShortcutsOpen(true);
+    },
+    switchTheme: () => switchThemeFromPalette(),
+    switchLayout: (preset) => switchLayoutFromPalette(preset),
+    newConnection: (target) => openNewConnection(target),
+    disconnectActive: () => disconnectActiveSession(),
+    reconnectActive: () => reconnectActiveSession(),
+    copySshCommand: () => { void copySshCommandFromPalette(); },
+    openInSplit: () => openInSplitPlaceholder(),
+    switchTab: (tab: PaletteTabType) => setActiveTab(tab as TabType),
+    openPresets: () => setActiveTab('presets'),
+    openLogs: () => setActiveTab('logs'),
+    pairNetSerial: () => pairNetSerialFromPalette(),
+    scanAndroid: () => scanAndroidFromPalette(),
+    getAdbStatus: () => refreshAdbStatusFromPalette(),
+    toggleInspector: () => toggleInspectorFromPalette(),
+  };
+
+  // 命令面板打开时加载预设列表（工具分组）
+  const [palettePresets, setPalettePresets] = useState<OperationPreset[]>([]);
+  useEffect(() => {
+    if (!paletteOpen) return;
+    const api = window.electronAPI;
+    if (!api?.presetsList) return;
+    let cancelled = false;
+    api.presetsList().then(r => {
+      if (!cancelled) setPalettePresets(r?.presets || []);
+    }).catch(() => { /* ignore */ });
+    return () => { cancelled = true; };
+  }, [paletteOpen]);
 
   // IR 设备 → 打开遥控器会话标签(全局标签栏,kind='ir')
   const openIrSession = useCallback((device: IRDevice) => {
@@ -1086,11 +1250,21 @@ export default function App() {
         switchConnTab(-1);
       } else if (action === 'focus-search') {
         searchInputRef.current?.focus();
+      } else if (action === 'command-palette') {
+        useUiStore.getState().setPaletteOpen(true);
+      } else if (action === 'new-connection') {
+        openNewConnection();
+      } else if (action === 'open-settings') {
+        setActiveTab('settings');
+      } else if (action === 'shortcut-sheet') {
+        useUiStore.getState().setShortcutsOpen(true);
+      } else if (action === 'toggle-inspector') {
+        toggleInspectorFromPalette();
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [activeConnTabId, connTabs, closeTab, caps?.os]);
+  }, [activeConnTabId, connTabs, closeTab, caps?.os, openNewConnection, toggleInspectorFromPalette]);
 
   // ── 文件拖放: 拖到输入框/文本域 → 插入本地路径;拖到终端 → 粘贴路径 ──
   useEffect(() => {
@@ -1758,7 +1932,7 @@ export default function App() {
             <button role="menuitem" aria-haspopup="true" aria-expanded={fileMenuOpen ? "true" : "false"} style={{ ...styles.menuItem, backgroundColor: fileMenuOpen ? colors.bgHover : 'transparent' }} onClick={(e) => { e.stopPropagation(); setFileMenuOpen(!fileMenuOpen); setEditMenuOpen(false); setViewMenuOpen(false); setHelpMenuOpen(false); }}>File</button>
             {fileMenuOpen && (
               <div role="menu" style={{ position: 'absolute', top: '100%', left: 0, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 6, padding: 4, minWidth: 200, zIndex: 1000, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
-                <MenuButton label="New Connection" shortcut="Ctrl+N" icon={<Plus size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setShowModal(true); setFileMenuOpen(false); }} />
+                <MenuButton label="New Connection" shortcut="Ctrl+N" icon={<Plus size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { openNewConnection(); setFileMenuOpen(false); }} />
                 <MenuButton label="Import Connections..." icon={<Folder size={14} style={{ verticalAlign: 'middle' }} />} onClick={() => { setFileMenuOpen(false); fileInputRef.current?.click(); }} />
                 <MenuButton label="Export Connections..." icon={<FileText size={14} style={{ verticalAlign: 'middle' }} />} onClick={exportConnections} />
                 <div style={{ height: 1, backgroundColor: colors.border, margin: '4px 0' }} />
@@ -2188,7 +2362,7 @@ export default function App() {
       {/* Modal */}
       {showModal && (
         <NewConnectionModal
-          activeTab={activeTab}
+          activeTab={newConnTab ?? activeTab}
           form={form}
           availableComPorts={availableComPorts}
           setAvailableComPorts={setAvailableComPorts}
@@ -2197,11 +2371,49 @@ export default function App() {
             await window.electronAPI.saveConnection(conn);
             setSavedConns(prev => [...prev, conn]);
             setShowModal(false);
+            setNewConnTab(null);
             setForm({ name: '', host: '', port: '22', username: '', password: '', serialPort: '', baudRate: '115200', url: 'ws://localhost:8080' });
           }}
-          onClose={() => setShowModal(false)}
+          onClose={() => { setShowModal(false); setNewConnTab(null); }}
         />
       )}
+
+      {/* N0 命令面板（⌘K）与快捷键速查（⌘/） */}
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => useUiStore.getState().setPaletteOpen(false)}
+        connections={savedConns}
+        sessions={sessions}
+        activeKey={activeKey}
+        recentConnectionIds={recentConnectionIds}
+        favoriteConnectionIds={[]}
+        presets={palettePresets}
+        actionContext={commandActionContext}
+        platform={caps?.os || window.electronAPI?.platform || ''}
+        themeName={designTheme?.name}
+        nextThemeName={nextDesignTheme?.name}
+        layoutPreset={layoutPreset}
+        onOpenConnection={(conn) => {
+          openConnection(conn);
+          showToast(`已打开连接：${conn.name}`);
+        }}
+        onActivateSession={(sess) => {
+          activateSession(sess);
+          showToast(`已切换到会话：${sess.title}`);
+        }}
+        onRunPreset={(preset) => {
+          setActiveTab('presets');
+          showToast(`已打开预设：${preset.name}`);
+        }}
+        onOpenInSplit={() => {
+          openInSplitPlaceholder();
+        }}
+      />
+      <ShortcutsSheet
+        open={shortcutsOpen}
+        onClose={() => useUiStore.getState().setShortcutsOpen(false)}
+        platform={caps?.os || window.electronAPI?.platform || ''}
+      />
     </div>
   );
 }

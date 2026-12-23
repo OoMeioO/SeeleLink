@@ -23,11 +23,19 @@
 
 export type ShortcutPlatform = 'darwin' | 'win32' | 'linux' | string;
 
+export type GlobalShortcutAction =
+  | 'command-palette'
+  | 'new-connection'
+  | 'open-settings'
+  | 'shortcut-sheet'
+  | 'toggle-inspector';
+
 export type ShortcutAction =
   | 'close-tab'
   | 'next-tab'
   | 'prev-tab'
   | 'focus-search'
+  | GlobalShortcutAction
   | null;
 
 export interface ShortcutInput {
@@ -67,6 +75,18 @@ export function resolveShortcut(input: ShortcutInput): ShortcutAction {
   const key = (input.key || '').toLowerCase();
   const isMac = platform === 'darwin';
 
+  // Global command shortcuts (N0): work from any page, including the terminal.
+  // macOS accepts Cmd (and Ctrl as a compatibility alias); Windows/Linux use Ctrl
+  // only and never steal Win/Super combinations.
+  const primaryModifier = isMac ? (metaKey || ctrlKey) : (ctrlKey && !metaKey);
+  if (primaryModifier && !shiftKey) {
+    if (key === 'k') return 'command-palette';
+    if (key === 'n') return 'new-connection';
+    if (key === ',') return 'open-settings';
+    if (key === '/') return 'shortcut-sheet';
+    if (key === 'i') return 'toggle-inspector';
+  }
+
   // Tab cycling: capture-phase handler, so it works even when xterm has focus.
   // Deliberately Ctrl-only: Cmd+Tab is the macOS application switcher.
   if (ctrlKey && !metaKey && key === 'tab') {
@@ -101,4 +121,46 @@ export function resolveShortcut(input: ShortcutInput): ShortcutAction {
   // Inside the terminal it is readline delete-word and must reach the shell.
   if (inTerminal) return null;
   return hasActiveTab ? 'close-tab' : null;
+}
+
+// ── Shortcut labels & reference sheet (⌘/) ───────────────────────────────────
+
+/** Human-readable key combo for the active platform (for palette rows & sheets). */
+export function getShortcutLabel(action: GlobalShortcutAction | 'close-tab' | 'next-tab' | 'prev-tab' | 'focus-search', platform: ShortcutPlatform): string {
+  const isMac = platform === 'darwin';
+  switch (action) {
+    case 'command-palette': return isMac ? '⌘K' : 'Ctrl+K';
+    case 'new-connection': return isMac ? '⌘N' : 'Ctrl+N';
+    case 'open-settings': return isMac ? '⌘,' : 'Ctrl+,';
+    case 'shortcut-sheet': return isMac ? '⌘/' : 'Ctrl+/';
+    case 'toggle-inspector': return isMac ? '⌘I' : 'Ctrl+I';
+    case 'close-tab': return isMac ? '⌘W' : 'Ctrl+W';
+    case 'next-tab': return 'Ctrl+Tab';
+    case 'prev-tab': return 'Ctrl+Shift+Tab';
+    case 'focus-search': return isMac ? '⌘F' : 'Ctrl+F';
+  }
+}
+
+export interface ShortcutReferenceItem {
+  /** `KeyboardEvent.key`-style action identifier. */
+  action: GlobalShortcutAction | 'close-tab' | 'next-tab' | 'prev-tab' | 'focus-search';
+  keys: string;
+  label: string;
+  note?: string;
+}
+
+/** Platform-aware shortcut cheat sheet rendered by the ⌘/ panel. */
+export function shortcutReference(platform: ShortcutPlatform): ShortcutReferenceItem[] {
+  const isMac = platform === 'darwin';
+  return [
+    { action: 'command-palette', keys: getShortcutLabel('command-palette', platform), label: '打开命令面板' },
+    { action: 'new-connection', keys: getShortcutLabel('new-connection', platform), label: '新建连接' },
+    { action: 'open-settings', keys: getShortcutLabel('open-settings', platform), label: '打开设置' },
+    { action: 'shortcut-sheet', keys: getShortcutLabel('shortcut-sheet', platform), label: '快捷键速查' },
+    { action: 'toggle-inspector', keys: getShortcutLabel('toggle-inspector', platform), label: '切换检查器', note: '占位，N1/N2 接入' },
+    { action: 'close-tab', keys: getShortcutLabel('close-tab', platform), label: '关闭当前会话 / 标签', note: isMac ? '终端内同样生效' : '终端内使用 Ctrl+Shift+W' },
+    { action: 'next-tab', keys: getShortcutLabel('next-tab', platform), label: '下一个会话' },
+    { action: 'prev-tab', keys: getShortcutLabel('prev-tab', platform), label: '上一个会话' },
+    { action: 'focus-search', keys: getShortcutLabel('focus-search', platform), label: '聚焦当前视图搜索', note: '终端内保留给终端' },
+  ];
 }

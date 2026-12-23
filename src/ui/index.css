@@ -283,6 +283,7 @@ textarea:hover:not(:focus):not(:disabled) {
 .pbadge--netserial { color: var(--badge-netserial, #BB9AF7); background: var(--badge-netserial-bg, #BB9AF724); }
 .pbadge--android { color: var(--badge-android, #9ECE6A); background: var(--badge-android-bg, #9ECE6A24); }
 .pbadge--ftp { color: var(--badge-ftp, #7DCFFF); background: var(--badge-ftp-bg, #7DCFFF24); }
+.pbadge--websocket { color: var(--badge-ftp, #7DCFFF); background: var(--badge-ftp-bg, #7DCFFF24); }
 .pbadge--ir { color: var(--badge-ir, #F07178); background: var(--badge-ir-bg, #F0717824); }
 .pbadge--device { color: var(--badge-device, #A6AAB3); background: var(--badge-device-bg, #A6AAB324); }
 
