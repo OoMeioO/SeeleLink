@@ -163,6 +163,11 @@ function wsInvoke(port, token, action, data = {}) {
     '  startup:',
     '    autoLaunch: false',
     '    launchHidden: false',
+    // The existing follow-up assertions target the classic protocol-tab shell
+    // (data-nav-tab / classic sidebar list). N1 defaults new installs to Omni,
+    // so opt this isolated run into the classic layout explicitly.
+    '  ui:',
+    '    layoutPreset: classic',
     '',
   ].join('\n'));
 
