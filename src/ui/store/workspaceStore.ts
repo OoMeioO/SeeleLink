@@ -7,6 +7,19 @@
  */
 import { create } from 'zustand';
 import type { SavedConn } from '../types.js';
+import {
+  normalizeConnectionMeta,
+  normalizeMetaEntry,
+  loadConnectionMeta,
+  saveConnectionMeta,
+  loadConnectionGroups,
+  saveConnectionGroups,
+  createConnectionGroup,
+  type ConnectionMeta,
+  type ConnectionGroup,
+} from './connectionMeta.js';
+
+export type { ConnectionMeta, ConnectionGroup } from './connectionMeta.js';
 
 export type SessionKind = 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket' | 'ftp' | 'android' | 'ir' | 'device';
 
@@ -23,8 +36,12 @@ export interface WorkSession {
 interface WorkspaceState {
   sessions: WorkSession[];
   activeKey: string | null;
-  /** 打开(去重:同 key 已存在则聚焦)+ 激活 */
-  open: (s: Omit<WorkSession, 'key'> & { key?: string }) => void;
+  /** N1 connection library metadata keyed by SavedConn.id (additive). */
+  connectionMeta: Record<string, ConnectionMeta>;
+  /** N1 library groups (ordered). */
+  groups: ConnectionGroup[];
+  /** 打开(去重:同 key 已存在则聚焦)+ 激活;返回会话 key */
+  open: (s: Omit<WorkSession, 'key'> & { key?: string }) => string;
   activate: (key: string) => void;
   /** 关闭并断开后端(按 kind 分派) */
   close: (key: string) => void;
@@ -34,6 +51,15 @@ interface WorkspaceState {
   syncAndroid: (items: { key: string; connId: string; deviceId: string }[]) => void;
   /** 镜像同步(device 会话来自 DeviceContext.openTabs) */
   syncDevices: (items: { key: string; connId: string; title: string }[]) => void;
+  // ── N1 connection library metadata actions ─────────────────────────────
+  /** Merge SavedConn legacy fields + current meta into connectionMeta (no loss). */
+  hydrateConnectionMeta: (conns: SavedConn[]) => void;
+  setFavorite: (connId: string, favorite: boolean) => void;
+  setConnectionGroup: (connId: string, groupId: string | null) => void;
+  touchConnection: (connId: string, at?: number) => void;
+  addGroup: (name: string) => ConnectionGroup;
+  removeGroup: (groupId: string) => void;
+  setGroups: (groups: ConnectionGroup[]) => void;
 }
 
 function backendDisconnect(s: WorkSession) {
@@ -72,14 +98,19 @@ function syncWindowBridge(sessions: WorkSession[], activeKey: string | null) {
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sessions: [],
   activeKey: null,
+  connectionMeta: loadConnectionMeta(),
+  groups: loadConnectionGroups(),
 
-  open: (input) => set((state) => {
+  open: (input) => {
     const key = input.key || (`${input.kind}-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 5)}`);
-    const exists = state.sessions.find(s => s.key === key);
-    const sessions = exists ? state.sessions : [...state.sessions, { ...input, key } as WorkSession];
-    syncWindowBridge(sessions, key);
-    return { sessions, activeKey: key };
-  }),
+    set((state) => {
+      const exists = state.sessions.find(s => s.key === key);
+      const sessions = exists ? state.sessions : [...state.sessions, { ...input, key } as WorkSession];
+      syncWindowBridge(sessions, key);
+      return { sessions, activeKey: key };
+    });
+    return key;
+  },
 
   activate: (key) => set((state) => {
     syncWindowBridge(state.sessions, key);
@@ -136,4 +167,82 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     syncWindowBridge(sessions, activeKey);
     return { sessions, activeKey };
   }),
+
+  hydrateConnectionMeta: (conns) => set((state) => {
+    const connectionMeta = normalizeConnectionMeta(conns, state.connectionMeta);
+    saveConnectionMeta(connectionMeta);
+    return { connectionMeta };
+  }),
+
+  setFavorite: (connId, favorite) => set((state) => {
+    if (!connId) return state;
+    const prev = state.connectionMeta[connId] || normalizeMetaEntry(null);
+    const connectionMeta = { ...state.connectionMeta, [connId]: { ...prev, favorite: !!favorite } };
+    saveConnectionMeta(connectionMeta);
+    return { connectionMeta };
+  }),
+
+  setConnectionGroup: (connId, groupId) => set((state) => {
+    if (!connId) return state;
+    const prev = state.connectionMeta[connId] || normalizeMetaEntry(null);
+    const connectionMeta = { ...state.connectionMeta, [connId]: { ...prev, groupId: groupId || null } };
+    saveConnectionMeta(connectionMeta);
+    return { connectionMeta };
+  }),
+
+  touchConnection: (connId, at) => set((state) => {
+    if (!connId) return state;
+    const prev = state.connectionMeta[connId] || normalizeMetaEntry(null);
+    const connectionMeta = {
+      ...state.connectionMeta,
+      [connId]: { ...prev, lastUsedAt: typeof at === 'number' && Number.isFinite(at) ? at : Date.now() },
+    };
+    saveConnectionMeta(connectionMeta);
+    return { connectionMeta };
+  }),
+
+  addGroup: (name) => {
+    const existing = get().groups;
+    const created = createConnectionGroup(name, existing);
+    if (!created.id) return created;
+    const groups = [...existing, created];
+    saveConnectionGroups(groups);
+    set({ groups });
+    return created;
+  },
+
+  removeGroup: (groupId) => set((state) => {
+    const groups = state.groups.filter((g) => g.id !== groupId);
+    saveConnectionGroups(groups);
+    let changed = false;
+    const connectionMeta: Record<string, ConnectionMeta> = {};
+    for (const [id, entry] of Object.entries(state.connectionMeta)) {
+      if (entry.groupId === groupId) {
+        connectionMeta[id] = { ...entry, groupId: null };
+        changed = true;
+      } else {
+        connectionMeta[id] = entry;
+      }
+    }
+    if (changed) saveConnectionMeta(connectionMeta);
+    return changed ? { groups, connectionMeta } : { groups };
+  }),
+
+  setGroups: (groups) => {
+    const clean = (Array.isArray(groups) ? groups : [])
+      .filter((g) => g && typeof g.id === 'string' && typeof g.name === 'string')
+      .map((g) => ({ id: g.id, name: g.name }));
+    saveConnectionGroups(clean);
+    set({ groups: clean });
+  },
 }));
+
+/** Test helper: reset transient workspace state between unit tests. */
+export function resetWorkspaceStoreForTests(): void {
+  useWorkspaceStore.setState({
+    sessions: [],
+    activeKey: null,
+    connectionMeta: {},
+    groups: [],
+  });
+}

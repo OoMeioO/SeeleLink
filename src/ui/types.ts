@@ -15,6 +15,24 @@ export interface ComPortInfo {
 /** Layout preset: Omni (default, N1+) or Classic (existing protocol-tab layout). */
 export type LayoutPreset = 'omni' | 'classic';
 
+/** Omni tool/library views (additive; `ir-library` is the IR data management view). */
+export type OmniToolId =
+  | 'presets' | 'logs' | 'ir-library' | 'adb-bridge' | 'settings'
+  | 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket'
+  | 'android' | 'ftp' | 'device' | 'ir';
+
+/** Active view in the Omni shell (uiStore.activeView). */
+export type OmniActiveView =
+  | 'home'
+  | { kind: 'session'; key: string }
+  | { kind: 'tool'; id: OmniToolId };
+
+/** Connection library filter (N1 LibrarySidebar). */
+export type LibraryFilter =
+  | 'all' | 'favorite' | 'recent'
+  | 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket'
+  | 'android' | 'ftp' | 'device' | 'ir';
+
 /** UI preferences persisted to config.yaml (settings.ui) with localStorage fallback. */
 export interface UiConfig {
   zoom?: number | null;
@@ -114,6 +132,13 @@ export interface SavedConn {
   serialPort?: string;
   baudRate?: string;
   url?: string;
+  // ── N1 connection library metadata (optional, additive) ──────────────
+  /** Pinned to the 收藏 section of the unified connection library. */
+  favorite?: boolean;
+  /** Group id in the unified library (null/undefined = 未分组). */
+  groupId?: string | null;
+  /** Last opened timestamp (ms since epoch) for 最近 sorting. */
+  lastUsedAt?: number;
   // ── Tailnet network serial session (in-memory workspace session only) ──
   /** Network serial transport: raw TCP or SeeleLink Device Agent. */
   serialTransport?: SerialTransportKind;

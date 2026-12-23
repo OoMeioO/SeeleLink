@@ -14,7 +14,7 @@
  *  - seelelink-recent-connections
  */
 import { create } from 'zustand';
-import type { LayoutPreset } from '../types';
+import type { LayoutPreset, OmniActiveView } from '../types';
 import {
   getLayoutPreset,
   normalizeLayoutPreset,
@@ -24,6 +24,7 @@ import {
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'seelelink-sidebar-collapsed';
 export const INSPECTOR_OPEN_STORAGE_KEY = 'seelelink-inspector-open';
 export const RECENT_CONNECTIONS_STORAGE_KEY = 'seelelink-recent-connections';
+export const SPLIT_LAYOUT_STORAGE_KEY = 'seelelink-split-layout';
 export const MAX_RECENT_CONNECTIONS = 8;
 
 function readStoredBool(key: string, fallback: boolean): boolean {
@@ -70,6 +71,33 @@ function writeRecentConnections(ids: string[]): void {
   }
 }
 
+function readSplitLayout(): string[] | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SPLIT_LAYOUT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const keys = parsed.filter((k): k is string => typeof k === 'string' && k.length > 0);
+    return keys.length > 0 ? keys : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSplitLayout(keys: string[] | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (!keys || keys.length === 0) {
+      localStorage.removeItem(SPLIT_LAYOUT_STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(SPLIT_LAYOUT_STORAGE_KEY, JSON.stringify(keys));
+  } catch {
+    /* ignore quota/security errors */
+  }
+}
+
 export interface UiState {
   /** Command palette (⌘K) visibility. */
   paletteOpen: boolean;
@@ -83,7 +111,17 @@ export interface UiState {
   layoutPreset: LayoutPreset;
   /** Recently opened connection ids, most recent first. */
   recentConnectionIds: string[];
+  /** Omni active view: home / a session / a tool-library view. */
+  activeView: OmniActiveView;
+  /** Unread markers keyed by session key (cleared when a session is activated). */
+  unread: Record<string, boolean>;
+  /** N2 split-pane session keys (1–3 panes; null = single pane). */
+  splitLayout: string[] | null;
 
+  setActiveView: (view: OmniActiveView) => void;
+  setUnread: (sessionKey: string, unread: boolean) => void;
+  clearUnread: (sessionKey: string) => void;
+  setSplitLayout: (keys: string[] | null) => void;
   setPaletteOpen: (open: boolean) => void;
   togglePalette: () => void;
   setShortcutsOpen: (open: boolean) => void;
@@ -107,6 +145,33 @@ export const useUiStore = create<UiState>((set, get) => ({
   sidebarCollapsed: readStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, false),
   layoutPreset: getLayoutPreset(),
   recentConnectionIds: readRecentConnections(),
+  activeView: 'home',
+  unread: {},
+  splitLayout: readSplitLayout(),
+
+  setActiveView: (view) => set({ activeView: view }),
+  setUnread: (sessionKey, unread) => set((state) => {
+    if (!sessionKey) return state;
+    if (!unread) {
+      if (!state.unread[sessionKey]) return state;
+      const next = { ...state.unread };
+      delete next[sessionKey];
+      return { unread: next };
+    }
+    return { unread: { ...state.unread, [sessionKey]: true } };
+  }),
+  clearUnread: (sessionKey) => set((state) => {
+    if (!sessionKey || !state.unread[sessionKey]) return state;
+    const next = { ...state.unread };
+    delete next[sessionKey];
+    return { unread: next };
+  }),
+  setSplitLayout: (keys) => {
+    const clean = Array.isArray(keys) ? keys.filter((k) => typeof k === 'string' && k.length > 0) : null;
+    const value = clean && clean.length > 0 ? clean : null;
+    writeSplitLayout(value);
+    set({ splitLayout: value });
+  },
 
   setPaletteOpen: (open) => set({ paletteOpen: open }),
   togglePalette: () => set((state) => ({ paletteOpen: !state.paletteOpen })),
@@ -166,5 +231,8 @@ export function resetUiStoreForTests(): void {
     sidebarCollapsed: false,
     layoutPreset: 'omni',
     recentConnectionIds: [],
+    activeView: 'home',
+    unread: {},
+    splitLayout: null,
   });
 }
