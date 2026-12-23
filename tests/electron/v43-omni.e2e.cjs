@@ -66,6 +66,8 @@ function record(id, title, status, expected, actual) {
       args: [
         `--user-data-dir=${path.join(home, 'electron-user-data')}`,
         '--hidden',
+        '--use-mock-keychain',
+        '--password-store=basic',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows',
@@ -87,6 +89,15 @@ function record(id, title, status, expected, actual) {
       try {
         await win.screenshot({ path: path.join(EVIDENCE_DIR, name), fullPage: false });
       } catch (e) { console.log('screenshot failed', name, e.message); }
+    };
+    const openPalette = async (query = '') => {
+      await win.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+      await win.locator('[data-command-palette]').waitFor({ state: 'visible', timeout: 8000 });
+      await win.waitForTimeout(180);
+      if (query) {
+        await win.locator('[data-palette-input]').fill(query);
+        await win.waitForTimeout(220);
+      }
     };
 
     // ── 1. Global bar: 5 controls, no layout/theme/service/adb ────────────
@@ -289,6 +300,71 @@ function record(id, title, status, expected, actual) {
     }));
     record('OMNI-HOME-BACK', 'Clicking the global-bar view name returns to Home', backHome.home && backHome.viewName === '连接库' && backHome.sidebar ? 'PASS' : 'FAIL',
       { home: true, viewName: '连接库', sidebar: true }, backHome);
+
+    // ── 9a. ⌘K direct entries: IR 指令库 + ADB Bridge (HIGH-01 / MED-01) ──
+    await openPalette('IR 指令库');
+    const irDirectRows = await win.evaluate(() => [...document.querySelectorAll('[data-palette-row]')].map(e => ({
+      id: e.getAttribute('data-palette-row'),
+      text: e.innerText.slice(0, 240),
+    })));
+    await win.locator('[data-palette-row="action:ui:openIrLibrary"]').click();
+    await win.locator('[data-testid="settings-tool-panel-ir-library"]').waitFor({ state: 'visible', timeout: 8000 });
+    const irDirectResult = await win.evaluate(() => ({
+      settings: !!document.querySelector('[data-testid="settings-page"]'),
+      irLibraryPanel: !!document.querySelector('[data-testid="settings-tool-panel-ir-library"]'),
+      irPage: !!document.querySelector('[data-testid="settings-tool-panel-ir-library"] [data-testid="ir-page"]'),
+      activeTab: window.__seelelink_active_tab_type || null,
+      irTab: document.querySelector('[data-testid="settings-ir-tab-commands"]')?.getAttribute('data-active'),
+    }));
+    record('OMNI-PALETTE-IR-LIBRARY', '⌘K main search reaches Settings → Tools → IR 指令库 in one step',
+      irDirectRows.some(r => /ir-library/i.test(r.id || '')) && irDirectResult.settings && irDirectResult.irLibraryPanel && irDirectResult.irPage && irDirectResult.activeTab === 'settings' && irDirectResult.irTab === 'true' ? 'PASS' : 'FAIL',
+      { row: 'action:ui:openIrLibrary / page:ir-library', settings: true, irLibraryPanel: true, activeTab: 'settings' },
+      { irDirectRows, irDirectResult });
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(350);
+
+    await openPalette('ADB Bridge');
+    const adbDirectRows = await win.evaluate(() => [...document.querySelectorAll('[data-palette-row]')].map(e => ({
+      id: e.getAttribute('data-palette-row'),
+      text: e.innerText.slice(0, 240),
+    })));
+    await win.locator('[data-palette-row="action:ui:openAdbBridge"]').click();
+    await win.locator('[data-testid="service-card-adb-bridge"]').waitFor({ state: 'visible', timeout: 8000 });
+    const adbDirectResult = await win.evaluate(() => ({
+      settings: !!document.querySelector('[data-testid="settings-page"]'),
+      adbCard: !!document.querySelector('[data-testid="service-card-adb-bridge"]'),
+      section: document.querySelector('[data-testid^="settings-nav-"][aria-current="page"]')?.getAttribute('data-settings-section') || null,
+      activeTab: window.__seelelink_active_tab_type || null,
+    }));
+    record('OMNI-PALETTE-ADB-BRIDGE', '⌘K main search reaches Settings → Integrations → ADB Bridge in one step',
+      adbDirectRows.some(r => /adb-bridge/i.test(r.id || '')) && adbDirectResult.settings && adbDirectResult.adbCard && adbDirectResult.section === 'integrations' && adbDirectResult.activeTab === 'settings' ? 'PASS' : 'FAIL',
+      { row: 'action:ui:openAdbBridge / page:adb-bridge', settings: true, adbCard: true, section: 'integrations' },
+      { adbDirectRows, adbDirectResult });
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(350);
+
+    await openPalette('切换页面');
+    await win.locator('[data-palette-row="action:window:switchTab"]').click();
+    await win.waitForFunction(() => document.querySelector('[data-command-palette]')?.getAttribute('data-palette-mode') === 'pages', null, { timeout: 4000 });
+    await win.locator('[data-palette-input]').fill('IR 指令库');
+    await win.waitForTimeout(220);
+    const irPageRows = await win.evaluate(() => [...document.querySelectorAll('[data-palette-row]')].map(e => ({
+      id: e.getAttribute('data-palette-row'),
+      text: e.innerText.slice(0, 240),
+    })));
+    await win.locator('[data-palette-row="page:ir-library"]').click();
+    await win.locator('[data-testid="settings-tool-panel-ir-library"]').waitFor({ state: 'visible', timeout: 8000 });
+    const irPagesResult = await win.evaluate(() => ({
+      settings: !!document.querySelector('[data-testid="settings-page"]'),
+      irLibraryPanel: !!document.querySelector('[data-testid="settings-tool-panel-ir-library"]'),
+      activeTab: window.__seelelink_active_tab_type || null,
+    }));
+    record('OMNI-PALETTE-PAGES-IR-LIBRARY', '⌘K pages mode IR 指令库 opens Settings → Tools → IR 指令库',
+      irPageRows.some(r => r.id === 'page:ir-library') && irPagesResult.settings && irPagesResult.irLibraryPanel && irPagesResult.activeTab === 'settings' ? 'PASS' : 'FAIL',
+      { row: 'page:ir-library', settings: true, irLibraryPanel: true },
+      { irPageRows, irPagesResult });
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(350);
 
     // ── 10. Local shell + session tabs + keep-alive + status bar ──────────
     await win.click('[data-testid="domain-rail-terminal"]');

@@ -11,10 +11,14 @@ import type { LayoutPreset } from './types';
 import type { SessionKind } from './store/workspaceStore';
 import type { GlobalShortcutAction, ShortcutPlatform } from './shortcuts';
 
-/** TabType values reachable via `window:switchTab` (kept in sync with App.tsx). */
+/**
+ * TabType values reachable via `window:switchTab` (kept in sync with App.tsx)
+ * plus UI-only tool routes such as `ir-library` (Settings → 工具 → IR 指令库).
+ */
 export type PaletteTabType =
   | 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket'
-  | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings';
+  | 'android' | 'ftp' | 'device' | 'adb-bridge' | 'ir' | 'presets' | 'logs' | 'settings'
+  | 'ir-library';
 
 export type NewConnectionTarget =
   | 'ssh' | 'serial' | 'ftp' | 'websocket' | 'shell'
@@ -22,6 +26,8 @@ export type NewConnectionTarget =
 
 export type CommandActionId =
   | 'ui:openSettings'
+  | 'ui:openIrLibrary'
+  | 'ui:openAdbBridge'
   | 'ui:goHome'
   | 'ui:switchTheme'
   | 'ui:switchLayout'
@@ -63,6 +69,10 @@ export interface CommandActionContext {
   /** v4.3: return to the Home overview (same as clicking the global-bar view name). */
   goHome?: () => void;
   openSettings: () => void;
+  /** v4.3: Settings → 工具 → IR 指令库 (command library / sequences / types). */
+  openIrLibrary: () => void;
+  /** v4.3: Settings → 集成 → ADB Bridge. */
+  openAdbBridge: () => void;
   openShortcuts: () => void;
   switchTheme: (themeId?: string) => void;
   switchLayout: (preset?: LayoutPreset) => void;
@@ -120,6 +130,26 @@ export const COMMAND_ACTIONS: CommandActionDef[] = [
     shortcutAction: 'open-settings',
     contracts: UI_ONLY,
     run: (ctx) => ctx.openSettings(),
+  },
+  {
+    id: 'ui:openIrLibrary',
+    label: '打开 IR 指令库',
+    hint: '设置 → 工具 → IR 指令库（命令库 / 序列 / 类型配置）',
+    section: 'settings',
+    keywords: ['ir', '红外', '指令库', 'ir-library', 'ir library', 'library', '命令库', '序列', '类型配置', '工具', '设置'],
+    icon: 'tv',
+    contracts: UI_ONLY,
+    run: (ctx) => ctx.openIrLibrary(),
+  },
+  {
+    id: 'ui:openAdbBridge',
+    label: '打开 ADB Bridge',
+    hint: '设置 → 集成 → ADB Bridge（ADB 反向隧道）',
+    section: 'settings',
+    keywords: ['adb', 'bridge', 'adb bridge', 'adb-bridge', '反向隧道', '隧道', '端口转发', '集成', '设置', 'android'],
+    icon: 'network',
+    contracts: UI_ONLY,
+    run: (ctx) => ctx.openAdbBridge(),
   },
   {
     id: 'ui:goHome',
@@ -316,7 +346,7 @@ export const COMMAND_ACTIONS: CommandActionDef[] = [
   {
     id: 'ui:newIr',
     label: '新建 IR 设备',
-    hint: '打开 IR 设备页（遥控器 / 指令库）',
+    hint: '打开 IR 设备页（遥控器）',
     section: 'actions',
     keywords: ['ir', '红外', '遥控', '设备'],
     icon: 'tv',

@@ -183,6 +183,8 @@ function wsInvoke(port, token, action, data = {}) {
       args: [
         `--user-data-dir=${path.join(home, 'electron-user-data')}`,
         '--hidden',
+        '--use-mock-keychain',
+        '--password-store=basic',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows',

@@ -450,7 +450,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
         }
       } else {
         await execAdb(['connect', deviceId]);
-        await new Promise(r => setTimeout(r, 1000));
+        // adb connect is synchronous; give the daemon a short beat to update
+        // `adb devices` so failures surface promptly (MED-02 feedback).
+        await new Promise(r => setTimeout(r, 300));
         const output = await execAdb(['devices', '-l']);
         if (!output.includes(deviceId)) {
           throw new Error('连接失败，请确认设备已开启无线ADB');
@@ -498,7 +500,8 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     }
 
     await connect({ id: `${ip}:${port}`, type: 'network', ip, port, status: 'connected' });
-    set({ manualIp: '' });
+    // Keep the typed address on failure so the user can retry; clear on success.
+    if (!get().error) set({ manualIp: '' });
   }
 
   function disconnectTab(tabId: string) {

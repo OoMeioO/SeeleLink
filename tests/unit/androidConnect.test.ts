@@ -74,4 +74,23 @@ describe('androidStore USB 连接', () => {
 
     expect(useAndroidStore.getState().tabs).toHaveLength(1);
   });
+
+  it('手动 IP 连接失败时写入错误并保留输入 (MED-02)', async () => {
+    const execAdb = vi.fn(async (args: string[]) => {
+      if (args[0] === 'connect') return { ok: true, stdout: 'failed to connect\n', stderr: '', code: 0 };
+      if (args[0] === 'devices') return { ok: true, stdout: `List of devices attached\n${USB_ID}\tdevice\n`, stderr: '', code: 0 };
+      return { ok: true, stdout: '', stderr: '', code: 0 };
+    });
+    vi.stubGlobal('window', { electronAPI: { execAdb } });
+    const { useAndroidStore } = await import('../../src/ui/store/androidStore');
+
+    useAndroidStore.getState().setManualIp('192.0.2.1:5555');
+    await useAndroidStore.getState().manualConnect();
+
+    const s = useAndroidStore.getState();
+    expect(s.tabs).toHaveLength(0);
+    expect(s.error).toContain('连接失败');
+    expect(s.manualIp).toBe('192.0.2.1:5555');
+    expect(execAdb.mock.calls.some((c) => c[0]?.[0] === 'connect' && c[0]?.[1] === '192.0.2.1:5555')).toBe(true);
+  });
 });

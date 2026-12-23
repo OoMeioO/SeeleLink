@@ -19,7 +19,7 @@ import {
 } from '../commandActions';
 
 export type PaletteSectionId =
-  | 'recent' | 'favorites' | 'connections' | 'sessions' | 'presets' | 'actions' | 'settings';
+  | 'recent' | 'favorites' | 'connections' | 'sessions' | 'presets' | 'pages' | 'actions' | 'settings';
 
 export type PaletteRowKind = 'connection' | 'session' | 'preset' | 'action' | 'page' | 'hint';
 
@@ -113,7 +113,8 @@ export const PALETTE_PAGES: PalettePageDef[] = [
   { tab: 'ftp', label: 'FTP', hint: 'FTP 文件传输', icon: 'folder', badge: 'ftp' },
   { tab: 'device', label: '设备（局域网 Device Agent）', hint: '局域网设备能力页', icon: 'monitor', badge: 'device' },
   { tab: 'adb-bridge', label: 'ADB Bridge', hint: 'ADB 反向隧道（设置 → 集成）', icon: 'network', badge: 'device' },
-  { tab: 'ir', label: 'IR 红外', hint: 'IR 遥控器与指令库', icon: 'tv', badge: 'ir' },
+  { tab: 'ir', label: 'IR 红外', hint: 'IR 遥控器与设备', icon: 'tv', badge: 'ir' },
+  { tab: 'ir-library', label: 'IR 指令库', hint: 'IR 指令库（设置 → 工具：命令库 / 序列 / 类型配置）', icon: 'tv', badge: 'ir' },
   { tab: 'presets', label: '预设', hint: '操作预设库（设置 → 工具）', icon: 'play' },
   { tab: 'logs', label: '日志会话', hint: '设备 logcat 托管日志（设置 → 工具）', icon: 'file' },
   { tab: 'settings', label: '设置', hint: '外观、集成、工作区与关于', icon: 'settings' },
@@ -417,6 +418,12 @@ export function buildPaletteModel(input: BuildPaletteInput): PaletteModel {
     .filter((row) => matchesQuery(query, row.keywords));
   if (presetRows.length > 0) {
     sections.push({ id: 'presets', title: '预设', rows: presetRows });
+  }
+
+  // v4.3: main search can also jump straight to pages/tools (IR 指令库, ADB Bridge, …).
+  const pageRows = buildPageRows(query);
+  if (pageRows.length > 0) {
+    sections.push({ id: 'pages', title: '页面', rows: pageRows });
   }
 
   const actionRows = actions

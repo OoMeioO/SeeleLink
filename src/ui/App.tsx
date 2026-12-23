@@ -1236,6 +1236,11 @@ export default function App() {
 
   // TabType → 目标（Omni/Classic 双布局，window:switchTab 与命令面板共用）
   const applySwitchTab = useCallback((tab: TabType) => {
+    // v4.3: IR 指令库 lives in Settings → 工具; palette page row routes here.
+    if ((tab as string) === 'ir-library') {
+      goTool('ir-library');
+      return;
+    }
     if (isOmni) {
       const sameKind = SESSION_PAGES.includes(tab)
         ? sessions.filter(s => SESSION_KIND_TO_TAB[s.kind] === tab)
@@ -1265,7 +1270,7 @@ export default function App() {
     }
     const plan = planSwitchTab(tab, { layoutPreset: 'classic' });
     setActiveTab(plan.activeTab);
-  }, [isOmni, sessions, wsActivate, setActiveView]);
+  }, [isOmni, sessions, wsActivate, setActiveView, goTool]);
 
   useEffect(() => {
     applySwitchTabRef.current = applySwitchTab;
@@ -1669,6 +1674,8 @@ export default function App() {
       if (isNarrow) setNarrowDrawerOpen(false);
     },
     openSettings: () => goTool('settings'),
+    openIrLibrary: () => goTool('ir-library'),
+    openAdbBridge: () => applySwitchTab('adb-bridge'),
     openShortcuts: () => {
       useUiStore.getState().setPaletteOpen(false);
       useUiStore.getState().setShortcutsOpen(true);

@@ -758,24 +758,33 @@ export function LibrarySidebar({
             <div data-testid="domain-empty-android" style={emptyLineStyle}>
               <span>{androidError || '未发现设备'}</span>
             </div>
-          ) : androidDevices.map(d => (
-            <button
-              key={d.id}
-              type="button"
-              data-discovery-item={`android:${d.id}`}
-              onClick={() => onConnectAndroid(d)}
-              style={panelRowStyle}
-              title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
-            >
-              <RowIcon icon="smartphone" badge="android" />
-              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
-                <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}
-                </span>
-              </span>
-            </button>
-          ))}
+          ) : (
+            <>
+              {androidError && (
+                <div data-testid="domain-error-android" role="alert" style={panelErrorStyle}>
+                  <span>{androidError}</span>
+                </div>
+              )}
+              {androidDevices.map(d => (
+                <button
+                  key={d.id}
+                  type="button"
+                  data-discovery-item={`android:${d.id}`}
+                  onClick={() => onConnectAndroid(d)}
+                  style={panelRowStyle}
+                  title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
+                >
+                  <RowIcon icon="smartphone" badge="android" />
+                  <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
+                    <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}
+                    </span>
+                  </span>
+                </button>
+              ))}
+            </>
+          )}
           <div style={{ display: 'flex', gap: 4, padding: '6px 12px 2px', alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               type="button"
@@ -1431,6 +1440,18 @@ const emptyLineStyle: React.CSSProperties = {
   alignItems: 'center',
   gap: 6,
   minHeight: 28,
+};
+
+const panelErrorStyle: React.CSSProperties = {
+  margin: '4px 12px 2px',
+  padding: '6px 8px',
+  borderRadius: 6,
+  border: '1px solid var(--error, #E5646A)',
+  backgroundColor: 'rgba(229, 100, 106, 0.12)',
+  color: 'var(--error, #E5646A)',
+  fontSize: 11,
+  lineHeight: 1.4,
+  wordBreak: 'break-word',
 };
 
 const linkRowStyle: React.CSSProperties = {

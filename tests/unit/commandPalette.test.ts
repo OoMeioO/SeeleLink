@@ -45,6 +45,8 @@ function makeContext(overrides: Partial<CommandActionContext> = {}): CommandActi
     currentLayout: 'omni',
     goHome: vi.fn(),
     openSettings: vi.fn(),
+    openIrLibrary: vi.fn(),
+    openAdbBridge: vi.fn(),
     openShortcuts: vi.fn(),
     switchTheme: vi.fn(),
     switchLayout: vi.fn(),
@@ -99,7 +101,8 @@ function makeInput(overrides: Partial<BuildPaletteInput> = {}): BuildPaletteInpu
 
 describe('command action registry', () => {
   const requiredIds: CommandActionId[] = [
-    'ui:openSettings', 'ui:switchTheme', 'ui:switchLayout', 'ui:newConnection',
+    'ui:openSettings', 'ui:openIrLibrary', 'ui:openAdbBridge',
+    'ui:switchTheme', 'ui:switchLayout', 'ui:newConnection',
     'ssh:connect', 'serial:connect', 'netSerial:pair', 'android:scanNetwork',
     'log-session:list', 'presets:list', 'presets:get', 'adb:getStatus',
     'window:switchTab', 'ui:newFtp', 'ui:newIr', 'ui:newWebsocket', 'ui:newShell',
@@ -169,6 +172,8 @@ describe('command action registry', () => {
   it('executes each action against the supplied context', async () => {
     const cases: Array<[CommandActionId, keyof CommandActionContext, unknown[]?]> = [
       ['ui:openSettings', 'openSettings'],
+      ['ui:openIrLibrary', 'openIrLibrary'],
+      ['ui:openAdbBridge', 'openAdbBridge'],
       ['ui:goHome', 'goHome'],
       ['ui:switchTheme', 'switchTheme'],
       ['ui:openShortcuts', 'openShortcuts'],
@@ -271,6 +276,20 @@ describe('command palette model', () => {
     expect(model.selectable.length).toBeGreaterThan(0);
   });
 
+  it('main search reaches IR 指令库 and ADB Bridge in one step (HIGH-01 / MED-01)', () => {
+    const irLibrary = buildPaletteModel(makeInput({ query: 'IR 指令库' }));
+    const irRows = irLibrary.sections.flatMap((s) => s.rows);
+    expect(irRows.some((r) => r.id === 'action:ui:openIrLibrary' && r.actionId === 'ui:openIrLibrary')).toBe(true);
+    expect(irRows.some((r) => r.id === 'page:ir-library' && r.tab === 'ir-library')).toBe(true);
+    // The old "新建 IR 设备" action must no longer claim to be the command library.
+    expect(irRows.some((r) => r.actionId === 'ui:newIr')).toBe(false);
+
+    const adb = buildPaletteModel(makeInput({ query: 'ADB Bridge' }));
+    const adbRows = adb.sections.flatMap((s) => s.rows);
+    expect(adbRows.some((r) => r.id === 'action:ui:openAdbBridge' && r.actionId === 'ui:openAdbBridge')).toBe(true);
+    expect(adbRows.some((r) => r.id === 'page:adb-bridge' && r.tab === 'adb-bridge')).toBe(true);
+  });
+
   it('shows 没有匹配项 + common action suggestions when nothing matches', () => {
     const model = buildPaletteModel(makeInput({ query: 'zzz-no-such-thing' }));
     expect(model.sections).toEqual([]);
@@ -317,6 +336,7 @@ describe('command palette model', () => {
     const tabs = model.selectable.map((r) => r.tab);
     expect(tabs).toEqual(PALETTE_PAGES.map((p) => p.tab));
     expect(tabs).toContain('adb-bridge');
+    expect(tabs).toContain('ir-library');
     expect(tabs).toContain('settings');
     expect(model.selectable.every((r) => r.actionId === 'window:switchTab' && r.kind === 'page')).toBe(true);
   });
@@ -324,6 +344,8 @@ describe('command palette model', () => {
   it('pages mode filters by tab/label/hint', () => {
     const adb = buildPageRows('adb');
     expect(adb.map((r) => r.tab)).toEqual(['adb-bridge']);
+    const irLibrary = buildPageRows('IR 指令库');
+    expect(irLibrary.map((r) => r.tab)).toEqual(['ir-library']);
     const noMatch = buildPaletteModel(makeInput({ pagesMode: true, query: 'zzz' }));
     expect(noMatch.emptyMessage).toBe(NO_MATCH_MESSAGE);
     expect(noMatch.suggestions.length).toBeGreaterThan(0);

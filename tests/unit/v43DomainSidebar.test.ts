@@ -179,4 +179,21 @@ describe('v4.3 static surfaces', () => {
     expect(read('src/ui/components/SessionArea.tsx')).toContain('onOpenIrLibrary={pane.kind === \'ir\' ? onOpenIrLibrary : undefined}');
     expect(app).toContain('onOpenIrLibrary={() => goTool(\'ir-library\')}');
   });
+
+  it('command palette direct entries for IR 指令库 and ADB Bridge are wired to goTool (HIGH-01 / MED-01)', () => {
+    expect(app).toContain("openIrLibrary: () => goTool('ir-library')");
+    expect(app).toContain("openAdbBridge: () => applySwitchTab('adb-bridge')");
+    expect(app).toContain("if ((tab as string) === 'ir-library') {");
+    expect(read('src/ui/commandActions.ts')).toContain("id: 'ui:openIrLibrary'");
+    expect(read('src/ui/commandActions.ts')).toContain("id: 'ui:openAdbBridge'");
+    expect(read('src/ui/components/commandPaletteModel.ts')).toContain("tab: 'ir-library', label: 'IR 指令库'");
+  });
+
+  it('Android panel renders connect errors even when the device list is non-empty (MED-02)', () => {
+    expect(sidebar).toContain('data-testid="domain-empty-android"');
+    expect(sidebar).toContain('data-testid="domain-error-android"');
+    expect(sidebar).toContain('role="alert"');
+    expect(sidebar).toContain('{androidError && (');
+    expect(read('src/ui/store/androidStore.ts')).toContain('if (!get().error) set({ manualIp: \'\' });');
+  });
 });
