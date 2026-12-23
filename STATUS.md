@@ -2,6 +2,7 @@
 
 > 维护者：SeeleLink 项目主 session（lead）。其他 session 只读，有更新请 handoff 给 lead。
 > 最后更新：2026-12-23
+> v4.3 实现：`seelelink-v43 @ c45029c`（基于 `main d0a0a70`），报告 `runs/seelelink-ui-redesign-20261223/v43-implementation-bronya.md`；待 Kiana 隐藏模式 GUI 验收后由 Seele 合并。
 
 ## 项目定位
 
@@ -20,6 +21,7 @@ Electron + React + TypeScript；对外提供 Control API（:9380）、MCP Server
 | 分支（worktree） | 状态 | 提交 | 内容 | 遗留 / 下一步 |
 |---|---|---|---|---|
 | `main`（`/Users/mei/Workspace/projects/SeeleLink`） | 当前唯一 worktree 与唯一本地分支；阶段 0 + 阶段 2 已合并 | `283af3f` | 阶段 0 安全加固 + 阶段 2 tailnet 串口（Device Agent transport / 配对发现 / Tailnet 串口 tab）+ review r2 low fixes + GUI 输入校验与状态栏修复 | 已推 Gitee `origin/main`；GUI 复测 35/35 PASS；待 Owner 验收与发布前矩阵补跑 |
+| `seelelink-v43`（`/Users/mei/orca/workspaces/SeeleLink/seelelink-v43`） | v4.3 Omni 壳实现完成，本机 typecheck/vitest/e2e（hidden）通过；待 Kiana GUI 验收与 Seele 合并 | `c45029c` | Omni v4.3：7 域左栏（展开/仅图标/隐藏）+ 5 控件全局栏 + 首页/会话标签/状态栏精简 + 设置 6 分区（工具/集成收纳）+ 域面板私有工具折叠区 | 未合并 main、未推送、未跑 CI；新增 hidden Omni smoke 21 项 |
 
 **已清理（2026-12-22 晚 ~ 2026-12-23）**：
 
@@ -41,6 +43,19 @@ Electron + React + TypeScript；对外提供 Control API（:9380）、MCP Server
 - `283af3f` 上：Kiana 本地 Electron GUI 复测 **35/35 项 PASS**（首轮 `768148b` 27/29，中危端口校验缺陷与 3 项低危已修复关闭）；报告 `phase2-gui-test-kiana.md` §8，证据 `evidence/phase2-gui-kiana/retest-283af3f/`。低残余：真实 Tailscale/MagicDNS/WireGuard/ACL 与真实 UART 不在范围；Bronya 沙箱内 6 个跨运行时单测因 PTY 资源限制失败，建议在非受限环境另行复跑确认。
 - 独立评审：codex 第二次复测通过（`phase2-review-r2-codex.md`）；Kiro 独立评审通过（`phase2-kiro-review.md`）。
 - **最终结论（2026-12-23 盘点整理）**：阶段 0 + 阶段 2 已合并到 `main @ 283af3f` 并推送 Gitee；GUI 验收复测通过；除发布前平台矩阵与阶段 3 建议外无阻塞缺陷。
+
+## 2026-12-23 v4.3 Omni 壳实现记录
+
+- 分支：`seelelink-v43`（worktree `/Users/mei/orca/workspaces/SeeleLink/seelelink-v43`），基于 `main @ d0a0a70`，实现提交 `c45029c`；未合并 main、未推送、未跑 CI（`.github/workflows-disabled` 未动）。
+- 范围：按 `sidebar-inventory-v4.md`（Owner R-0001 / item 90）与 `optimization-v4.md` §11 实现 P0/P1/P2；经典布局 `data-nav-tab`/旧 DOM 保持不变，`window:switchTab` 全部 `TabType` 在 Omni 下经设置页可达、经典下保持原页。
+- 本机验证（hidden/offscreen，无可见 Electron 窗口）：
+  - `npm run typecheck` 通过。
+  - `npx vitest run`：59 files / 760 passed / 2 skipped。
+  - `npm run build` 通过；`node tests/run-all.cjs --offline` 3/3 passed。
+  - `node tests/electron/followup.e2e.cjs`（`--hidden`）：40 passed / 0 failed / 2 skipped-unverified。
+  - `node tests/electron/v43-omni.e2e.cjs`（`--hidden`，新增）：21 passed / 0 failed。
+- 报告：`/Users/mei/Workspace/team/runs/seelelink-ui-redesign-20261223/v43-implementation-bronya.md`；证据：`.../evidence/v43-bronya/`（5 张截图 + 结果 JSON）。
+- 遗留：ADB Bridge 嵌入沿用现有 `AdbBridgeSettings`（而非 `AdbBridgeToolView`，避免设置内双左栏）；IR 指令库轻入口落在 IR 域面板折叠区 + IR 会话 PaneHeader「更多」；真实 Windows/Linux 与 100/125/150% 缩放走查待 Kiana GUI 验收。
 
 ## 待 Owner 确认 / 决策
 
@@ -73,6 +88,7 @@ Electron + React + TypeScript；对外提供 Control API（:9380）、MCP Server
 run 产物根目录：`/Users/mei/Workspace/team/runs/`
 
 - `/Users/mei/Workspace/team/runs/seelelink-shortcuts-20261220/`
+- `/Users/mei/Workspace/team/runs/seelelink-ui-redesign-20261223/`（含 `v43-implementation-bronya.md`、`evidence/v43-bronya/`）
 - `/Users/mei/Workspace/team/runs/teilnet-check-20261222/`（含 `phase2-gui-test-kiana.md`、`phase2-review-r2-codex.md`、`phase2-kiro-review.md`、`phase0-retest-r7-codex.md`、`teilnet-check-report.md` 等）
 - `/Users/mei/Workspace/team/runs/atelier-feishu-conflict-20261222/`、`/Users/mei/Workspace/team/runs/macey-theme-matrix-20261222/`、`/Users/mei/Workspace/team/runs/workspace-home-audit-20261222/`、`/Users/mei/Workspace/team/runs/agents-workspace-inventory-20261223/`
 
