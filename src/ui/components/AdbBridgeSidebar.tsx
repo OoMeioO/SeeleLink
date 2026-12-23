@@ -33,6 +33,7 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
           <Network size={14} style={{ verticalAlign: 'middle' }} /> ADB Bridge
         </div>
         <button
+          data-testid="adb-bridge-sidebar-new"
           onClick={onAdd}
           style={{
             width: '100%', padding: '7px 12px', background: colors.primary, color: whiteTxt(colors.primary),
@@ -56,6 +57,8 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
             return (
               <div
                 key={t.id}
+                data-testid={`adb-bridge-item-${t.id}`}
+                data-selected={isActive ? 'true' : 'false'}
                 onClick={() => onSelect(t.id)}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 8, margin: '2px 4px',
@@ -78,6 +81,7 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
                   </div>
                 </div>
                 <button
+                  data-testid={`adb-bridge-delete-${t.id}`}
                   aria-label="Delete tunnel"
                   onClick={e => { e.stopPropagation(); onDelete(t.id); }}
                   style={{

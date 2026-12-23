@@ -1,0 +1,132 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Fake adb for hidden interaction tests.
+ *
+ * Env:
+ *   FAKE_ADB_LOG                 append JSON argv per invocation
+ *   FAKE_ADB_CONNECTED_FILE      state file of wirelessly connected addresses
+ *   FAKE_ADB_EMPTY=1             `devices` returns no devices
+ *   FAKE_ADB_DEVICES_FILE        optional file with extra `devices -l` lines
+ *   FAKE_ADB_CONNECT_FAIL=1      every `connect` fails (exit 1)
+ *   FAKE_ADB_FAIL_CONNECT_PATTERN  regex; matching addresses fail to connect
+ *                                (FAKE_ADB_CONNECT_FAIL_PATTERN alias accepted)
+ *   FAKE_ADB_CONNECT_NO_LIST=1   `connect` prints success but does not appear in `devices`
+ *   FAKE_ADB_PNG                 png file returned by `exec-out screencap -p`
+ *   FAKE_ADB_SCREENSHOT_FAIL=1   screencap exits 2
+ */
+
+const fs = require('fs');
+
+const args = process.argv.slice(2);
+try {
+  if (process.env.FAKE_ADB_LOG) fs.appendFileSync(process.env.FAKE_ADB_LOG, JSON.stringify(args) + '\n');
+} catch (e) { /* ignore */ }
+
+const connectedFile = process.env.FAKE_ADB_CONNECTED_FILE || (process.env.FAKE_ADB_LOG ? process.env.FAKE_ADB_LOG + '.connected' : '');
+function readConnected() {
+  if (!connectedFile || !fs.existsSync(connectedFile)) return [];
+  return fs.readFileSync(connectedFile, 'utf8').split('\n').map(s => s.trim()).filter(Boolean);
+}
+function writeConnected(list) {
+  if (!connectedFile) return;
+  try { fs.writeFileSync(connectedFile, Array.from(new Set(list)).join('\n') + (list.length ? '\n' : '')); } catch (e) { /* ignore */ }
+}
+
+const first = args[0] || '';
+if (first === 'version') {
+  process.stdout.write('Android Debug Bridge version 1.0.41\n');
+  process.exit(0);
+}
+if (first === 'devices') {
+  let lines = [];
+  if (process.env.FAKE_ADB_EMPTY !== '1') {
+    lines.push('MOCK123 device product:mock_product model:Pixel_8 device:mock usb:1-1 transport_id:1');
+    for (const addr of readConnected()) {
+      if (addr && addr !== 'MOCK123') {
+        lines.push(`${addr} device product:mock_product model:Pixel_8_Wireless device:mock transport_id:${lines.length + 1}`);
+      }
+    }
+    if (process.env.FAKE_ADB_DEVICES_FILE && fs.existsSync(process.env.FAKE_ADB_DEVICES_FILE)) {
+      const extra = fs.readFileSync(process.env.FAKE_ADB_DEVICES_FILE, 'utf8').split('\n').map(s => s.trim()).filter(Boolean);
+      lines.push(...extra);
+    }
+  }
+  process.stdout.write('List of devices attached\n' + (lines.length ? lines.join('\n') + '\n' : ''));
+  process.exit(0);
+}
+if (first === 'connect') {
+  const addr = args[1] || '';
+  const failAll = process.env.FAKE_ADB_CONNECT_FAIL === '1';
+  let failPattern = false;
+  const failPatternSrc = process.env.FAKE_ADB_FAIL_CONNECT_PATTERN || process.env.FAKE_ADB_CONNECT_FAIL_PATTERN;
+  if (failPatternSrc) {
+    try { failPattern = new RegExp(failPatternSrc).test(addr); } catch (e) { failPattern = false; }
+  }
+  if (failAll || failPattern || !addr) {
+    process.stderr.write(`failed to connect to '${addr}'\n`);
+    process.exit(1);
+  }
+  if (process.env.FAKE_ADB_CONNECT_NO_LIST !== '1') {
+    const list = readConnected();
+    if (!list.includes(addr)) list.push(addr);
+    writeConnected(list);
+  }
+  process.stdout.write(`connected to ${addr}\n`);
+  process.exit(0);
+}
+if (first === 'disconnect') {
+  const addr = args[1] || '';
+  if (addr) writeConnected(readConnected().filter(a => a !== addr));
+  else writeConnected([]);
+  process.stdout.write(`disconnected ${addr}\n`);
+  process.exit(0);
+}
+if (first === 'start-server' || first === 'kill-server' || first === 'mdns' || first === 'root' || first === 'wait-for-device') {
+  process.exit(0);
+}
+if (first === 'get-state') {
+  process.stdout.write('device\n');
+  process.exit(0);
+}
+
+// `-s <device> ...`
+let rest = args;
+if (first === '-s' && args.length >= 2) rest = args.slice(2);
+const joined = rest.join(' ');
+if (joined.includes('exec-out') && joined.includes('screencap')) {
+  if (process.env.FAKE_ADB_SCREENSHOT_FAIL === '1') process.exit(2);
+  const png = process.env.FAKE_ADB_PNG;
+  if (!png || !fs.existsSync(png)) process.exit(2);
+  process.stdout.write(fs.readFileSync(png));
+  process.exit(0);
+}
+if (rest.includes('shell') && rest.includes('getprop')) {
+  const key = rest[rest.length - 1];
+  const values = {
+    'ro.product.model': 'Pixel 8',
+    'ro.product.manufacturer': 'Google',
+    'ro.build.version.release': '14',
+    'ro.product.device': 'shiba',
+    'ro.build.version.sdk': '34',
+  };
+  process.stdout.write((values[key] || '') + '\n');
+  process.exit(0);
+}
+if (joined.includes('forward') || joined.includes('reverse')) {
+  if (!joined.includes('--list') && !joined.includes('list')) process.stdout.write('\n');
+  process.exit(0);
+}
+if (rest.includes('shell') && rest.includes('am') && rest.includes('broadcast')) {
+  process.stdout.write('Broadcasting: Intent { act=com.irremote.transmit }\nBroadcast completed: result=0\n');
+  process.exit(0);
+}
+if (rest.includes('shell') && rest.includes('input')) {
+  process.exit(0);
+}
+if (rest.includes('shell') && (rest.includes('cat') || rest.includes('uiautomator2') || rest.includes('dumpsys'))) {
+  process.stdout.write('<hierarchy rotation="0"><node text="Mock Android"/></hierarchy>\n');
+  process.exit(0);
+}
+process.exit(0);

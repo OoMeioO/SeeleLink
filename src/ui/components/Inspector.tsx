@@ -208,6 +208,7 @@ export function Inspector({
                 key={t.id}
                 type="button"
                 role="tab"
+                data-testid={`inspector-tab-${t.id}`}
                 data-inspector-tab={t.id}
                 aria-selected={on ? 'true' : 'false'}
                 onClick={() => selectTab(t.id)}
@@ -383,6 +384,7 @@ export function Inspector({
                           <button
                             key={it.name}
                             type="button"
+                            data-testid={`inspector-follow-item-${it.name}`}
                             onClick={() => { if (it.type === 'dir') onFollowCd?.(it.name); }}
                             style={{
                               display: 'flex', alignItems: 'center', gap: 6, padding: '5px 4px', width: '100%',

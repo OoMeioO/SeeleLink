@@ -59,6 +59,7 @@ export const PromptDialog: React.FC<PromptDialogProps> = ({
         )}
         <input
           data-autofocus
+          data-testid="prompt-dialog-input"
           autoFocus
           value={value}
           onChange={(e) => setValue(e.target.value)}

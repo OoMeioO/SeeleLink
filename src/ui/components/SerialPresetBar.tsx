@@ -145,6 +145,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
         presets.map(p => (
           <button
             key={p.id}
+            data-testid={`serial-preset-${p.id}`}
             onClick={() => sendPreset(p)}
             disabled={sending || !active}
             title={p.lines.join(' ⏎ ')}
@@ -157,7 +158,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
           </button>
         ))
       )}
-      <button onClick={openConfig} title="配置预设指令(增删/排序/指令内容)" style={{ ...btnBase, marginLeft: panel ? 0 : 'auto', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: panel ? 11 : undefined }}>
+      <button data-testid="serial-presets-config" onClick={openConfig} title="配置预设指令(增删/排序/指令内容)" style={{ ...btnBase, marginLeft: panel ? 0 : 'auto', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: panel ? 11 : undefined }}>
         <Settings2 size={12} style={{ verticalAlign: 'middle' }} /> 配置
       </button>
 
@@ -176,6 +177,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
           footerLeft={(
             <button
               type="button"
+              data-testid="serial-preset-add"
               onClick={() => setDraft(prev => [...prev, newPreset()])}
               style={{ ...btnBase, background: colors.primary, color: '#fff', border: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
@@ -197,16 +199,18 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 8 }}>
                   <span style={{ fontSize: 11, color: colors.textTertiary, flexShrink: 0, width: 22 }}>{idx + 1}.</span>
                   <input
+                    data-testid={`serial-preset-label-${p.id}`}
                     value={p.label}
                     onChange={e => update(p.id, { label: e.target.value })}
                     placeholder="按钮显示文字(如: logcat)"
                     style={{ ...inputStyle, flex: 1, minWidth: 0 }}
                   />
-                  <button type="button" onClick={() => move(idx, -1)} title="上移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronUp size={13} /></button>
-                  <button type="button" onClick={() => move(idx, 1)} title="下移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronDown size={13} /></button>
-                  <button type="button" onClick={() => setDraft(prev => prev.filter(x => x.id !== p.id))} title="删除" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0, color: colors.error }}><Trash2 size={13} /></button>
+                  <button type="button" data-testid={`serial-preset-up-${p.id}`} onClick={() => move(idx, -1)} title="上移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronUp size={13} /></button>
+                  <button type="button" data-testid={`serial-preset-down-${p.id}`} onClick={() => move(idx, 1)} title="下移" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0 }}><ChevronDown size={13} /></button>
+                  <button type="button" data-testid={`serial-preset-delete-${p.id}`} onClick={() => setDraft(prev => prev.filter(x => x.id !== p.id))} title="删除" style={{ ...btnBase, padding: '4px 6px', flexShrink: 0, color: colors.error }}><Trash2 size={13} /></button>
                 </div>
                 <textarea
+                  data-testid={`serial-preset-lines-${p.id}`}
                   value={p.lines.join('\n')}
                   onChange={e => update(p.id, { lines: e.target.value.split('\n') })}
                   rows={2}
@@ -214,7 +218,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
                   style={{ ...inputStyle, resize: 'vertical' as const, fontFamily: 'monospace' }}
                 />
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, marginTop: 6, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={p.sendEnter !== false} onChange={e => update(p.id, { sendEnter: e.target.checked })} style={{ margin: 0 }} />
+                  <input data-testid={`serial-preset-enter-${p.id}`} type="checkbox" checked={p.sendEnter !== false} onChange={e => update(p.id, { sendEnter: e.target.checked })} style={{ margin: 0 }} />
                   最后一行发送后回车(关掉可用于纯文本粘贴)
                 </label>
               </div>

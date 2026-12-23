@@ -274,6 +274,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
           <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
             <button
               type="button"
+              data-testid="netserial-refresh-discover"
               onClick={() => { void runDiscover(); }}
               disabled={discovering}
               style={{ ...smallBtn, opacity: discovering ? 0.6 : 1 }}
@@ -287,6 +288,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
 
         {pageMsg && (
           <div
+            data-testid="netserial-page-msg"
             style={{
               padding: '8px 10px',
               borderRadius: 6,
@@ -360,6 +362,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               return (
                 <div
                   key={`${host || 'peer'}-${idx}`}
+                  data-testid={`netserial-peer-${host}`}
                   style={{
                     border: `1px solid ${isActive ? c.primary + '66' : c.border}`,
                     borderRadius: 6,
@@ -377,16 +380,17 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                     <div style={{ flex: 1 }} />
                     {session && (status?.state === 'ready' || status?.state === 'connecting' || status?.state === 'reconnecting') ? (
                       <>
-                        <button type="button" style={{ ...smallBtn, color: c.primary }} onClick={() => onActivate(session.key)}>
+                        <button type="button" data-testid={`netserial-view-${host}`} style={{ ...smallBtn, color: c.primary }} onClick={() => onActivate(session.key)}>
                           <TerminalSquare size={11} /> 查看终端
                         </button>
-                        <button type="button" style={{ ...smallBtn, color: c.warning || '#f59e0b' }} onClick={() => onDisconnect(session.connId)}>
+                        <button type="button" data-testid={`netserial-disconnect-${host}`} style={{ ...smallBtn, color: c.warning || '#f59e0b' }} onClick={() => onDisconnect(session.connId)}>
                           <Power size={11} /> 断开
                         </button>
                       </>
                     ) : (
                       <button
                         type="button"
+                        data-testid={`netserial-connect-${host}`}
                         style={{ ...smallBtn, color: c.primary }}
                         onClick={() => {
                           if (session) {
@@ -402,6 +406,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                     )}
                     <button
                       type="button"
+                      data-testid={`netserial-unpair-${host}`}
                       disabled={busy}
                       style={{ ...smallBtn, color: c.textSecondary, opacity: busy ? 0.5 : 1 }}
                       onClick={() => { void handleUnpair(peer); }}
@@ -456,7 +461,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                 const paired = isCandidatePaired(peers, cand);
                 const busy = busyKey === 'pair:' + host;
                 return (
-                  <div key={cand.id || host || name} style={{ border: `1px solid ${c.border}`, borderRadius: 6, background: c.bg, padding: '8px 10px' }}>
+                  <div key={cand.id || host || name} data-testid={`netserial-candidate-${host}`} style={{ border: `1px solid ${c.border}`, borderRadius: 6, background: c.bg, padding: '8px 10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span style={{ width: 7, height: 7, borderRadius: '50%', background: cand.online ? c.success : c.textTertiary, flexShrink: 0 }} />
                       <span style={{ fontSize: 12, fontWeight: 600, color: c.text }}>{name}</span>
@@ -476,6 +481,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                       ) : (
                         <button
                           type="button"
+                          data-testid={`netserial-candidate-pair-${host}`}
                           disabled={busy || !host}
                           onClick={() => { void handlePairCandidate(cand); }}
                           style={{ ...smallBtn, color: c.primary, opacity: busy || !host ? 0.5 : 1 }}
@@ -507,6 +513,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>名称（可选）</div>
               <input
                 aria-label="节点名称"
+                data-testid="netserial-manual-name"
                 value={manualName}
                 onChange={(e) => { setManualName(e.target.value); if (manualError?.field === 'name') setManualError(null); }}
                 placeholder="如 实验室串口主机"
@@ -518,6 +525,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>主机（MagicDNS / 100.x IP）</div>
               <input
                 aria-label="目标主机"
+                data-testid="netserial-manual-host"
                 value={manualHost}
                 onChange={(e) => { setManualHost(e.target.value); if (manualError?.field === 'host') setManualError(null); }}
                 placeholder="host.tailnet.ts.net 或 100.x.y.z"
@@ -530,6 +538,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>端口 (1–65535)</div>
               <input
                 aria-label="端口"
+                data-testid="netserial-manual-port"
                 value={manualPort}
                 onChange={(e) => { setManualPort(e.target.value); if (manualError?.field === 'port') setManualError(null); }}
                 placeholder="9400"
@@ -540,6 +549,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
             <div style={{ paddingTop: 19 }}>
               <button
                 type="submit"
+                data-testid="netserial-manual-submit"
                 disabled={manualBusy}
                 style={{ ...styles.buttonPrimary, display: 'inline-flex', alignItems: 'center', gap: 5, opacity: manualBusy ? 0.6 : 1, whiteSpace: 'nowrap' }}
               >
@@ -564,6 +574,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>传输方式</div>
               <select
                 aria-label="传输方式"
+                data-testid="netserial-transport"
                 value={transport}
                 onChange={(e) => setSettings({ transport: e.target.value === 'tcp' ? 'tcp' : 'agent' })}
                 style={styles.select}
@@ -576,6 +587,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>服务端口 (1–65535)</div>
               <input
                 aria-label="服务端口"
+                data-testid="netserial-port"
                 value={settings.port}
                 onChange={(e) => setSettings({ port: e.target.value })}
                 inputMode="numeric"
@@ -588,6 +600,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               <div style={fieldLabel}>波特率（8N1：8 数据位 · 无校验 · 1 停止位）</div>
               <input
                 aria-label="波特率"
+                data-testid="netserial-baud"
                 list="netserial-baud-presets"
                 value={settings.baudRate}
                 onChange={(e) => setSettings({ baudRate: e.target.value })}
@@ -604,6 +617,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                   <button
                     key={b}
                     type="button"
+                    data-testid={`netserial-baud-${b}`}
                     onClick={() => setSettings({ baudRate: String(b) })}
                     data-active={String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? 'true' : 'false'}
                     style={{
@@ -627,6 +641,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                   <div style={fieldLabel}>远端串口设备（可选）</div>
                   <input
                     aria-label="远端串口设备"
+                    data-testid="netserial-device"
                     value={settings.device}
                     onChange={(e) => setSettings({ device: e.target.value })}
                     placeholder="/dev/ttyUSB0（留空使用 Agent 报告的首个串口）"
@@ -640,6 +655,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                   <div style={fieldLabel}><Lock size={11} /> 设备 Token（可选，仅本次会话内存）</div>
                   <input
                     aria-label="设备 Token"
+                    data-testid="netserial-token"
                     type="password"
                     value={settings.token}
                     onChange={(e) => setSettings({ token: e.target.value })}
@@ -654,6 +670,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                     {settings.token && (
                       <button
                         type="button"
+                        data-testid="netserial-token-clear"
                         onClick={() => setSettings({ token: '' })}
                         style={{ marginLeft: 6, background: 'none', border: 'none', color: c.primary, cursor: 'pointer', fontSize: 10, padding: 0 }}
                       >
@@ -667,6 +684,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                   <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: c.text, cursor: 'pointer', padding: '6px 0' }}>
                     <input
                       type="checkbox"
+                      data-testid="netserial-tls"
                       checked={settings.tls}
                       onChange={(e) => setSettings({ tls: e.target.checked })}
                     />
@@ -682,6 +700,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: c.text, cursor: 'pointer' }}>
               <input
                 type="checkbox"
+                data-testid="netserial-reconnect"
                 checked={settings.reconnect}
                 onChange={(e) => setSettings({ reconnect: e.target.checked })}
               />

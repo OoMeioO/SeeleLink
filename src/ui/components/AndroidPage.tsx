@@ -257,9 +257,10 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
 
   // 侧栏小方块按钮(方向键 / 滑动 / 快捷)
   const offline = activeTab?.connected === false;
-  const padBtn = (onClick: () => void, title: string, node: React.ReactNode, bg?: string): React.ReactElement => (
+  const padBtn = (onClick: () => void, title: string, node: React.ReactNode, bg?: string, testId?: string): React.ReactElement => (
     <button
       type="button"
+      data-testid={testId}
       onClick={onClick}
       title={title}
       disabled={offline}
@@ -286,6 +287,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
             display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0,
           }}>
             <button
+              data-testid="android-refresh"
               onClick={() => refreshPageInfo(activeTab, false, true)}
               disabled={loading || activeTab.connected === false}
               style={{
@@ -297,6 +299,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               {loading ? '...' : <><RefreshCw size={13} style={{ verticalAlign: 'middle' }} /> Refresh</>}
             </button>
             <button
+              data-testid="android-save-screenshot"
               onClick={async () => {
                 // 投屏中截图不走轮询, 现取一张再保存
                 const r = await window.electronAPI?.execAdbScreenshot?.(activeTab.deviceId);
@@ -312,6 +315,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <Download size={13} style={{ verticalAlign: 'middle' }} /> 保存截图
             </button>
             <button
+              data-testid="android-live-toggle"
               onClick={() => setLiveEnabled(v => !v)}
               title={liveEnabled ? '关闭实时投屏, 回到 1s 截图轮询' : '开启实时投屏(scrcpy)'}
               style={{
@@ -333,6 +337,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
             {streamStalled && !activeTab.streamError && (
               <button
                 type="button"
+                data-testid="android-stream-retry"
                 onClick={retryStream}
                 title="如果电视画面已经变化但这里没更新，点此重试投屏；静态画面出现 0fps 属正常"
                 style={{
@@ -348,6 +353,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <span style={{ fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 4, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 投屏失败: {activeTab.streamError}
                 <button
+                  data-testid="android-stream-retry-error"
                   onClick={() => useAndroidStore.setState(s => ({
                     tabs: s.tabs.map(t => (t.id === activeTab.id ? { ...t, streamError: undefined } : t)),
                   }))}
@@ -356,6 +362,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               </span>
             )}
             <select
+              data-testid="android-refresh-interval"
               value={refreshInterval}
               onChange={e => setRefreshInterval(Number(e.target.value))}
               disabled={activeTab.streaming}
@@ -484,13 +491,13 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
                 {sectionLabel('方向键')}
                 <div style={{ display: 'grid', gridTemplateColumns: `repeat(3, ${PAD}px)`, gridTemplateRows: `repeat(3, ${PAD}px)`, gap: 2, justifyContent: 'center' }}>
                   <div />
-                  {padBtn(() => sendKey(19), '上', <ArrowUp size={16} />, colors.primary)}
+                  {padBtn(() => sendKey(19), '上', <ArrowUp size={16} />, colors.primary, 'android-key-up')}
                   <div />
-                  {padBtn(() => sendKey(21), '左', <ArrowLeft size={16} />, colors.primary)}
-                  {padBtn(() => sendKey(23), '确认 (DPAD_CENTER)', <CornerDownLeft size={16} />, colors.success)}
-                  {padBtn(() => sendKey(22), '右', <ArrowRight size={16} />, colors.primary)}
+                  {padBtn(() => sendKey(21), '左', <ArrowLeft size={16} />, colors.primary, 'android-key-left')}
+                  {padBtn(() => sendKey(23), '确认 (DPAD_CENTER)', <CornerDownLeft size={16} />, colors.success, 'android-key-ok')}
+                  {padBtn(() => sendKey(22), '右', <ArrowRight size={16} />, colors.primary, 'android-key-right')}
                   <div />
-                  {padBtn(() => sendKey(20), '下', <ArrowDown size={16} />, colors.primary)}
+                  {padBtn(() => sendKey(20), '下', <ArrowDown size={16} />, colors.primary, 'android-key-down')}
                   <div />
                 </div>
               </div>
@@ -499,10 +506,10 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <div>
                 {sectionLabel('滑动')}
                 <div style={{ display: 'grid', gridTemplateColumns: `repeat(2, ${PAD}px)`, gap: 2, justifyContent: 'center' }}>
-                  {padBtn(() => handleSwipe('up'), '上滑', <ArrowUp size={14} />)}
-                  {padBtn(() => handleSwipe('down'), '下滑', <ArrowDown size={14} />)}
-                  {padBtn(() => handleSwipe('left'), '左滑', <ArrowLeft size={14} />)}
-                  {padBtn(() => handleSwipe('right'), '右滑', <ArrowRight size={14} />)}
+                  {padBtn(() => handleSwipe('up'), '上滑', <ArrowUp size={14} />, undefined, 'android-swipe-up')}
+                  {padBtn(() => handleSwipe('down'), '下滑', <ArrowDown size={14} />, undefined, 'android-swipe-down')}
+                  {padBtn(() => handleSwipe('left'), '左滑', <ArrowLeft size={14} />, undefined, 'android-swipe-left')}
+                  {padBtn(() => handleSwipe('right'), '右滑', <ArrowRight size={14} />, undefined, 'android-swipe-right')}
                 </div>
               </div>
 
@@ -510,9 +517,9 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <div>
                 {sectionLabel('快捷')}
                 <div style={{ display: 'flex', gap: 4, justifyContent: 'center' }}>
-                  <button type="button" onClick={() => sendKey(4)} title="返回" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><ArrowLeft size={14} /></button>
-                  <button type="button" onClick={() => sendKey(3)} title="主页" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Home size={14} /></button>
-                  <button type="button" onClick={() => sendKey(187)} title="最近任务" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LayoutGrid size={14} /></button>
+                  <button type="button" data-testid="android-key-back" onClick={() => sendKey(4)} title="返回" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><ArrowLeft size={14} /></button>
+                  <button type="button" data-testid="android-key-home" onClick={() => sendKey(3)} title="主页" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Home size={14} /></button>
+                  <button type="button" data-testid="android-key-recents" onClick={() => sendKey(187)} title="最近任务" style={{ ...btnStyle, padding: 0, width: 58, height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><LayoutGrid size={14} /></button>
                 </div>
               </div>
 
@@ -521,6 +528,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
                 {sectionLabel('电源')}
                 <button
                   type="button"
+                  data-testid="android-key-wakeup"
                   onClick={() => sendKey(224)}
                   title="唤醒屏幕 (KEYCODE_WAKEUP)"
                   style={{ ...btnStyle, width: '100%', height: 36, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
@@ -534,6 +542,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
           <div style={{ flexShrink: 0, background: colors.bgSecondary, borderTop: `1px solid ${colors.border}` }}>
             <button
               type="button"
+              data-testid="android-quickkeys-toggle"
               onClick={() => setQkOpen(v => !v)}
               style={{
                 width: '100%', padding: '6px 12px', background: 'transparent', border: 'none',

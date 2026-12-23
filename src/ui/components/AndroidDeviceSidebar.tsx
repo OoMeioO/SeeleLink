@@ -142,6 +142,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
     return (
       <div
         key={device.id}
+        data-testid={`android-sidebar-device-${device.id}`}
         role="listitem"
         onClick={opts.disabled ? undefined : opts.onClick}
         className="fade-up"
@@ -192,7 +193,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
             />
           )}
         </div>
-        <button style={styles.buttonAdd} onClick={() => setManualIpOpen(o => !o)} title="手动IP连接">
+        <button data-testid="android-sidebar-manual-toggle" style={styles.buttonAdd} onClick={() => setManualIpOpen(o => !o)} title="手动IP连接">
           <Plus size={13} style={{ verticalAlign: 'middle' }} /> {manualIpOpen ? '收起' : '手动IP'}
         </button>
       </div>
@@ -200,6 +201,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
       {/* 扫描操作区(核心) */}
       <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6, borderBottom: `1px solid ${colors.border}` }}>
         <button
+          data-testid="android-sidebar-lan-scan"
           onClick={handleLanDiscovery}
           disabled={lanScanning}
           style={{
@@ -213,6 +215,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
         </button>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
           <button
+            data-testid="android-sidebar-refresh"
             onClick={() => scanDevices()}
             disabled={scanning}
             style={{ ...styles.buttonSecondary, flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
@@ -220,7 +223,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
             <RefreshCw size={12} style={{ verticalAlign: 'middle' }} /> {scanning ? '...' : '刷新 adb'}
           </button>
           <label title="自动扫描:无设备 5 秒 / 有设备 30 秒;扫描时标题旁会显示小圈" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}>
-            <input type="checkbox" checked={autoScan} onChange={e => toggleAutoScan(e.target.checked)} style={{ margin: 0 }} />
+            <input data-testid="android-sidebar-autoscan" type="checkbox" checked={autoScan} onChange={e => toggleAutoScan(e.target.checked)} style={{ margin: 0 }} />
             自动扫描
           </label>
         </div>
@@ -325,6 +328,8 @@ export const AndroidDeviceSidebar: React.FC = () => {
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 type="text"
+                data-testid="android-sidebar-manual-ip"
+                aria-label="手动 IP"
                 value={manualIp}
                 onChange={e => setManualIp(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && manualConnect()}
@@ -332,6 +337,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
                 style={{ ...styles.input, flex: 1, minWidth: 0 }}
               />
               <button
+                data-testid="android-sidebar-manual-connect"
                 onClick={manualConnect}
                 disabled={connecting || !manualIp.trim()}
                 style={{ ...styles.buttonPrimary, flexShrink: 0, background: connecting || !manualIp.trim() ? colors.textTertiary : colors.success }}
@@ -346,7 +352,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
 
       {/* 错误条 */}
       {error && (
-        <div style={{ padding: '6px 12px', background: colors.bgTertiary, borderTop: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 5 }}>
+        <div data-testid="android-sidebar-error" role="alert" style={{ padding: '6px 12px', background: colors.bgTertiary, borderTop: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 5 }}>
           <AlertTriangle size={11} style={{ verticalAlign: 'middle', flexShrink: 0 }} />
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{error}</span>
         </div>

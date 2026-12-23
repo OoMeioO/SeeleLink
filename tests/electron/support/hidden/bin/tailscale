@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * Fake tailscale for hidden interaction tests.
+ *
+ * Env:
+ *   FAKE_TAILSCALE_LOG     append argv per invocation
+ *   FAKE_TAILSCALE_FILE    JSON document returned by `status --json`
+ *   FAKE_TAILSCALE_FAIL=1  every invocation fails (exit 1)
+ */
+const fs = require('fs');
+
+const args = process.argv.slice(2);
+try {
+  if (process.env.FAKE_TAILSCALE_LOG) fs.appendFileSync(process.env.FAKE_TAILSCALE_LOG, JSON.stringify(args) + '\n');
+} catch (e) { /* ignore */ }
+
+if (process.env.FAKE_TAILSCALE_FAIL === '1') {
+  process.stderr.write('fake tailscale: unavailable\n');
+  process.exit(1);
+}
+if (args[0] === 'status' && args.includes('--json')) {
+  const file = process.env.FAKE_TAILSCALE_FILE;
+  if (file && fs.existsSync(file)) {
+    process.stdout.write(fs.readFileSync(file, 'utf8'));
+    process.exit(0);
+  }
+  process.stdout.write(JSON.stringify({ BackendState: 'Running', Self: {}, Peer: {} }) + '\n');
+  process.exit(0);
+}
+if (args[0] === 'status') {
+  process.stdout.write('100.64.0.10  studio  macOS  -\n');
+  process.exit(0);
+}
+if (args[0] === 'version') {
+  process.stdout.write('1.70.0\n');
+  process.exit(0);
+}
+if (args[0] === 'up' || args[0] === 'down' || args[0] === 'login') {
+  process.exit(0);
+}
+process.stderr.write('fake tailscale: unsupported args\n');
+process.exit(1);

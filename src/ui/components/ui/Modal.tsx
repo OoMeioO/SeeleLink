@@ -292,6 +292,7 @@ export const Modal: React.FC<ModalProps> = ({
             {closeButton && (
               <button
                 type="button"
+                data-testid="modal-close"
                 aria-label="关闭"
                 title="关闭"
                 onClick={() => requestClose('close-button')}
@@ -351,6 +352,7 @@ export const Modal: React.FC<ModalProps> = ({
               <button
                 ref={confirmCancelRef}
                 type="button"
+                data-testid="modal-discard-cancel"
                 onClick={closeConfirm}
                 style={{
                   padding: '6px 14px', fontSize: 12, borderRadius: 4, cursor: 'pointer',
@@ -361,6 +363,7 @@ export const Modal: React.FC<ModalProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="modal-discard-confirm"
                 onClick={() => { setConfirmOpen(false); onClose('discard'); }}
                 style={{
                   padding: '6px 14px', fontSize: 12, borderRadius: 4, cursor: 'pointer',

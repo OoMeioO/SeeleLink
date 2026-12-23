@@ -248,6 +248,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
           {cmds.map(cmd => (
             <button
               key={cmd.id}
+              data-testid={`ir-send-${cmd.id}`}
               onClick={() => sendCommand(cmd, device)}
               disabled={sending}
               style={{
@@ -331,7 +332,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
             全局命令库，按设备类型分组。设备关联类型后自动获得对应命令。
           </p>
         </div>
-        <button onClick={() => setShowAddCommand(true)} style={coloredBtn(colors.primary)}>+ 添加指令</button>
+        <button data-testid="ir-add-command" onClick={() => setShowAddCommand(true)} style={coloredBtn(colors.primary)}>+ 添加指令</button>
       </div>
       {data.deviceTypes.map(dt => {
         const cmds = data.commands.filter(c => c.deviceTypeId === dt.id || !c.deviceTypeId);
@@ -343,6 +344,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
               {cmds.map(cmd => (
                 <div
                   key={cmd.id}
+                  data-testid={`ir-command-${cmd.id}`}
                   style={{
                     padding: '8px 14px',
                     background: colors.bgSecondary,
@@ -361,8 +363,8 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
                             : (cmd.description || (cmd.pattern ? `广播: ${cmd.pattern}` : '—'))}
                         </div>
                   <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
-                    <button onClick={() => setEditingCommand(cmd)} style={{ fontSize: 10, padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: 'none', borderRadius: 3, cursor: 'pointer' }}>编辑</button>
-                    <button onClick={() => deleteCommand(cmd.id)} style={coloredBtn(colors.error, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}>删除</button>
+                    <button data-testid={`ir-command-edit-${cmd.id}`} onClick={() => setEditingCommand(cmd)} style={{ fontSize: 10, padding: '2px 8px', background: colors.bgTertiary, color: colors.text, border: 'none', borderRadius: 3, cursor: 'pointer' }}>编辑</button>
+                    <button data-testid={`ir-command-delete-${cmd.id}`} onClick={() => deleteCommand(cmd.id)} style={coloredBtn(colors.error, { fontSize: 10, padding: '2px 8px', borderRadius: 3 })}>删除</button>
                   </div>
                 </div>
               ))}
@@ -382,7 +384,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
             创建序列，配置多个命令的执行顺序和间隔。
           </p>
         </div>
-        <button onClick={() => setShowAddSequence(true)} style={coloredBtn(colors.primary)}>+ 创建序列</button>
+        <button data-testid="ir-add-sequence" onClick={() => setShowAddSequence(true)} style={coloredBtn(colors.primary)}>+ 创建序列</button>
       </div>
       {data.sequences.length === 0 ? (
         <div style={{ textAlign: 'center', color: colors.textTertiary, padding: 40, fontSize: 13 }}>暂无序列</div>
@@ -390,18 +392,19 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
         data.sequences.map(seq => {
           const device = data.devices.find(d => d.id === seq.deviceId);
           return (
-            <div key={seq.id} style={cardStyle}>
+            <div key={seq.id} data-testid={`ir-sequence-${seq.id}`} style={cardStyle}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <div style={{ fontWeight: 500, color: colors.text }}>{seq.name}</div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   {device && (
                     <button
+                      data-testid={`ir-sequence-run-${seq.id}`}
                       onClick={() => sendSequence(seq, device)}
                       disabled={sending}
                       style={{ ...btnStyle, background: colors.success, color: btnTextColor(colors.success), opacity: sending ? 0.5 : 1 }}
                     ><Play size={12} style={{ marginRight: 4 }} />执行</button>
                   )}
-                  <button onClick={() => deleteSequence(seq.id)} style={coloredBtn(colors.error, { padding: '6px 12px', fontSize: 12 })}>删除</button>
+                  <button data-testid={`ir-sequence-delete-${seq.id}`} onClick={() => deleteSequence(seq.id)} style={coloredBtn(colors.error, { padding: '6px 12px', fontSize: 12 })}>删除</button>
                 </div>
               </div>
               <div style={{ fontSize: 12, color: colors.textSecondary, marginBottom: 8 }}>
@@ -435,13 +438,13 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
             设备类型定义，每个类型关联一组默认命令。
           </p>
         </div>
-        <button onClick={() => setShowAddType(true)} style={coloredBtn(colors.primary)}>+ 添加类型</button>
+        <button data-testid="ir-add-type" onClick={() => setShowAddType(true)} style={coloredBtn(colors.primary)}>+ 添加类型</button>
       </div>
       {data.deviceTypes.map(dt => {
         const cmdCount = data.commands.filter(c => c.deviceTypeId === dt.id).length;
         const deviceCount = data.devices.filter(d => d.deviceTypeId === dt.id).length;
         return (
-          <div key={dt.id} style={cardStyle}>
+          <div key={dt.id} data-testid={`ir-type-${dt.id}`} style={cardStyle}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 }}>
               <div>
                 <div style={{ fontWeight: 500, color: colors.text }}>{dt.name}</div>
@@ -449,8 +452,8 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
                 {dt.description && <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>{dt.description}</div>}
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
-                <button onClick={() => setEditingType(dt)} style={{ ...btnStyle, fontSize: 11 }}>编辑</button>
-                <button onClick={() => deleteType(dt.id)} style={coloredBtn(colors.error, { fontSize: 11, padding: '6px 12px' })}>删除</button>
+                <button data-testid={`ir-type-edit-${dt.id}`} onClick={() => setEditingType(dt)} style={{ ...btnStyle, fontSize: 11 }}>编辑</button>
+                <button data-testid={`ir-type-delete-${dt.id}`} onClick={() => deleteType(dt.id)} style={coloredBtn(colors.error, { fontSize: 11, padding: '6px 12px' })}>删除</button>
               </div>
             </div>
           </div>
@@ -558,10 +561,10 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
       submitDisabled={submitDisabled}
     >
       <Field label="设备名称">
-        <input value={name} onChange={e => setName(e.target.value)} placeholder="如：客厅空调" style={inputStyle(theme)} />
+        <input data-testid="ir-device-name" value={name} onChange={e => setName(e.target.value)} placeholder="如：客厅空调" style={inputStyle(theme)} />
       </Field>
       <Field label="连接方式">
-        <select value={connType} onChange={e => setConnType(e.target.value as any)} style={inputStyle(theme)}>
+        <select data-testid="ir-device-conn-type" value={connType} onChange={e => setConnType(e.target.value as any)} style={inputStyle(theme)}>
           <option value="usb-adb">USB ADB (手机内置红外)</option>
           <option value="network-adb">网络 ADB (无线调试)</option>
           <option value="usb-serial">USB 串口 (外置 IR 控制器)</option>
@@ -569,7 +572,7 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
       </Field>
       {(connType === 'usb-adb' || connType === 'network-adb') && (
         <Field label="ADB 设备">
-          <select value={adbDeviceId} onChange={e => setAdbDeviceId(e.target.value)} style={inputStyle(theme)}>
+          <select data-testid="ir-device-adb" value={adbDeviceId} onChange={e => setAdbDeviceId(e.target.value)} style={inputStyle(theme)}>
             <option value="">选择设备...</option>
             {availableAdb.map(id => <option key={id} value={id}>{id}</option>)}
           </select>
@@ -577,14 +580,14 @@ export function AddDeviceModal({ data, adbDevices, serialPorts, lanDiscovered, o
       )}
       {connType === 'usb-serial' && (
         <Field label="串口">
-          <select value={port} onChange={e => setPort(e.target.value)} style={inputStyle(theme)}>
+          <select data-testid="ir-device-port" value={port} onChange={e => setPort(e.target.value)} style={inputStyle(theme)}>
             <option value="">选择端口...</option>
             {serialPorts.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
         </Field>
       )}
       <Field label="设备类型">
-        <select value={deviceTypeId} onChange={e => setDeviceTypeId(e.target.value)} style={inputStyle(theme)}>
+        <select data-testid="ir-device-type" value={deviceTypeId} onChange={e => setDeviceTypeId(e.target.value)} style={inputStyle(theme)}>
           {data.deviceTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.name} ({dt.category})</option>)}
         </select>
       </Field>
@@ -678,34 +681,35 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
       cancelLabel="取消"
       submitDisabled={!name.trim() || !category.trim()}
     >
-      <Field label="指令名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：电源、制冷" style={inputStyle(theme)} /></Field>
+      <Field label="指令名称"><input data-testid="ir-command-name" value={name} onChange={e => setName(e.target.value)} placeholder="如：电源、制冷" style={inputStyle(theme)} /></Field>
       <Field label="类别">
-        <select value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
+        <select data-testid="ir-command-category" value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
           <option value="">选择类别...</option>
           {['空调', '电视', '风扇', '机顶盒', '投影仪', '音响', '其他'].map(c => <option key={c} value={c}>{c}</option>)}
         </select>
       </Field>
       <Field label="设备类型">
-        <select value={deviceTypeId} onChange={e => setDeviceTypeId(e.target.value)} style={inputStyle(theme)}>
+        <select data-testid="ir-command-device-type" value={deviceTypeId} onChange={e => setDeviceTypeId(e.target.value)} style={inputStyle(theme)}>
           <option value="">全局（所有类型）</option>
           {deviceTypes.map(dt => <option key={dt.id} value={dt.id}>{dt.name}</option>)}
         </select>
       </Field>
       <Field label="发送方式">
         <div style={{ display: 'flex', gap: 6 }}>
-          <button type="button" onClick={() => setSendMode('broadcast')} style={quickBtn(sendMode === 'broadcast')}>红外广播</button>
-          <button type="button" onClick={() => setSendMode('adb')} style={quickBtn(sendMode === 'adb')}>ADB 按键/命令</button>
+          <button type="button" data-testid="ir-command-mode-broadcast" onClick={() => setSendMode('broadcast')} style={quickBtn(sendMode === 'broadcast')}>红外广播</button>
+          <button type="button" data-testid="ir-command-mode-adb" onClick={() => setSendMode('adb')} style={quickBtn(sendMode === 'adb')}>ADB 按键/命令</button>
         </div>
       </Field>
       {sendMode === 'adb' ? (
         <Field label="ADB 命令（adb -s &lt;设备&gt; 之后的参数）">
-          <input value={adbCmd} onChange={e => setAdbCmd(e.target.value)} placeholder="shell input keyevent 19" style={inputStyle(theme)} />
+          <input data-testid="ir-command-adb-cmd" value={adbCmd} onChange={e => setAdbCmd(e.target.value)} placeholder="shell input keyevent 19" style={inputStyle(theme)} />
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 8, alignItems: 'center' }}>
             <span style={{ fontSize: 10, color: colors.textSecondary, marginRight: 2 }}>电视按键:</span>
             {TV_KEY_PRESETS.map(k => (
               <button
                 key={k.code + k.label}
                 type="button"
+                data-testid={`ir-command-key-${k.code}`}
                 onClick={() => { setSendMode('adb'); setAdbCmd(`shell input keyevent ${k.code}`); }}
                 style={quickBtn(adbCmd === `shell input keyevent ${k.code}`)}
                 title={`keyevent ${k.code}`}
@@ -718,10 +722,10 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
         </Field>
       ) : (
         <>
-          <Field label="频率 (Hz)"><input value={frequency} onChange={e => setFrequency(e.target.value)} placeholder="38000" style={inputStyle(theme)} /></Field>
-          <Field label="Pattern (编码数据)"><input value={pattern} onChange={e => setPattern(e.target.value)} placeholder="十六进制编码字符串" style={inputStyle(theme)} /></Field>
+          <Field label="频率 (Hz)"><input data-testid="ir-command-frequency" value={frequency} onChange={e => setFrequency(e.target.value)} placeholder="38000" style={inputStyle(theme)} /></Field>
+          <Field label="Pattern (编码数据)"><input data-testid="ir-command-pattern" value={pattern} onChange={e => setPattern(e.target.value)} placeholder="十六进制编码字符串" style={inputStyle(theme)} /></Field>
           <Field label="协议">
-            <select value={protocol} onChange={e => setProtocol(e.target.value)} style={inputStyle(theme)}>
+            <select data-testid="ir-command-protocol" value={protocol} onChange={e => setProtocol(e.target.value)} style={inputStyle(theme)}>
               <option value="nec">NEC</option>
               <option value="rc5">RC5</option>
               <option value="rc6">RC6</option>
@@ -729,10 +733,10 @@ function AddCommandModal({ deviceTypes, initial, onAdd, onClose }: {
               <option value="raw">Raw</option>
             </select>
           </Field>
-          <Field label="重复次数"><input value={repeat} onChange={e => setRepeat(e.target.value)} placeholder="1" style={inputStyle(theme)} /></Field>
+          <Field label="重复次数"><input data-testid="ir-command-repeat" value={repeat} onChange={e => setRepeat(e.target.value)} placeholder="1" style={inputStyle(theme)} /></Field>
         </>
       )}
-      <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明(按键指令可写 keyevent 名)" style={inputStyle(theme)} /></Field>
+      <Field label="说明"><input data-testid="ir-command-description" value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明(按键指令可写 keyevent 名)" style={inputStyle(theme)} /></Field>
     </FormDialog>
   );
 }
@@ -773,14 +777,14 @@ function AddTypeModal({ initial, onAdd, onClose }: {
       cancelLabel="取消"
       submitDisabled={submitDisabled}
     >
-      <Field label="类型名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：格力空调" style={inputStyle(theme)} /></Field>
+      <Field label="类型名称"><input data-testid="ir-type-name" value={name} onChange={e => setName(e.target.value)} placeholder="如：格力空调" style={inputStyle(theme)} /></Field>
       <Field label="类别">
-        <select value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
+        <select data-testid="ir-type-category" value={category} onChange={e => setCategory(e.target.value)} style={inputStyle(theme)}>
           <option value="">选择类别...</option>
           {['空调', '电视', '风扇', '机顶盒', '投影仪', '音响', '其他'].map(c => <option key={c} value={c}>{c}</option>)}
         </select>
       </Field>
-      <Field label="说明"><input value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明" style={inputStyle(theme)} /></Field>
+      <Field label="说明"><input data-testid="ir-type-description" value={description} onChange={e => setDescription(e.target.value)} placeholder="可选说明" style={inputStyle(theme)} /></Field>
     </FormDialog>
   );
 }
@@ -829,23 +833,23 @@ function AddSequenceModal({ devices, commands, onAdd, onClose }: {
       cancelLabel="取消"
       submitDisabled={submitDisabled}
     >
-      <Field label="序列名称"><input value={name} onChange={e => setName(e.target.value)} placeholder="如：开空调-制冷25度" style={inputStyle(theme)} /></Field>
+      <Field label="序列名称"><input data-testid="ir-sequence-name" value={name} onChange={e => setName(e.target.value)} placeholder="如：开空调-制冷25度" style={inputStyle(theme)} /></Field>
       <Field label="目标设备">
-        <select value={deviceId} onChange={e => setDeviceId(e.target.value)} style={inputStyle(theme)}>
+        <select data-testid="ir-sequence-device" value={deviceId} onChange={e => setDeviceId(e.target.value)} style={inputStyle(theme)}>
           {devices.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
         </select>
       </Field>
       <Field label="步骤">
         {steps.map((step, i) => (
           <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
-            <select value={step.commandId} onChange={e => updateStep(i, 'commandId', e.target.value)} style={{ ...inputStyle(theme), flex: 2 }}>
+            <select data-testid={`ir-sequence-step-command-${i}`} value={step.commandId} onChange={e => updateStep(i, 'commandId', e.target.value)} style={{ ...inputStyle(theme), flex: 2 }}>
               {commands.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
-            <input type="number" value={step.delayMs} onChange={e => updateStep(i, 'delayMs', parseInt(e.target.value) || 0)} placeholder="延迟ms" style={{ ...inputStyle(theme), flex: 1 }} />
-            <button type="button" onClick={() => removeStep(i)} style={coloredBtn(colors.error, { padding: '4px 10px', fontSize: 13 })}>×</button>
+            <input data-testid={`ir-sequence-step-delay-${i}`} type="number" value={step.delayMs} onChange={e => updateStep(i, 'delayMs', parseInt(e.target.value) || 0)} placeholder="延迟ms" style={{ ...inputStyle(theme), flex: 1 }} />
+            <button type="button" data-testid={`ir-sequence-step-remove-${i}`} onClick={() => removeStep(i)} style={coloredBtn(colors.error, { padding: '4px 10px', fontSize: 13 })}>×</button>
           </div>
         ))}
-        <button type="button" onClick={addStep} style={{ ...btnBase(theme), marginTop: 4 }}>+ 添加步骤</button>
+        <button type="button" data-testid="ir-sequence-step-add" onClick={addStep} style={{ ...btnBase(theme), marginTop: 4 }}>+ 添加步骤</button>
       </Field>
     </FormDialog>
   );

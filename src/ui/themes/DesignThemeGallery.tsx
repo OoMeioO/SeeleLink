@@ -156,7 +156,7 @@ export function DesignThemeGallery({
           {activeTab === 'upload' && (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '100%', gap: 16 }}>
               <input ref={fileInputRef} type="file" accept=".md,text/markdown" onChange={handleFileUpload} style={{ display: 'none' }} id="design-md-upload" />
-              <label htmlFor="design-md-upload" style={{
+              <label htmlFor="design-md-upload" data-testid="theme-upload-dropzone" style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12,
                 padding: 32, border: `2px dashed ${border}`, borderRadius: 'var(--radius-lg, 12px)', cursor: 'pointer',
                 transition: 'border-color 0.2s',
@@ -184,6 +184,7 @@ export function DesignThemeGallery({
               <div style={{ display: 'flex', gap: 8 }}>
                 <input
                   type="url"
+                  data-testid="theme-import-url"
                   value={importUrl}
                   onChange={e => setImportUrl(e.target.value)}
                   placeholder="https://raw.githubusercontent.com/.../DESIGN.md"
@@ -194,6 +195,7 @@ export function DesignThemeGallery({
                   }}
                 />
                 <button
+                  data-testid="theme-import-submit"
                   onClick={handleImportUrl}
                   disabled={importing || !importUrl.trim()}
                   style={{
@@ -233,6 +235,7 @@ export function DesignThemeGallery({
               </span>
             </div>
             <button
+              data-testid="theme-gallery-reset"
               onClick={handleReset}
               style={{
                 padding: '6px 12px', fontSize: 12, backgroundColor: 'transparent',
@@ -270,6 +273,7 @@ function BuiltinThemesSection({
       {/* Dark Themes */}
       <div>
         <button
+          data-testid="theme-group-dark-toggle"
           onClick={() => setDarkExpanded(!darkExpanded)}
           style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >
@@ -287,6 +291,7 @@ function BuiltinThemesSection({
       {/* Light Themes */}
       <div>
         <button
+          data-testid="theme-group-light-toggle"
           onClick={() => setLightExpanded(!lightExpanded)}
           style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >

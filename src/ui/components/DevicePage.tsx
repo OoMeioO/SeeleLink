@@ -549,6 +549,7 @@ function DevicePane({ device }: { device: Device }) {
           <div style={{ fontSize: 11 }}>输入访问 Token（留空使用已保存）后点击连接</div>
           <input
             type="password"
+            data-testid="device-page-token"
             value={token}
             onChange={(e) => setToken(e.target.value)}
             placeholder="agent token（留空使用已保存）"
@@ -565,7 +566,7 @@ function DevicePane({ device }: { device: Device }) {
               color: c.text,
             }}
           />
-          <button style={{ ...btn('primary'), marginTop: 4 }} onClick={() => connect(device)}>
+          <button data-testid="device-page-connect" style={{ ...btn('primary'), marginTop: 4 }} onClick={() => connect(device)}>
             <Power size={12} /> 连接设备
           </button>
         </div>
@@ -589,6 +590,7 @@ function DevicePane({ device }: { device: Device }) {
               return (
                 <div
                   key={cap}
+                  data-testid={`device-tab-${cap}`}
                   onClick={() => setTab(cap)}
                   style={{
                     display: 'flex',
@@ -636,6 +638,7 @@ function DevicePane({ device }: { device: Device }) {
                       onChange={(e) => e.target.files?.[0] && pushImage(e.target.files[0])}
                     />
                     <div
+                      data-testid="device-display-dropzone"
                       onClick={() => fileRef.current?.click()}
                       onDragOver={(e) => e.preventDefault()}
                       onDrop={onDrop}
@@ -662,10 +665,10 @@ function DevicePane({ device }: { device: Device }) {
                       )}
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
-                      <button style={btn('primary')} onClick={() => fileRef.current?.click()} disabled={busy === 'display'}>
+                      <button data-testid="device-display-choose" style={btn('primary')} onClick={() => fileRef.current?.click()} disabled={busy === 'display'}>
                         {busy === 'display' ? <Loader size={12} /> : <FileImage size={12} />} 选择 PNG
                       </button>
-                      <button style={btn()} onClick={toggleBlank} disabled={busy === 'blank'}>
+                      <button data-testid="device-display-blank" style={btn()} onClick={toggleBlank} disabled={busy === 'blank'}>
                         {busy === 'blank' ? <Loader size={12} /> : <Power size={12} />}
                         {blanked ? '恢复输出' : '黑屏'}
                       </button>
@@ -688,6 +691,7 @@ function DevicePane({ device }: { device: Device }) {
                     {statRow('画面', blanked ? '黑屏' : '正常')}
                     <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                       <button
+                        data-testid="device-display-plug"
                         style={btn(plugged ? 'danger' : 'primary')}
                         onClick={togglePlug}
                         disabled={busy === 'plug'}
@@ -726,10 +730,10 @@ function DevicePane({ device }: { device: Device }) {
                     {statRow('后端', status?.caps?.usb?.udisk || '未配置')}
                     {statRow('控制器', status?.caps?.usb?.udc || '-')}
                     <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                      <button style={btn('primary')} onClick={mountUdisk} disabled={busy === 'usb' || udiskMounted}>
+                      <button data-testid="device-usb-mount" style={btn('primary')} onClick={mountUdisk} disabled={busy === 'usb' || udiskMounted}>
                         {busy === 'usb' ? <Loader size={12} /> : <Usb size={12} />} 挂载为 U 盘
                       </button>
-                      <button style={btn()} onClick={ejectUdisk} disabled={busy === 'usb' || !udiskMounted}>
+                      <button data-testid="device-usb-eject" style={btn()} onClick={ejectUdisk} disabled={busy === 'usb' || !udiskMounted}>
                         <Power size={12} /> 拔出
                       </button>
                     </div>
@@ -789,16 +793,18 @@ function DevicePane({ device }: { device: Device }) {
                     />
                     <div style={{ display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
                       <button
+                        data-testid="device-uvc-on"
                         style={btn('primary')}
                         onClick={uvcOn}
                         disabled={busy === 'uvc' || !uvcSupported || uvcBound}
                       >
                         {busy === 'uvc' ? <Loader size={12} /> : <Usb size={12} />} 启用摄像头
                       </button>
-                      <button style={btn()} onClick={uvcOff} disabled={busy === 'uvc' || !uvcBound}>
+                      <button data-testid="device-uvc-off" style={btn()} onClick={uvcOff} disabled={busy === 'uvc' || !uvcBound}>
                         <Power size={12} /> 停用
                       </button>
                       <button
+                        data-testid="device-uvc-choose"
                         style={btn()}
                         onClick={() => uvcFileRef.current?.click()}
                         disabled={busy === 'uvc' || !uvcSupported}
@@ -822,7 +828,7 @@ function DevicePane({ device }: { device: Device }) {
                   <div style={{ ...panel, display: 'flex', gap: 10, alignItems: 'flex-end', flexWrap: 'wrap' }}>
                     <div style={{ flex: '1 1 220px', minWidth: 180 }}>
                       <div style={label}>端口</div>
-                      <select value={serialDev} onChange={(e) => setSerialDev(e.target.value)} style={input}>
+                      <select data-testid="device-serial-port" value={serialDev} onChange={(e) => setSerialDev(e.target.value)} style={input}>
                         {ports.map((p) => (
                           <option key={p.path} value={p.path}>
                             {p.path} {p.description ? `(${p.description})` : ''}
@@ -834,6 +840,7 @@ function DevicePane({ device }: { device: Device }) {
                     <div style={{ width: 110 }}>
                       <div style={label}>波特率</div>
                       <input
+                        data-testid="device-serial-baud"
                         list={`device-baud-${device.key}`}
                         value={baud}
                         onChange={(e) => setBaud(Number(e.target.value) || 115200)}
@@ -845,15 +852,15 @@ function DevicePane({ device }: { device: Device }) {
                         ))}
                       </datalist>
                     </div>
-                    <button style={btn()} onClick={loadPorts}>
+                    <button data-testid="device-serial-refresh" style={btn()} onClick={loadPorts}>
                       <RefreshCw size={12} /> 刷新
                     </button>
                     {serialOpen ? (
-                      <button style={btn('danger')} onClick={closeSerial}>
+                      <button data-testid="device-serial-close" style={btn('danger')} onClick={closeSerial}>
                         <X size={12} /> 关闭
                       </button>
                     ) : (
-                      <button style={btn('primary')} onClick={openSerial} disabled={!serialDev}>
+                      <button data-testid="device-serial-open" style={btn('primary')} onClick={openSerial} disabled={!serialDev}>
                         <Cable size={12} /> 打开
                       </button>
                     )}
@@ -885,6 +892,7 @@ function DevicePane({ device }: { device: Device }) {
 
                   <div style={{ display: 'flex', gap: 8 }}>
                     <input
+                      data-testid="device-serial-input"
                       value={serialInput}
                       onChange={(e) => setSerialInput(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && sendSerial()}
@@ -892,7 +900,7 @@ function DevicePane({ device }: { device: Device }) {
                       disabled={!serialOpen}
                       style={{ ...input, flex: 1 }}
                     />
-                    <button style={btn('primary')} onClick={sendSerial} disabled={!serialOpen}>
+                    <button data-testid="device-serial-send" style={btn('primary')} onClick={sendSerial} disabled={!serialOpen}>
                       <Send size={12} /> 发送
                     </button>
                   </div>
@@ -909,11 +917,11 @@ function DevicePane({ device }: { device: Device }) {
                     </span>
                     <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
                       {ftpPath !== '/' && (
-                        <button style={btn()} onClick={() => loadFtp(ftpPath.replace(/\/[^/]+\/?$/, '') || '/')}>
+                        <button data-testid="device-ftp-up" style={btn()} onClick={() => loadFtp(ftpPath.replace(/\/[^/]+\/?$/, '') || '/')}>
                           上一级
                         </button>
                       )}
-                      <button style={btn()} onClick={() => loadFtp('/')}>
+                      <button data-testid="device-ftp-root" style={btn()} onClick={() => loadFtp('/')}>
                         <RefreshCw size={12} /> 根目录
                       </button>
                     </div>
@@ -943,6 +951,7 @@ function DevicePane({ device }: { device: Device }) {
                       {ftpEntries.map((e) => (
                         <div
                           key={e.name}
+                          data-testid={`device-ftp-item-${e.name}`}
                           onClick={() => e.dir && loadFtp(`${ftpPath.replace(/\/$/, '')}/${e.name}`)}
                           style={{
                             padding: '7px 8px',
@@ -1002,7 +1011,7 @@ function DevicePane({ device }: { device: Device }) {
                       usbNet?.up ? `${usbNet.iface} ${usbNet.addresses?.[0] || usbNet.ip}` : '未启用',
                     )}
                     <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                      <button style={btn()} onClick={() => { loadNet(); loadNetProfiles(); }}>
+                      <button data-testid="device-wifi-refresh" style={btn()} onClick={() => { loadNet(); loadNetProfiles(); }}>
                         <RefreshCw size={12} /> 刷新状态
                       </button>
                     </div>
@@ -1016,6 +1025,7 @@ function DevicePane({ device }: { device: Device }) {
                       <Wifi size={13} color={c.primary} />
                       <span style={{ fontSize: 12, fontWeight: 600 }}>可用网络</span>
                       <button
+                        data-testid="device-wifi-scan"
                         style={{ ...btn(), marginLeft: 'auto', padding: '4px 8px', fontSize: 11 }}
                         onClick={scanNetworks}
                         disabled={netScanning}
@@ -1029,6 +1039,7 @@ function DevicePane({ device }: { device: Device }) {
                         return (
                           <div
                             key={n.ssid}
+                            data-testid={`device-wifi-network-${n.ssid}`}
                             onClick={() => { setNetSelected(n.ssid); setNetPassword(''); setNetError(''); }}
                             style={{
                               display: 'flex',
@@ -1073,6 +1084,7 @@ function DevicePane({ device }: { device: Device }) {
                           {needsPassword && (
                             <input
                               type="password"
+                              data-testid="device-wifi-password"
                               value={netPassword}
                               onChange={(e) => setNetPassword(e.target.value)}
                               onKeyDown={(e) => e.key === 'Enter' && connectWifi()}
@@ -1081,6 +1093,7 @@ function DevicePane({ device }: { device: Device }) {
                             />
                           )}
                           <button
+                            data-testid="device-wifi-connect"
                             style={{ ...btn('primary'), width: '100%', marginTop: 8 }}
                             onClick={connectWifi}
                             disabled={netBusy || (needsPassword && !netPassword)}
@@ -1118,6 +1131,7 @@ function DevicePane({ device }: { device: Device }) {
                           <span style={{ fontSize: 9, color: c.textTertiary }}>自动</span>
                         )}
                         <button
+                          data-testid={`device-wifi-forget-${p.ssid || p.name}`}
                           style={{ ...btn('danger'), padding: '3px 7px', fontSize: 10 }}
                           onClick={() => forgetWifi(p.ssid || p.name)}
                           title="删除该 WiFi 配置"

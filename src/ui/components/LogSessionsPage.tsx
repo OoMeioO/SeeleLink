@@ -122,14 +122,14 @@ export const LogSessionsPage: React.FC = () => {
         <span style={{ fontSize: 12, opacity: 0.6 }}>
           总计 <b style={{ color: quotaPct > 85 ? '#ff6b6b' : colors.primary }}>{fmtSize(total)}</b> / 配额 {fmtSize(maxTotalMb)}
         </span>
-        <button onClick={runCleanup} style={{
+        <button data-testid="logs-cleanup" onClick={runCleanup} style={{
           display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 8,
           background: 'transparent', border: `1px solid ${colors.border}`, color: colors.primary,
           cursor: 'pointer', fontSize: 12,
         }}>
           <AlertTriangle size={13} /> 清理超限…
         </button>
-        <button onClick={load} style={{
+        <button data-testid="logs-refresh" onClick={load} style={{
           display: 'flex', alignItems: 'center', gap: 6, padding: '6px 12px', borderRadius: 8,
           background: 'transparent', border: `1px solid ${colors.border}`, color: fg,
           cursor: 'pointer', fontSize: 12, opacity: 0.8,
@@ -142,20 +142,20 @@ export const LogSessionsPage: React.FC = () => {
       <div style={{ display: 'flex', alignItems: 'end', gap: 12, flexWrap: 'wrap', flexShrink: 0 }}>
         <div>
           <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 3 }}>单文件滚动上限 (MB)</div>
-          <input type="number" min={1} value={maxFileMb} onChange={(e) => setMaxFileMb(Math.max(1, Number(e.target.value) || 1))}
+          <input data-testid="logs-max-file" type="number" min={1} value={maxFileMb} onChange={(e) => setMaxFileMb(Math.max(1, Number(e.target.value) || 1))}
             style={{ width: 90, padding: '6px 8px', borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, fontSize: 12 }} />
         </div>
         <div>
           <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 3 }}>总配额上限 (MB)</div>
-          <input type="number" min={1} value={maxTotalMb} onChange={(e) => setMaxTotalMb(Math.max(1, Number(e.target.value) || 1))}
+          <input data-testid="logs-max-total" type="number" min={1} value={maxTotalMb} onChange={(e) => setMaxTotalMb(Math.max(1, Number(e.target.value) || 1))}
             style={{ width: 90, padding: '6px 8px', borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, fontSize: 12 }} />
         </div>
         <div style={{ flex: 1, minWidth: 220 }}>
           <div style={{ fontSize: 11, opacity: 0.6, marginBottom: 3 }}>日志根目录</div>
           <div style={{ display: 'flex', gap: 6 }}>
-            <input value={logsRoot} onChange={(e) => setLogsRoot(e.target.value)}
+            <input data-testid="logs-root-input" value={logsRoot} onChange={(e) => setLogsRoot(e.target.value)}
               style={{ flex: 1, padding: '6px 8px', borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, fontSize: 12 }} />
-            <button onClick={saveConfig} disabled={saving} style={{
+            <button data-testid="logs-save" onClick={saveConfig} disabled={saving} style={{
               display: 'flex', alignItems: 'center', gap: 5, padding: '6px 12px', borderRadius: 8,
               background: colors.primary, color: white(colors.primary), border: 'none', cursor: 'pointer', fontSize: 12, fontWeight: 600,
               opacity: saving ? 0.6 : 1,
@@ -201,11 +201,11 @@ export const LogSessionsPage: React.FC = () => {
                     <span style={{ fontSize: 10, color: '#ffb020' }}>大</span>
                   )}
                   <div style={{ display: 'flex', gap: 4 }}>
-                    <button onClick={async () => { await window.electronAPI.logSessionOpen(s.device, s.session); }} title="打开文件夹"
+                    <button data-testid={`logs-open-${s.session}`} onClick={async () => { await window.electronAPI.logSessionOpen(s.device, s.session); }} title="打开文件夹"
                       style={{ background: 'transparent', border: 'none', color: colors.primary, cursor: 'pointer', padding: 3 }}>
                       <FolderOpen size={14} />
                     </button>
-                    <button onClick={() => setDeleting(s)} title="删除"
+                    <button data-testid={`logs-delete-${s.session}`} onClick={() => setDeleting(s)} title="删除"
                       style={{ background: 'transparent', border: 'none', color: '#ff6b6b', cursor: 'pointer', padding: 3 }}>
                       <Trash2 size={14} />
                     </button>

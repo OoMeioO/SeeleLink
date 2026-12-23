@@ -54,6 +54,7 @@ export function AdbBridgeToolView({
         <div style={{ flex: 1 }} />
         <button
           type="button"
+          data-testid="adb-bridge-tool-new"
           onClick={onAdd}
           style={{
             height: 28, padding: '0 10px', display: 'inline-flex', alignItems: 'center', gap: 5,

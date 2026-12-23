@@ -59,6 +59,7 @@ const FormDialogBody: React.FC<{
         <div style={{ flex: 1 }} />
         <button
           type="button"
+          data-testid="form-dialog-cancel"
           onClick={() => requestClose('cancel')}
           disabled={isBusy}
           style={{
@@ -70,6 +71,7 @@ const FormDialogBody: React.FC<{
         </button>
         <button
           type="submit"
+          data-testid="form-dialog-submit"
           disabled={!!submitDisabled || isBusy}
           style={{
             padding: '6px 16px', fontSize: 12, borderRadius: 4,

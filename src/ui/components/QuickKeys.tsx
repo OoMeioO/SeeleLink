@@ -135,10 +135,11 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
     }
   }, [execAdb, deviceId, onKey]);
 
-  const numInput = (v: string, setV: (s: string) => void) => (
+  const numInput = (v: string, setV: (s: string) => void, testId: string) => (
     <input
       type="text"
       inputMode="numeric"
+      data-testid={testId}
       value={v}
       onChange={(e) => setV(e.target.value.replace(/\D/g, ''))}
       placeholder="port"
@@ -158,10 +159,11 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 5, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 10, color: colors.textTertiary }}>转发: 本机</span>
-          {numInput(hostPort, setHostPort)}
+          {numInput(hostPort, setHostPort, 'quickkeys-fwd-host-port')}
           <span style={{ fontSize: 10, color: colors.textTertiary }}>→ 设备</span>
-          {numInput(devPort, setDevPort)}
+          {numInput(devPort, setDevPort, 'quickkeys-fwd-dev-port')}
           <button
+            data-testid="quickkeys-add-forward"
             onClick={handleAddForward}
             disabled={busy !== null || !hostPort || !devPort}
             style={{
@@ -174,10 +176,11 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
         </div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 10, color: colors.textTertiary }}>反向: 设备</span>
-          {numInput(revDevPort, setRevDevPort)}
+          {numInput(revDevPort, setRevDevPort, 'quickkeys-rev-dev-port')}
           <span style={{ fontSize: 10, color: colors.textTertiary }}>→ 本机</span>
-          {numInput(revHostPort, setRevHostPort)}
+          {numInput(revHostPort, setRevHostPort, 'quickkeys-rev-host-port')}
           <button
+            data-testid="quickkeys-add-reverse"
             onClick={handleAddReverse}
             disabled={busy !== null || !revDevPort || !revHostPort}
             style={{
@@ -187,7 +190,7 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
           >
             {busy === 'rev' ? '...' : <><Plus size={11} style={{ verticalAlign: 'middle' }} /> 添加</>}
           </button>
-          <button onClick={refreshRules} disabled={loadingRules} title="刷新" style={{ padding: '3px 8px', background: 'none', border: 'none', color: colors.textTertiary, cursor: 'pointer' }}>
+          <button data-testid="quickkeys-refresh-rules" onClick={refreshRules} disabled={loadingRules} title="刷新" style={{ padding: '3px 8px', background: 'none', border: 'none', color: colors.textTertiary, cursor: 'pointer' }}>
             <RefreshCw size={11} style={loadingRules ? { animation: 'spin 1s linear infinite' } : undefined} />
           </button>
         </div>
@@ -202,7 +205,7 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
                 <span style={{ color: colors.textSecondary, flexShrink: 0 }}>{r.kind === 'forward' ? '本机' : '设备'}</span>
                 <code style={{ flex: 1, color: colors.text }}>{r.local}</code>
                 <span style={{ color: colors.textTertiary }}>→ {r.remote}</span>
-                <button onClick={() => handleRemove(r)} title="移除" style={{ padding: 0, border: 'none', background: 'none', color: colors.textTertiary, cursor: 'pointer', flexShrink: 0 }}>
+                <button data-testid={`quickkeys-remove-rule-${i}`} onClick={() => handleRemove(r)} title="移除" aria-label={`移除转发规则 ${r.local}`} style={{ padding: 0, border: 'none', background: 'none', color: colors.textTertiary, cursor: 'pointer', flexShrink: 0 }}>
                   <Trash2 size={11} />
                 </button>
               </div>
@@ -221,6 +224,7 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
         </div>
         <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginBottom: 6, flexWrap: 'wrap' }}>
           <button
+            data-testid="quickkeys-wake"
             onClick={handleWake}
             disabled={sending}
             style={{
@@ -236,6 +240,7 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, 
           {REMOTE_KEYS_DEDUPED.map((k) => (
             <button
               key={k.code + '-' + k.label}
+              data-testid={`quickkeys-key-${k.code}`}
               disabled={sending}
               title={k.hint || ('keyevent ' + k.code)}
               onClick={() => handleKey(k.code)}

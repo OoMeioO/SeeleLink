@@ -71,6 +71,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           <button
             ref={cancelRef}
             type="button"
+            data-testid="confirm-dialog-cancel"
             onClick={onCancel}
             disabled={busy}
             style={{
@@ -82,6 +83,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
           </button>
           <button
             type="button"
+            data-testid="confirm-dialog-confirm"
             onClick={handleConfirm}
             disabled={busy}
             style={{

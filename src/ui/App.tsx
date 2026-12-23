@@ -2315,8 +2315,8 @@ export default function App() {
                         ))}
                       </div>
                       <span style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', minWidth: 50, textAlign: 'right' }}>当前 {zoom}%</span>
-                      <button type="button" title="缩小" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Minus size={13} /></button>
-                      <button type="button" title="放大" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Plus size={13} /></button>
+                      <button type="button" data-testid="zoom-minus" title="缩小" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Minus size={13} /></button>
+                      <button type="button" data-testid="zoom-plus" title="放大" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Plus size={13} /></button>
                     </div>
                   </SettingsRow>
                   <SettingsRow icon={<Globe size={16} />} label="界面语言" description="界面文案以中文为主；技术专名保留英文（Control API、MCP Server、WebBridge、Tailnet、TLS）">
@@ -2371,12 +2371,12 @@ export default function App() {
                     {logCfg ? (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
                         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
-                          <input type="checkbox" checked={logCfg.enabled} onChange={e => setLogCfg({ ...logCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+                          <input data-testid="log-enabled" type="checkbox" checked={logCfg.enabled} onChange={e => setLogCfg({ ...logCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
                         </label>
                         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                          <input value={logCfg.path} onChange={e => setLogCfg({ ...logCfg, path: e.target.value })} placeholder="默认: 工作区 logs 目录" style={{ ...settingsInputStyle, flex: 1, minWidth: 160 }} />
-                          <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setLogCfg({ ...logCfg, path: d }); }} style={settingsGhostBtnStyle}>选择目录</button>
-                          <button onClick={saveLogCfg} style={settingsPrimaryBtnStyle}>保存</button>
+                          <input data-testid="log-path-input" value={logCfg.path} onChange={e => setLogCfg({ ...logCfg, path: e.target.value })} placeholder="默认: 工作区 logs 目录" style={{ ...settingsInputStyle, flex: 1, minWidth: 160 }} />
+                          <button data-testid="log-path-choose" onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setLogCfg({ ...logCfg, path: d }); }} style={settingsGhostBtnStyle}>选择目录</button>
+                          <button data-testid="log-save" onClick={saveLogCfg} style={settingsPrimaryBtnStyle}>保存</button>
                         </div>
                       </div>
                     ) : <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>加载中…</span>}
@@ -2400,6 +2400,7 @@ export default function App() {
                         <button
                           type="button"
                           key={key}
+                          data-testid={`window-capture-${key}`}
                           onClick={() => handleWindowCaptureModeChange(key)}
                           data-active={windowCaptureMode === key ? 'true' : 'false'}
                           style={{
@@ -2417,6 +2418,7 @@ export default function App() {
                   <SettingsRow icon={<Folder size={16} />} label="SSH 路径跟随" description="终端里执行 cd 切换目录时，文件面板跟随显示该目录内容（需 SSH 连接已建立）">
                     <button
                       type="button"
+                      data-testid="follow-path-toggle"
                       onClick={toggleFollowPath}
                       style={{
                         ...settingsBtnStyle,
@@ -2435,8 +2437,8 @@ export default function App() {
                   <SettingsRow icon={<FileText size={16} />} label="用户配置文件" description="所有设置与连接均保存在此独立文件，应用更新不会改动；可打开查看/备份">
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 300 }}>
                       <code style={{ flex: 1, minWidth: 200, fontSize: 11, color: 'var(--text-secondary)', wordBreak: 'break-all', background: 'var(--bg, #0E0F12)', border: '1px solid var(--border, #262A33)', borderRadius: 6, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
-                      <button onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={settingsGhostBtnStyle}>打开</button>
-                      <button onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={settingsGhostBtnStyle}>复制</button>
+                      <button data-testid="config-open" onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={settingsGhostBtnStyle}>打开</button>
+                      <button data-testid="config-copy" onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={settingsGhostBtnStyle}>复制</button>
                     </div>
                   </SettingsRow>
                 </div>
@@ -2471,7 +2473,7 @@ export default function App() {
                         <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>端口</span>
                         <input data-testid="control-port" value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
                         <button data-testid="control-save" onClick={saveControlCfg} style={settingsPrimaryBtnStyle}>保存</button>
-                        <button onClick={() => window.electronAPI?.controlApiRestart?.()} style={settingsGhostBtnStyle}>重启服务</button>
+                        <button data-testid="control-restart" onClick={() => window.electronAPI?.controlApiRestart?.()} style={settingsGhostBtnStyle}>重启服务</button>
                       </div>
                     </div>
                   ) : <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>加载中…</span>}
@@ -2516,7 +2518,7 @@ export default function App() {
                           style={{ ...settingsInputStyle, flex: 1, minWidth: 180 }}
                         />
                         {mcpCfg.tokenSet && (
-                          <button type="button" disabled={!isElectronShell} onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={settingsGhostBtnStyle}>清除</button>
+                          <button type="button" data-testid="mcp-token-clear" disabled={!isElectronShell} onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={settingsGhostBtnStyle}>清除</button>
                         )}
                       </div>
                       {mcpCfg.tokenSet && !mcpCfg.tokenDirty && (
@@ -2672,14 +2674,15 @@ export default function App() {
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                       <input
                         type="text"
+                        data-testid="workspace-root-input"
                         value={workspaceRoot}
                         onChange={e => setWorkspaceRoot(e.target.value)}
                         placeholder="默认: ~/.seelelink/workspace（留空 = 默认）"
                         style={{ ...settingsInputStyle, flex: 1, minWidth: 220 }}
                       />
-                      <button onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) saveWorkspace(dir); }} style={settingsGhostBtnStyle}>选择目录</button>
-                      <button onClick={() => saveWorkspace(workspaceRoot)} style={settingsPrimaryBtnStyle}>应用</button>
-                      <button onClick={() => saveWorkspace('')} style={settingsGhostBtnStyle}>恢复默认</button>
+                      <button data-testid="workspace-root-choose" onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) saveWorkspace(dir); }} style={settingsGhostBtnStyle}>选择目录</button>
+                      <button data-testid="workspace-root-apply" onClick={() => saveWorkspace(workspaceRoot)} style={settingsPrimaryBtnStyle}>应用</button>
+                      <button data-testid="workspace-root-reset" onClick={() => saveWorkspace('')} style={settingsGhostBtnStyle}>恢复默认</button>
                     </div>
                     {(Object.keys(WORKSPACE_ITEM_LABELS) as (keyof WorkspaceItems)[]).map(key => {
                       const meta = WORKSPACE_ITEM_LABELS[key];
@@ -2690,6 +2693,7 @@ export default function App() {
                         <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                           <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', width: 84, flexShrink: 0 }}>{meta.label}</span>
                           <button
+                            data-testid={`workspace-item-mode-${key}`}
                             onClick={() => setWorkspaceItem(key, { mode: mode === 'workspace' ? 'custom' : 'workspace', path: item?.path || '' })}
                             style={{
                               ...settingsBtnStyle, height: 26, padding: '0 8px', fontSize: 10.5,
@@ -2703,12 +2707,13 @@ export default function App() {
                             <>
                               <input
                                 type="text"
+                                data-testid={`workspace-item-path-${key}`}
                                 value={item?.path || ''}
                                 placeholder={meta.hint}
                                 onChange={e => setWorkspaceItem(key, { mode: 'custom', path: e.target.value })}
                                 style={{ ...settingsInputStyle, flex: 1, minWidth: 160 }}
                               />
-                              <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setWorkspaceItem(key, { mode: 'custom', path: d }); }} style={settingsGhostBtnStyle}>浏览</button>
+                              <button data-testid={`workspace-item-browse-${key}`} onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setWorkspaceItem(key, { mode: 'custom', path: d }); }} style={settingsGhostBtnStyle}>浏览</button>
                             </>
                           ) : (
                             <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary)', wordBreak: 'break-all', minWidth: 0 }} title={resolved}>{resolved}</span>
@@ -3734,6 +3739,7 @@ function WebBridgeSettings() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
+            data-testid="webbridge-toggle"
             onClick={() => handleToggle(!wbEnabled)}
             style={{
               height: 24,
@@ -3783,14 +3789,14 @@ function WebBridgeSettings() {
         <div style={{ fontSize: 11, fontWeight: 500, color: colors.text, marginBottom: 6 }}>HTTP 访问地址（浏览器直接打开）</div>
         <div style={rowStyle}>
           <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.textSecondary, flex: 1 }}>本机: {localHttp}</code>
-          <button type="button" onClick={() => copyToClipboard(localHttp, 'lh')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+          <button type="button" data-testid="webbridge-copy-local" onClick={() => copyToClipboard(localHttp, 'lh')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
             {copied === 'lh' ? '✓' : '复制'}
           </button>
         </div>
         {lanHttp && lanHttp !== localHttp && (
           <div style={rowStyle}>
             <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.primary, flex: 1 }}>局域网: {lanHttp}</code>
-            <button type="button" onClick={() => copyToClipboard(lanHttp, 'lws-h')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+            <button type="button" data-testid="webbridge-copy-lan" onClick={() => copyToClipboard(lanHttp, 'lws-h')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
               {copied === 'lws-h' ? '✓' : '复制'}
             </button>
           </div>
@@ -3823,6 +3829,7 @@ function WebBridgeSettings() {
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 4 }}>
           <input
             type="text"
+            data-testid="webbridge-token-input"
             value={tokenInput}
             onChange={e => setTokenInput(e.target.value)}
             placeholder={hasToken ? '已配置（系统密钥库）；输入新 token 可替换（≥8，非回环需 ≥24）' : '输入 token（至少 8 个字符；非回环需 ≥24）'}
@@ -3839,6 +3846,7 @@ function WebBridgeSettings() {
           />
           <button
             type="button"
+            data-testid="webbridge-token-save"
             onClick={handleSaveToken}
             disabled={saving}
             style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11 }}
@@ -3847,6 +3855,7 @@ function WebBridgeSettings() {
           </button>
           <button
             type="button"
+            data-testid="webbridge-token-regenerate"
             onClick={handleRegenerateToken}
             style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11, color: colors.warning || '#f59e0b' }}
           >
@@ -3959,17 +3968,20 @@ function UpdateSettings() {
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" style={btn()} disabled={busy || status === 'checking'}
+                data-testid="update-check"
                 onClick={() => apply(window.electronAPI?.updateCheck)}>
                 {status === 'checking' ? '检查中…' : '检查更新'}
               </button>
               {status === 'available' && (
                 <button type="button" style={btn(true)} disabled={busy}
+                  data-testid="update-download"
                   onClick={() => apply(window.electronAPI?.updateDownload)}>
                   下载 v{state?.latestVersion}
                 </button>
               )}
               {canInstall && (
                 <button type="button" style={btn(true)} disabled={busy}
+                  data-testid="update-install"
                   onClick={() => apply(window.electronAPI?.updateInstall)}>
                   {state?.canAutoInstall ? '安装并重启' : '打开安装包'}
                 </button>
@@ -3986,7 +3998,7 @@ function UpdateSettings() {
                 安装器会替换 /Applications/SeeleLink.app；安装完成后 Dock/启动台图标自动指向新版本。
               </div>
             )}
-            <button type="button" onClick={toggleAuto}
+            <button type="button" data-testid="update-auto-check" onClick={toggleAuto}
               style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '4px 0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
               <span style={{ width: 32, height: 18, borderRadius: 9, position: 'relative', flexShrink: 0, backgroundColor: autoCheck ? colors.primary : colors.bgTertiary, transition: 'all 0.15s' }}>
                 <span style={{ position: 'absolute', top: 2, left: autoCheck ? 16 : 2, width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', transition: 'all 0.15s' }} />
@@ -4042,6 +4054,7 @@ function BackgroundModeSettings() {
   const toggleRow = (on: boolean, label: string, desc: string, key: keyof Pick<StartupConfig, 'autoLaunch' | 'launchHidden' | 'minimizeToTray'>, color: string) => (
     <button
       type="button"
+      data-testid={`startup-${key}`}
       onClick={() => set({ [key]: !on } as Partial<StartupConfig>)}
       style={{
         display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '6px 0',
@@ -4107,6 +4120,7 @@ function BackgroundModeSettings() {
           </code>
           <button
             type="button"
+            data-testid="startup-lan-copy"
             onClick={() => {
               if (!lanUrl) return;
               navigator.clipboard.writeText(lanUrl).then(() => { setCopied('lan'); setTimeout(() => setCopied(null), 1500); });

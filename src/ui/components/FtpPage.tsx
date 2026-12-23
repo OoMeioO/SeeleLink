@@ -384,20 +384,21 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         <Globe size={14} style={{ color: colors.primary, flexShrink: 0 }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 120 }}>
           <span style={fieldLabel}><Globe size={10} /> 主机</span>
-          <input type="text" value={host} onChange={e => setHost(e.target.value)} placeholder="192.0.2.100" style={inputStyle} disabled={connected} />
+          <input type="text" data-testid="ftp-host" value={host} onChange={e => setHost(e.target.value)} placeholder="192.0.2.100" style={inputStyle} disabled={connected} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 64 }}>
           <span style={fieldLabel}>端口</span>
-          <input type="text" value={port} onChange={e => setPort(e.target.value.replace(/\D/g, ''))} placeholder="21" style={inputStyle} disabled={connected} />
+          <input type="text" data-testid="ftp-port" value={port} onChange={e => setPort(e.target.value.replace(/\D/g, ''))} placeholder="21" style={inputStyle} disabled={connected} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 120 }}>
           <span style={fieldLabel}><User size={10} /> 用户</span>
-          <input type="text" value={username} onChange={e => setUsername(e.target.value)} placeholder="anonymous" style={inputStyle} disabled={connected} />
+          <input type="text" data-testid="ftp-user" value={username} onChange={e => setUsername(e.target.value)} placeholder="anonymous" style={inputStyle} disabled={connected} />
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: 140 }}>
           <span style={fieldLabel}><Lock size={10} /> 密码</span>
           <div style={{ position: 'relative', display: 'flex' }}>
             <input
+              data-testid="ftp-password"
               type={showPassword ? 'text' : 'password'}
               value={password}
               onChange={e => setPassword(e.target.value)}
@@ -407,6 +408,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
             />
             <button
               type="button"
+              data-testid="ftp-toggle-password"
               onClick={() => setShowPassword(v => !v)}
               title={showPassword ? '隐藏密码' : '显示密码'}
               aria-label={showPassword ? '隐藏密码' : '显示密码'}
@@ -424,13 +426,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 110 }}>
           <span style={fieldLabel}><KeyRound size={10} /> 配置名(可选)</span>
           <div style={{ display: 'flex', gap: 4 }}>
-            <input type="text" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="如:电视板" style={{ ...inputStyle, flex: 1 }} disabled={connected} />
-            <button onClick={saveAsConnection} title="保存到左侧连接列表(同 SSH 一样可多开)" style={{ ...btnStyle, padding: '4px 8px' }}><Plus size={12} /></button>
+            <input type="text" data-testid="ftp-profile-name" value={profileName} onChange={e => setProfileName(e.target.value)} placeholder="如:电视板" style={{ ...inputStyle, flex: 1 }} disabled={connected} />
+            <button data-testid="ftp-save-connection" onClick={saveAsConnection} title="保存到左侧连接列表(同 SSH 一样可多开)" style={{ ...btnStyle, padding: '4px 8px' }}><Plus size={12} /></button>
           </div>
           {savedMsg && <div style={{ fontSize: 10, color: colors.success }}>{savedMsg}</div>}
         </div>
         {!connected ? (
           <button
+            data-testid="ftp-connect"
             onClick={handleConnect}
             disabled={connecting || !host.trim()}
             style={{ padding: '6px 16px', background: colors.success, color: whiteTxt(colors.success), border: 'none', borderRadius: 4, cursor: connecting || !host.trim() ? 'not-allowed' : 'pointer', fontSize: 12, alignSelf: 'flex-end' }}
@@ -439,6 +442,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
           </button>
         ) : (
           <button
+            data-testid="ftp-disconnect"
             onClick={handleDisconnect}
             style={{ padding: '6px 16px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.borderHover}`, borderRadius: 4, cursor: 'pointer', fontSize: 12, alignSelf: 'flex-end' }}
           >
@@ -454,7 +458,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
 
       {/* ── Error bar ── */}
       {error && (
-        <div style={{ padding: '6px 12px', background: colors.bgTertiary, borderBottom: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div data-testid="ftp-error" role="alert" style={{ padding: '6px 12px', background: colors.bgTertiary, borderBottom: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 6 }}>
           <X size={12} style={{ cursor: 'pointer' }} onClick={() => setError('')} />{error}
         </div>
       )}
@@ -465,16 +469,17 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, borderRight: `1px solid ${colors.border}` }}>
           {/* Toolbar */}
           <div style={{ padding: '8px 12px', background: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            <button onClick={goBack} disabled={history.length <= 1} style={btnStyle} title="后退"><ArrowLeft size={14} /></button>
-            <button onClick={goUp} disabled={!cwd || cwd === '/'} style={btnStyle} title="上层"><HardDrive size={14} /></button>
-            <button onClick={() => refreshDir(cwd)} disabled={loading} style={btnStyle} title="刷新">
+            <button data-testid="ftp-back" onClick={goBack} disabled={history.length <= 1} style={btnStyle} title="后退"><ArrowLeft size={14} /></button>
+            <button data-testid="ftp-up" onClick={goUp} disabled={!cwd || cwd === '/'} style={btnStyle} title="上层"><HardDrive size={14} /></button>
+            <button data-testid="ftp-refresh" onClick={() => refreshDir(cwd)} disabled={loading} style={btnStyle} title="刷新">
               <RefreshCw size={13} style={loading ? { animation: 'spin 1s linear infinite', verticalAlign: 'middle' } : { verticalAlign: 'middle' }} />
             </button>
-            <button onClick={makeDir} disabled={!connected} style={btnStyle} title="新建目录"><Plus size={14} /></button>
+            <button data-testid="ftp-mkdir" onClick={makeDir} disabled={!connected} style={btnStyle} title="新建目录"><Plus size={14} /></button>
             <span style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
               <input
                 ref={pathInputRef}
                 data-no-file-drop="1"
+                data-testid="ftp-path-input"
                 value={pathInput}
                 onChange={e => setPathInput(e.target.value)}
                 onFocus={() => { pathFocusedRef.current = true; }}
@@ -488,9 +493,10 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                 style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }}
               />
               {/* mousedown preventDefault:避免点按钮时输入框先 blur 把粘贴的路径回填掉 */}
-              <button onMouseDown={e => e.preventDefault()} onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
+              <button data-testid="ftp-jump" onMouseDown={e => e.preventDefault()} onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
             </span>
             <button
+              data-testid="ftp-upload"
               onClick={() => fileInputRef.current?.click()}
               disabled={!connected}
               style={{ padding: '6px 14px', background: colors.primary, color: whiteTxt(colors.primary), border: 'none', borderRadius: 4, cursor: connected ? 'pointer' : 'not-allowed', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}
@@ -516,6 +522,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
               items.map(item => (
                 <div
                   key={item.name}
+                  data-testid={`ftp-item-${item.name}`}
                   onClick={() => item.type === 'dir' && navigateTo((cwd === '/' ? '' : cwd) + '/' + item.name)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 10, padding: '8px 10px', borderRadius: 4, cursor: item.type === 'dir' ? 'pointer' : 'default',
@@ -552,13 +559,14 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
           <div style={{ padding: '8px 12px', borderBottom: `1px solid ${colors.border}`, display: 'flex', alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 11, color: colors.textSecondary, flexShrink: 0 }}>下载到:</span>
             <input
+              data-testid="ftp-download-dir"
               value={downloadDir}
               onChange={e => setDownloadDir(e.target.value)}
               placeholder="C:\seelelink-downloads"
               style={{ ...inputStyle, fontSize: 11, padding: '4px 6px' }}
             />
-            <button title="选择目录" onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) setDownloadDir(dir); }} style={{ ...btnStyle, padding: '3px 8px' }}><Folder size={12} /></button>
-            {downloadDir && <button title="清除" onClick={() => setDownloadDir('')} style={{ ...btnStyle, padding: '3px 8px' }}><X size={12} /></button>}
+            <button data-testid="ftp-download-dir-choose" title="选择目录" onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) setDownloadDir(dir); }} style={{ ...btnStyle, padding: '3px 8px' }}><Folder size={12} /></button>
+            {downloadDir && <button data-testid="ftp-download-dir-clear" title="清除" onClick={() => setDownloadDir('')} style={{ ...btnStyle, padding: '3px 8px' }}><X size={12} /></button>}
           </div>
           <div style={{ flex: 1, overflow: 'auto', padding: 10 }}>
             {transfers.length === 0 ? (
@@ -583,6 +591,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                     {!t.done && t.op === 'download' && (
                       <button
                         type="button"
+                        data-testid={`ftp-cancel-${t.id}`}
                         title={t.cancelling ? '正在取消…' : '取消下载'}
                         aria-label="取消下载"
                         disabled={!!t.cancelling}
@@ -598,16 +607,16 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                     {t.done && t.cancelled && (
                       <>
                         <span style={{ fontSize: 10, color: colors.textTertiary, flexShrink: 0 }}>已取消</span>
-                        <Trash2 size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
+                        <Trash2 data-testid={`ftp-remove-${t.id}`} size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
                       </>
                     )}
                     {t.done && !t.cancelled && t.error && (
-                      <Trash2 size={12} style={{ color: colors.error, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
+                      <Trash2 data-testid={`ftp-remove-${t.id}`} size={12} style={{ color: colors.error, cursor: 'pointer' }} onClick={() => removeTransfer(t.id)} />
                     )}
                     {t.done && !t.cancelled && !t.error && (
                       <>
                         <Check size={12} style={{ color: colors.success }} />
-                        <X size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} aria-label="从列表移除" onClick={() => removeTransfer(t.id)} />
+                        <X data-testid={`ftp-remove-${t.id}`} size={12} style={{ color: colors.textTertiary, cursor: 'pointer' }} aria-label="从列表移除" onClick={() => removeTransfer(t.id)} />
                       </>
                     )}
                     {!t.done && <Loader size={12} style={{ animation: 'spin 1s linear infinite', color: colors.textTertiary }} />}

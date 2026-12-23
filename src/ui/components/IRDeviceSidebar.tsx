@@ -169,6 +169,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
         <span style={{ fontSize: 10, color: colors.success, flexShrink: 0 }}>已添加</span>
       ) : (
         <button
+          data-testid={`ir-discover-add-${key}`}
           onClick={onAdd}
           style={{ fontSize: 10, padding: '1px 8px', borderRadius: 3, background: colors.primary, color: '#fff', border: 'none', cursor: 'pointer', flexShrink: 0 }}
         >+ 添加</button>
@@ -181,7 +182,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
       {/* 标题栏(与 SSH 一致的 16px 左右内边距) */}
       <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
         <span style={styles.sidebarTitle}>IR</span>
-        <button style={styles.buttonAdd} onClick={() => setShowAddDevice(true)} title="添加 IR 设备">
+        <button data-testid="ir-sidebar-add-device" style={styles.buttonAdd} onClick={() => setShowAddDevice(true)} title="添加 IR 设备">
           <Plus size={13} style={{ verticalAlign: 'middle' }} /> 添加设备
         </button>
       </div>
@@ -189,6 +190,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
       {/* 扫描操作区(核心) */}
       <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 6, borderBottom: `1px solid ${colors.border}` }}>
         <button
+          data-testid="ir-sidebar-scan-lan"
           onClick={scanLanDevices}
           disabled={lanScanning}
           style={{
@@ -202,13 +204,14 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
         </button>
         <div style={{ display: 'flex', gap: 6 }}>
           <button
+            data-testid="ir-sidebar-scan-adb"
             onClick={scanAdbDevices}
             disabled={scanning}
             style={{ ...styles.buttonSecondary, flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
           >
             <RefreshCw size={12} style={{ verticalAlign: 'middle' }} /> {scanning ? '...' : '扫描 ADB'}
           </button>
-          <button onClick={scanSerialPorts} style={{ ...styles.buttonSecondary, flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+          <button data-testid="ir-sidebar-scan-serial" onClick={scanSerialPorts} style={{ ...styles.buttonSecondary, flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
             <Cable size={12} style={{ verticalAlign: 'middle' }} /> 扫描串口
           </button>
         </div>
@@ -221,6 +224,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
           {sectionTitle(<Cable size={11} style={{ verticalAlign: 'middle' }} />, `红外小板 (USB)${irBoards.length ? ' · ' + irBoards.length : ''}`)}
           <div style={{ padding: '0 12px 6px' }}>
             <button
+              data-testid="ir-sidebar-detect-board"
               onClick={() => probeIrBoards(true, true)}
               disabled={boardProbing}
               style={{ ...styles.buttonSecondary, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
@@ -240,6 +244,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
               return (
                 <div
                   key={b.path}
+                  data-testid={`ir-sidebar-board-${b.path}`}
                   role="listitem"
                   onClick={busy ? undefined : () => onOpenBoard(b.path)}
                   className="fade-up"
@@ -297,6 +302,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
               return (
                 <div
                   key={device.id}
+                  data-testid={`ir-sidebar-device-${device.id}`}
                   role="listitem"
                   onClick={() => onOpenDevice(device)}
                   className="fade-up"
@@ -319,6 +325,7 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
                   </div>
                   {open && <span style={{ fontSize: 10, color: colors.success, flexShrink: 0 }}>已打开</span>}
                   <button
+                    data-testid={`ir-sidebar-device-delete-${device.id}`}
                     aria-label="Delete device"
                     onClick={e => { e.stopPropagation(); deleteDevice(device.id); }}
                     style={{
@@ -389,6 +396,8 @@ export const IRDeviceSidebar: React.FC<IRDeviceSidebarProps> = ({ irData, onIrDa
           return (
             <button
               key={item.id}
+              data-testid={`ir-nav-${item.id}`}
+              data-active={isActive ? 'true' : 'false'}
               onClick={() => onNavigate(item.id)}
               style={{
                 flex: 1, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 3,

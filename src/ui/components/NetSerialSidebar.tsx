@@ -178,6 +178,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
         <span style={{ fontSize: 10, color: c.textTertiary }}>{peers.length}</span>
         <button
           type="button"
+          data-testid="netserial-sidebar-refresh"
           onClick={() => { void runDiscover(); }}
           disabled={discovering}
           title="刷新发现：只读本机 tailscale status，不扫描网络、不自动连接"
@@ -200,6 +201,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {actionMsg && (
           <div
+            data-testid="netserial-sidebar-action-msg"
             style={{
               margin: '6px 8px',
               padding: '5px 8px',
@@ -274,6 +276,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                     if (session) onActivate(session.key);
                     else onConnect({ host, name, port: pPort });
                   }}
+                  data-testid={`netserial-peer-${host}`}
                   title={`${name} · ${address}`}
                   style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
                 >
@@ -312,6 +315,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                   {session && (status?.state === 'ready' || status?.state === 'connecting' || status?.state === 'reconnecting') ? (
                     <button
                       type="button"
+                      data-testid={`netserial-peer-disconnect-${host}`}
                       onClick={(e) => { e.stopPropagation(); onDisconnect(session.connId); }}
                       title="断开连接（不关闭标签）"
                       style={{ ...smallBtn, color: c.warning || '#f59e0b' }}
@@ -321,6 +325,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                   ) : (
                     <button
                       type="button"
+                      data-testid={`netserial-peer-connect-${host}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         if (session) {
@@ -338,6 +343,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                   )}
                   <button
                     type="button"
+                    data-testid={`netserial-peer-unpair-${host}`}
                     disabled={busy}
                     onClick={(e) => { e.stopPropagation(); void handleUnpair(peer); }}
                     title="取消配对"
@@ -426,6 +432,7 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
                   ) : (
                     <button
                       type="button"
+                      data-testid={`netserial-candidate-pair-${host}`}
                       disabled={busy || !host}
                       onClick={(e) => { e.stopPropagation(); void handlePairCandidate(cand); }}
                       title={`配对 ${host}（端口 ${portText}）`}

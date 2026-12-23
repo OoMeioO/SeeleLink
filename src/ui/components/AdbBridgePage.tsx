@@ -182,7 +182,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
           <div className="panel-card" style={{ flex: 1, minWidth: 300, background: 'var(--surface, #17191E)', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', padding: 14 }}>
             <div style={{ fontSize: 12, fontWeight: 600, color: colors.textSecondary, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Server size={13} style={{ verticalAlign: 'middle' }} /> 本机 adb server
-              <button onClick={loadStatus} disabled={loadingStatus} style={{ marginLeft: 'auto', padding: '2px 6px', background: 'none', border: 'none', color: colors.textTertiary, cursor: 'pointer' }}>
+              <button data-testid="adb-bridge-refresh-status" onClick={loadStatus} disabled={loadingStatus} style={{ marginLeft: 'auto', padding: '2px 6px', background: 'none', border: 'none', color: colors.textTertiary, cursor: 'pointer' }}>
                 <RefreshCw size={12} style={loadingStatus ? { animation: 'spin 1s linear infinite' } : undefined} />
               </button>
             </div>
@@ -204,7 +204,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
                 </span>
               )}
               {!status?.serverRunning && (
-                <button onClick={handleStartServer} disabled={startingServer} style={{ ...btnStyle, padding: '3px 10px', fontSize: 11 }}>
+                <button data-testid="adb-bridge-start-server" onClick={handleStartServer} disabled={startingServer} style={{ ...btnStyle, padding: '3px 10px', fontSize: 11 }}>
                   {startingServer ? <Loader size={11} style={{ animation: 'spin 1s linear infinite' }} /> : <Play size={11} style={{ verticalAlign: 'middle' }} />} 启动 server
                 </button>
               )}
@@ -265,7 +265,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
                 直接打开 Device Explorer / 选择设备即可看到本机设备,抓 profile 无障碍。SDK adb 连 localhost:5037 自动路由过来。
               </div>
             </div>
-            <button onClick={copyHint} style={{ ...btnStyle, marginTop: 10, fontSize: 11 }}><Copy size={11} style={{ verticalAlign: 'middle' }} /> 复制提示</button>
+            <button data-testid="adb-bridge-copy-hint" onClick={copyHint} style={{ ...btnStyle, marginTop: 10, fontSize: 11 }}><Copy size={11} style={{ verticalAlign: 'middle' }} /> 复制提示</button>
           </div>
         </div>
 
@@ -273,40 +273,40 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
         <div style={{ background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 14 }}>
           <div style={{ fontSize: 12, fontWeight: 600, color: colors.textSecondary, marginBottom: 12, display: 'flex', alignItems: 'center', gap: 6 }}>
             <Link2 size={13} style={{ verticalAlign: 'middle' }} /> SSH 反向隧道
-            <button onClick={handleSave} style={{ ...btnStyle, marginLeft: 'auto', fontSize: 11 }}><Save size={11} style={{ verticalAlign: 'middle' }} /> 保存配置</button>
+            <button data-testid="adb-bridge-save" onClick={handleSave} style={{ ...btnStyle, marginLeft: 'auto', fontSize: 11 }}><Save size={11} style={{ verticalAlign: 'middle' }} /> 保存配置</button>
           </div>
 
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 130 }}>
               <span style={fieldLabel}><Network size={10} /> 名称</span>
-              <input type="text" value={tunnel.name} onChange={e => onTunnelChange({ ...tunnel, name: e.target.value })} placeholder="如: 开发机" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-name" type="text" value={tunnel.name} onChange={e => onTunnelChange({ ...tunnel, name: e.target.value })} placeholder="如: 开发机" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 140, flex: 1 }}>
               <span style={fieldLabel}><Network size={10} /> Linux 主机</span>
-              <input type="text" value={tunnel.host} onChange={e => onTunnelChange({ ...tunnel, host: e.target.value })} placeholder="192.168.x.x 或主机名" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-host" type="text" value={tunnel.host} onChange={e => onTunnelChange({ ...tunnel, host: e.target.value })} placeholder="192.168.x.x 或主机名" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 120 }}>
               <span style={fieldLabel}><Users size={10} /> 用户名</span>
-              <input type="text" value={tunnel.user} onChange={e => onTunnelChange({ ...tunnel, user: e.target.value })} placeholder="username" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-user" type="text" value={tunnel.user} onChange={e => onTunnelChange({ ...tunnel, user: e.target.value })} placeholder="username" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 72 }}>
               <span style={fieldLabel}><Hash size={10} /> SSH 端口</span>
-              <input type="text" value={String(tunnel.sshPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, sshPort: e.target.value.replace(/\D/g, '') })} placeholder="22" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-ssh-port" type="text" value={String(tunnel.sshPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, sshPort: e.target.value.replace(/\D/g, '') })} placeholder="22" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', width: 80 }}>
               <span style={fieldLabel}><Link2 size={10} /> 绑定端口</span>
-              <input type="text" value={String(tunnel.bindPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, bindPort: e.target.value.replace(/\D/g, '') })} placeholder="5037" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-bind-port" type="text" value={String(tunnel.bindPort ?? '')} onChange={e => onTunnelChange({ ...tunnel, bindPort: e.target.value.replace(/\D/g, '') })} placeholder="5037" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', minWidth: 160, flex: 1.2 }}>
               <span style={fieldLabel}><KeyRound size={10} /> SSH 私钥 (可选)</span>
-              <input type="text" value={tunnel.keyPath || ''} onChange={e => onTunnelChange({ ...tunnel, keyPath: e.target.value })} placeholder="~/.ssh/id_rsa" style={inputStyle} disabled={tunnelStatus?.running} />
+              <input data-testid="adb-bridge-key-path" type="text" value={tunnel.keyPath || ''} onChange={e => onTunnelChange({ ...tunnel, keyPath: e.target.value })} placeholder="~/.ssh/id_rsa" style={inputStyle} disabled={tunnelStatus?.running} />
             </div>
             {!tunnelStatus?.running ? (
-              <button onClick={handleStart} disabled={starting || !tunnel.host.trim() || !tunnel.user.trim()} style={{ padding: '6px 18px', background: colors.success, color: white(colors.success), border: 'none', borderRadius: 4, cursor: starting || !tunnel.host.trim() || !tunnel.user.trim() ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <button data-testid="adb-bridge-start" onClick={handleStart} disabled={starting || !tunnel.host.trim() || !tunnel.user.trim()} style={{ padding: '6px 18px', background: colors.success, color: white(colors.success), border: 'none', borderRadius: 4, cursor: starting || !tunnel.host.trim() || !tunnel.user.trim() ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 {starting ? <Loader size={12} style={{ animation: 'spin 1s linear infinite' }} /> : <Play size={12} />} 建立隧道
               </button>
             ) : (
-              <button onClick={handleStop} disabled={stopping} style={{ padding: '6px 18px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.borderHover}`, borderRadius: 4, cursor: stopping ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <button data-testid="adb-bridge-stop" onClick={handleStop} disabled={stopping} style={{ padding: '6px 18px', background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.borderHover}`, borderRadius: 4, cursor: stopping ? 'not-allowed' : 'pointer', fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 {stopping ? <Loader size={12} style={{ animation: 'spin 1s linear infinite' }} /> : <Square size={12} />} 断开隧道
               </button>
             )}

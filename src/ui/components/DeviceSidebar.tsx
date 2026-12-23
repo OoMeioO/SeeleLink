@@ -94,6 +94,7 @@ export function DeviceSidebar() {
         </span>
         <span style={{ fontSize: 10, color: c.textTertiary }}>{devices.length}</span>
         <button
+          data-testid="device-sidebar-refresh"
           onClick={refreshDiscovery}
           title="重新开始 UDP 发现"
           style={{
@@ -125,6 +126,7 @@ export function DeviceSidebar() {
           return (
             <div
               key={d.key}
+              data-testid={`device-sidebar-device-${d.key}`}
               onClick={() => {
                 if (open && connectedOf(d.key)) activateTab(d.key);
                 else connect(d);
@@ -221,6 +223,7 @@ export function DeviceSidebar() {
               {connected ? '已连接' : '未连接'}
             </span>
             <button
+              data-testid="device-sidebar-refresh-status"
               title="刷新状态"
               onClick={refreshStatus}
               disabled={!connected}
@@ -248,6 +251,7 @@ export function DeviceSidebar() {
           {row('U 盘', usbBound ? '已挂载' : '未挂载')}
           {!isTrusted(selected.host) && (
             <button
+              data-testid="device-sidebar-trust-current"
               onClick={() => pairDevice(selected.host, selected.port)}
               title="将该局域网设备加入显式信任白名单（device.lanAllowlist）"
               style={{
@@ -259,6 +263,7 @@ export function DeviceSidebar() {
             </button>
           )}
           <button
+            data-testid="device-sidebar-connect"
             onClick={() => connect(selected)}
             style={{
               width: '100%',
@@ -288,12 +293,14 @@ export function DeviceSidebar() {
         <div style={label}>手动添加/信任局域网设备</div>
         <div style={{ display: 'flex', gap: 4, marginBottom: 6 }}>
           <input
+            data-testid="device-sidebar-trust-host"
             value={trustHost}
             onChange={(e) => setTrustHost(e.target.value)}
             placeholder="192.168.x.x"
             style={{ ...input, flex: 1, minWidth: 0 }}
           />
           <input
+            data-testid="device-sidebar-trust-port"
             value={trustPort}
             onChange={(e) => setTrustPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
             placeholder="9400"
@@ -301,6 +308,7 @@ export function DeviceSidebar() {
           />
         </div>
         <button
+          data-testid="device-sidebar-trust-submit"
           onClick={submitTrust}
           disabled={!trustHost.trim() || trustBusy}
           style={{
@@ -326,12 +334,14 @@ export function DeviceSidebar() {
         <div style={label}>访问 Token</div>
         <input
           type="password"
+          data-testid="device-sidebar-token"
           value={token}
           onChange={(e) => setToken(e.target.value)}
           placeholder="agent token（留空使用已保存）"
           style={input}
         />
         <button
+          data-testid="device-sidebar-connect-token"
           onClick={() => selected && connect(selected)}
           disabled={!selected}
           style={{

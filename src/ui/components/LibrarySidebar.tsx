@@ -421,6 +421,7 @@ export function LibrarySidebar({
         </div>
         <button
           type="button"
+          data-testid={`lib-fav-${conn.id}`}
           aria-label={meta.favorite ? `取消收藏 ${conn.name}` : `收藏 ${conn.name}`}
           title={meta.favorite ? '取消收藏' : '收藏'}
           onClick={(e) => { e.stopPropagation(); setFavorite(conn.id, !meta.favorite); }}
@@ -436,6 +437,7 @@ export function LibrarySidebar({
         </button>
         <button
           type="button"
+          data-testid={`lib-more-${conn.id}`}
           aria-label={`更多操作 ${conn.name}`}
           title="更多操作"
           onClick={(e) => { e.stopPropagation(); setMenuConnId(menuOpen ? null : menuKey); }}
@@ -468,11 +470,12 @@ export function LibrarySidebar({
               boxShadow: 'var(--shadow-md)',
             }}
           >
-            <button type="button" style={menuItemStyle} onClick={() => { onOpenConnection(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-connect" style={menuItemStyle} onClick={() => { onOpenConnection(conn); setMenuConnId(null); }}>
               <Power size={13} /> 连接
             </button>
             <button
               type="button"
+              data-testid="lib-menu-disconnect"
               style={{ ...menuItemStyle, opacity: connSession ? 1 : 0.45 }}
               disabled={!connSession}
               onClick={() => { onDisconnectConnection?.(conn); setMenuConnId(null); }}
@@ -481,45 +484,46 @@ export function LibrarySidebar({
             </button>
             <button
               type="button"
+              data-testid="lib-menu-reconnect"
               style={{ ...menuItemStyle, opacity: connSession ? 1 : 0.45 }}
               disabled={!connSession}
               onClick={() => { onReconnectConnection?.(conn); setMenuConnId(null); }}
             >
               <RotateCcw size={13} /> 重连
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onCopyEndpoint?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-copy-endpoint" style={menuItemStyle} onClick={() => { onCopyEndpoint?.(conn); setMenuConnId(null); }}>
               <Copy size={13} /> 复制地址
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onEditConnection?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-edit" style={menuItemStyle} onClick={() => { onEditConnection?.(conn); setMenuConnId(null); }}>
               <Pencil size={13} /> 编辑
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onCloneConnection?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-clone" style={menuItemStyle} onClick={() => { onCloneConnection?.(conn); setMenuConnId(null); }}>
               <CopyPlus size={13} /> 克隆
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onRunPresetWithConnection?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-run-preset" style={menuItemStyle} onClick={() => { onRunPresetWithConnection?.(conn); setMenuConnId(null); }}>
               <Play size={13} /> 用预设运行
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onOpenInSplit?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-split" style={menuItemStyle} onClick={() => { onOpenInSplit?.(conn); setMenuConnId(null); }}>
               <Columns size={13} /> 在新分屏打开
             </button>
-            <button type="button" style={menuItemStyle} onClick={() => { onExportLog?.(conn); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-export-log" style={menuItemStyle} onClick={() => { onExportLog?.(conn); setMenuConnId(null); }}>
               <Download size={13} /> 导出日志
             </button>
             <div style={{ height: 1, backgroundColor: 'var(--border-hairline, #1C1F26)', margin: '4px 0' }} />
-            <button type="button" style={menuItemStyle} onClick={() => { setFavorite(conn.id, !meta.favorite); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-favorite" style={menuItemStyle} onClick={() => { setFavorite(conn.id, !meta.favorite); setMenuConnId(null); }}>
               <Star size={13} /> {meta.favorite ? '取消收藏' : '收藏'}
             </button>
             <div style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)', padding: '4px 8px 2px' }}>移动到分组</div>
-            <button type="button" style={menuItemStyle} onClick={() => { setConnectionGroup(conn.id, null); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-group-none" style={menuItemStyle} onClick={() => { setConnectionGroup(conn.id, null); setMenuConnId(null); }}>
               <Folder size={13} /> 未分组
             </button>
             {groups.map(g => (
-              <button key={g.id} type="button" style={menuItemStyle} onClick={() => { setConnectionGroup(conn.id, g.id); setMenuConnId(null); }}>
+              <button key={g.id} type="button" data-testid={`lib-menu-group-${g.id}`} style={menuItemStyle} onClick={() => { setConnectionGroup(conn.id, g.id); setMenuConnId(null); }}>
                 <Folder size={13} /> {g.name}
               </button>
             ))}
             <div style={{ height: 1, backgroundColor: 'var(--border-hairline, #1C1F26)', margin: '4px 0' }} />
-            <button type="button" style={{ ...menuItemStyle, color: 'var(--error, #E5646A)' }} onClick={() => { onDeleteConnection(conn.id); setMenuConnId(null); }}>
+            <button type="button" data-testid="lib-menu-delete" style={{ ...menuItemStyle, color: 'var(--error, #E5646A)' }} onClick={() => { onDeleteConnection(conn.id); setMenuConnId(null); }}>
               <X size={13} /> 删除连接
             </button>
           </div>
@@ -661,7 +665,7 @@ export function LibrarySidebar({
           {serialItems.length === 0 ? (
             <div data-testid="domain-empty-serial" style={emptyLineStyle}>
               <span>未发现串口</span>
-              <button type="button" onClick={onRefreshSerial} style={inlineRefreshStyle} title="刷新串口" aria-label="刷新串口"><RefreshCw size={11} /></button>
+              <button type="button" data-testid="serial-empty-refresh" onClick={onRefreshSerial} style={inlineRefreshStyle} title="刷新串口" aria-label="刷新串口"><RefreshCw size={11} /></button>
             </div>
           ) : serialItems.map(p => (
             <button
@@ -706,6 +710,7 @@ export function LibrarySidebar({
                 <ShieldCheck size={11} style={{ color: 'var(--success, #5BC98B)', flexShrink: 0 }} />
                 <button
                   type="button"
+                  data-testid={`tailnet-unpair-${host}`}
                   onClick={(e) => { e.stopPropagation(); void netUnpairTarget(host); }}
                   title={`取消配对 ${host}`}
                   aria-label={`取消配对 ${host}`}
@@ -728,6 +733,8 @@ export function LibrarySidebar({
                 </span>
                 <button
                   type="button"
+                  data-testid={`tailnet-pair-${host}`}
+                  aria-label={`配对 ${host}`}
                   onClick={() => void netPairTarget({ host, name: label })}
                   style={miniBtnStyle}
                   title={`显式配对 ${host}`}
@@ -740,7 +747,7 @@ export function LibrarySidebar({
           {!hasAny && (
             <div data-testid="domain-empty-tailnet" style={emptyLineStyle}>
               <span>{netDiscoverError || '未发现节点'}</span>
-              <button type="button" onClick={() => void netRunDiscover()} disabled={netDiscovering} style={inlineRefreshStyle} title="刷新" aria-label="刷新">
+              <button type="button" data-testid="tailnet-empty-refresh" onClick={() => void netRunDiscover()} disabled={netDiscovering} style={inlineRefreshStyle} title="刷新" aria-label="刷新">
                 {netDiscovering ? <Loader size={11} /> : <RefreshCw size={11} />}
               </button>
             </div>
@@ -796,7 +803,7 @@ export function LibrarySidebar({
             >
               {androidLanScanning ? <Loader size={11} /> : <Wifi size={11} />} 局域网扫描
             </button>
-            <button type="button" onClick={onOpenAndroidPage} style={{ ...miniBtnStyle, border: 'none', background: 'transparent', color: 'var(--primary, #7FA8FF)' }}>
+            <button type="button" data-testid="android-open-page" onClick={onOpenAndroidPage} style={{ ...miniBtnStyle, border: 'none', background: 'transparent', color: 'var(--primary, #7FA8FF)' }}>
               全部设备…
             </button>
           </div>
@@ -884,7 +891,7 @@ export function LibrarySidebar({
                   <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.host}:{dev.port}</span>
                 </span>
                 {trusted && <ShieldCheck size={11} style={{ color: 'var(--success, #5BC98B)', flexShrink: 0 }} />}
-                <button type="button" onClick={() => { onOpenDevicePage?.(); void deviceCtx.connect(dev); }} style={miniBtnStyle} title="打开设备会话">打开</button>
+                <button type="button" data-testid={`device-open-${dev.key}`} onClick={() => { onOpenDevicePage?.(); void deviceCtx.connect(dev); }} style={miniBtnStyle} title="打开设备会话">打开</button>
               </div>
             );
           })}
@@ -939,7 +946,7 @@ export function LibrarySidebar({
               <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.5 }}>
                 配对策略：{netConfig?.requirePaired === false ? '允许未配对' : '需显式配对'}；仅读取本机 tailscale status。
               </div>
-              <button type="button" onClick={onOpenNetSerialPage} style={miniBtnStyle}>管理 / 手动添加…</button>
+              <button type="button" data-testid="tailnet-tools-manage" onClick={onOpenNetSerialPage} style={miniBtnStyle}>管理 / 手动添加…</button>
             </div>
           )}
         </>
@@ -1039,8 +1046,8 @@ export function LibrarySidebar({
                   </div>
                   {irStatus && <div style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{irStatus}</div>}
                   <div style={{ display: 'flex', gap: 4 }}>
-                    <button type="button" onClick={onOpenIrPage} style={miniBtnStyle}>遥控器…</button>
-                    <button type="button" onClick={onOpenIrLibrary} style={miniBtnStyle}>指令库…</button>
+                    <button type="button" data-testid="ir-tools-open-remote" onClick={onOpenIrPage} style={miniBtnStyle}>遥控器…</button>
+                    <button type="button" data-testid="ir-tools-open-library" onClick={onOpenIrLibrary} style={miniBtnStyle}>指令库…</button>
                   </div>
                 </>
               )}
@@ -1059,7 +1066,7 @@ export function LibrarySidebar({
               <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>
                 {activeTransfers.length > 0 ? `进行中 ${activeTransfers.length} 个传输` : '暂无进行中的传输'}
               </div>
-              <button type="button" onClick={onOpenFtpPage} style={miniBtnStyle}>打开传输队列…</button>
+              <button type="button" data-testid="ftp-tools-open-queue" onClick={onOpenFtpPage} style={miniBtnStyle}>打开传输队列…</button>
             </div>
           )}
         </>

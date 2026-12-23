@@ -106,6 +106,7 @@ export function SessionTabs({
             <div
               key={tab.key}
               role="tab"
+              data-testid={`session-tab-${tab.key}`}
               data-session-tab={tab.key}
               data-session-key={tab.key}
               aria-selected={tab.active ? 'true' : 'false'}
@@ -168,6 +169,7 @@ export function SessionTabs({
               <button
                 type="button"
                 role="button"
+                data-testid={`session-tab-close-${tab.key}`}
                 aria-label={`关闭 ${tab.title}`}
                 title={`关闭 ${tab.title}`}
                 onClick={(e) => { e.stopPropagation(); if (sess) onClose(sess); }}

@@ -234,7 +234,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
       <div style={{ width: 280, overflow: 'auto', paddingRight: 4, flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
           <span style={{ fontWeight: 600, fontSize: 13, opacity: 0.9 }}>操作预设</span>
-          <button onClick={load} style={{
+          <button data-testid="preset-refresh" onClick={load} style={{
             background: 'transparent', border: 'none', color: colors.primary, cursor: 'pointer',
             display: 'flex', alignItems: 'center', gap: 4, fontSize: 12,
           }}>
@@ -249,7 +249,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
             {g.items.map((p) => {
               const active = selected?.id === p.id;
               return (
-                <button key={p.id} onClick={() => { setSelected(p); setVariant(p.variants[0] || null); setInputs({}); setLogs([]); }}
+                <button key={p.id} data-testid={`preset-item-${p.id}`} onClick={() => { setSelected(p); setVariant(p.variants[0] || null); setInputs({}); setLogs([]); }}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 8, width: '100%', textAlign: 'left',
                     padding: '8px 10px', marginBottom: 4, borderRadius: 8, cursor: 'pointer',
@@ -294,7 +294,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
                 {selected.variants.map((v) => {
                   const vActive = variant?.id === v.id;
                   return (
-                    <button key={v.id} onClick={() => setVariant(v)} style={{
+                    <button key={v.id} data-testid={`preset-variant-${v.id}`} onClick={() => setVariant(v)} style={{
                       padding: '6px 12px', borderRadius: 8, cursor: 'pointer', fontSize: 12,
                       background: vActive ? colors.primary + '22' : 'transparent',
                       border: `1px solid ${vActive ? colors.primary : colors.border}`, color: fg,
@@ -313,10 +313,10 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
                   <div key={inp.key} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                     <label style={{ width: 150, fontSize: 12, opacity: 0.8 }}>{inp.label}</label>
                     {inp.type === 'file' ? (
-                      <input type="text" value={inputs[inp.key] || ''} onChange={(e) => setInputs({ ...inputs, [inp.key]: e.target.value })}
+                      <input type="text" data-testid={`preset-input-${inp.key}`} value={inputs[inp.key] || ''} onChange={(e) => setInputs({ ...inputs, [inp.key]: e.target.value })}
                         placeholder="本地文件绝对路径…" style={{ flex: 1, padding: '6px 10px', borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, fontSize: 12 }} />
                     ) : (
-                      <input value={inputs[inp.key] || ''} onChange={(e) => setInputs({ ...inputs, [inp.key]: e.target.value })}
+                      <input data-testid={`preset-input-${inp.key}`} value={inputs[inp.key] || ''} onChange={(e) => setInputs({ ...inputs, [inp.key]: e.target.value })}
                         placeholder={inp.default || ''} style={{ flex: 1, padding: '6px 10px', borderRadius: 8, background: colors.bg, color: fg, border: `1px solid ${colors.border}`, fontSize: 12 }} />
                     )}
                   </div>
@@ -326,7 +326,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
 
             {/* run bar */}
             <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center' }}>
-              <button onClick={run} disabled={running || !variant} style={{
+              <button data-testid="preset-run" onClick={run} disabled={running || !variant} style={{
                 display: 'flex', alignItems: 'center', gap: 6, padding: '7px 16px', borderRadius: 8,
                 background: colors.primary, color: white(colors.primary), border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: 13,
                 opacity: running || !variant ? 0.5 : 1,
@@ -371,7 +371,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
 
             {onOpenLogs && (
               <div style={{ marginTop: 8 }}>
-                <button onClick={onOpenLogs} style={{
+                <button data-testid="preset-open-logs" onClick={onOpenLogs} style={{
                   background: 'transparent', border: `1px solid ${colors.border}`, color: colors.primary,
                   borderRadius: 8, padding: '6px 12px', cursor: 'pointer', fontSize: 12,
                   display: 'flex', alignItems: 'center', gap: 6,

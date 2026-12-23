@@ -36,6 +36,8 @@ export const AdbBridgeSettings: React.FC<AdbBridgeSettingsProps> = ({
     <div data-testid="adb-bridge-settings" style={{ minWidth: 0 }}>
       {/* 折叠头:平时一行,不占设置页空间 */}
       <div
+        data-testid="adb-bridge-settings-toggle"
+        data-expanded={expanded ? 'true' : 'false'}
         onClick={() => setExpanded(e => !e)}
         style={{
           display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none',
@@ -55,6 +57,7 @@ export const AdbBridgeSettings: React.FC<AdbBridgeSettingsProps> = ({
         </span>
         <div style={{ flex: 1 }} />
         <button
+          data-testid="adb-bridge-settings-new"
           onClick={(e) => { e.stopPropagation(); onAdd(); setExpanded(true); }}
           title="新建隧道并展开配置"
           style={{
