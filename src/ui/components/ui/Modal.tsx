@@ -297,7 +297,7 @@ export const Modal: React.FC<ModalProps> = ({
                 onClick={() => requestClose('close-button')}
                 style={{
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  width: 26, height: 26, padding: 0, border: 'none', borderRadius: 4,
+                  width: 28, height: 28, padding: 0, border: 'none', borderRadius: 4,
                   background: 'transparent', color: colors.textTertiary, cursor: 'pointer', flexShrink: 0,
                 }}
               >

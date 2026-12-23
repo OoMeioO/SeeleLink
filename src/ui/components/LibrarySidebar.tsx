@@ -10,6 +10,7 @@ import {
   Search, Plus, Star, MoreHorizontal, ChevronDown, ChevronRight, Home,
   RefreshCw, Cable, Smartphone, Tv, HardDrive, Monitor, X, Wrench,
   FileText, Settings, Play, Server, Network, Loader, ShieldCheck, Folder,
+  Power, RotateCcw, Copy, Pencil, CopyPlus, Columns, Download,
   type LucideIcon,
 } from 'lucide-react';
 import { useTheme } from '../themes';
@@ -84,6 +85,15 @@ export interface LibrarySidebarProps {
   onOpenAndroidPage: () => void;
   onConnectAndroid: (device: AndroidDevice) => void;
   onOpenDevicePage?: () => void;
+  onEditConnection?: (conn: SavedConn) => void;
+  onCloneConnection?: (conn: SavedConn) => void;
+  onCopyEndpoint?: (conn: SavedConn) => void;
+  onDisconnectConnection?: (conn: SavedConn) => void;
+  onReconnectConnection?: (conn: SavedConn) => void;
+  onRunPresetWithConnection?: (conn: SavedConn) => void;
+  onOpenInSplit?: (conn: SavedConn) => void;
+  onExportLog?: (conn: SavedConn) => void;
+  overlay?: boolean;
   activeTool?: string | null;
   collapsed?: boolean;
   onExpand?: () => void;
@@ -116,7 +126,8 @@ function SectionHeader({
           gap: 4,
           flex: 1,
           minWidth: 0,
-          padding: 0,
+          minHeight: 24,
+          padding: '2px 0',
           border: 'none',
           background: 'transparent',
           color: 'var(--text-tertiary, #7C818C)',
@@ -164,6 +175,15 @@ export function LibrarySidebar({
   onOpenAndroidPage,
   onConnectAndroid,
   onOpenDevicePage,
+  onEditConnection,
+  onCloneConnection,
+  onCopyEndpoint,
+  onDisconnectConnection,
+  onReconnectConnection,
+  onRunPresetWithConnection,
+  onOpenInSplit,
+  onExportLog,
+  overlay,
   activeTool,
   collapsed,
   onExpand,
@@ -220,8 +240,15 @@ export function LibrarySidebar({
     const onDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuConnId(null);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuConnId(null);
+    };
     document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [menuConnId]);
 
   const recentIds = useUiStore(s => s.recentConnectionIds);
@@ -306,11 +333,15 @@ export function LibrarySidebar({
     );
   }
 
-  const renderConnectionRow = (row: LibraryConnectionRow) => {
+  const renderConnectionRow = (row: LibraryConnectionRow, scope = 'row') => {
     const { conn, meta } = row;
     const active = isConnActive(conn.id);
     const open = isConnOpen(conn.id);
-    const menuOpen = menuConnId === conn.id;
+    // A connection can appear in favorites / recent / groups at the same time;
+    // key the open menu by row scope so only the clicked row shows its menu.
+    const menuKey = `${scope}:${conn.id}`;
+    const menuOpen = menuConnId === menuKey;
+    const connSession = sessions.find(s => s.conn?.id === conn.id) || null;
     return (
       <div
         key={conn.id}
@@ -318,7 +349,7 @@ export function LibrarySidebar({
         data-lib-item={conn.id}
         data-lib-kind={conn.type}
         onClick={() => onOpenConnection(conn)}
-        onContextMenu={(e) => { e.preventDefault(); setMenuConnId(conn.id); }}
+        onContextMenu={(e) => { e.preventDefault(); setMenuConnId(menuKey); }}
         style={{
           position: 'relative',
           minHeight: 40,
@@ -367,7 +398,7 @@ export function LibrarySidebar({
           title={meta.favorite ? '取消收藏' : '收藏'}
           onClick={(e) => { e.stopPropagation(); setFavorite(conn.id, !meta.favorite); }}
           style={{
-            width: 24, height: 24, padding: 0, border: 'none', borderRadius: 6,
+            width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6,
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             background: 'transparent', cursor: 'pointer', flexShrink: 0,
             color: meta.favorite ? 'var(--warning, #E0A458)' : 'var(--text-tertiary, #7C818C)',
@@ -380,9 +411,9 @@ export function LibrarySidebar({
           type="button"
           aria-label={`更多操作 ${conn.name}`}
           title="更多操作"
-          onClick={(e) => { e.stopPropagation(); setMenuConnId(menuOpen ? null : conn.id); }}
+          onClick={(e) => { e.stopPropagation(); setMenuConnId(menuOpen ? null : menuKey); }}
           style={{
-            width: 24, height: 24, padding: 0, border: 'none', borderRadius: 6,
+            width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6,
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
             background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', flexShrink: 0,
           }}
@@ -400,7 +431,9 @@ export function LibrarySidebar({
               top: 'calc(100% - 2px)',
               right: 6,
               zIndex: 40,
-              minWidth: 190,
+              minWidth: 200,
+              maxHeight: '70vh',
+              overflowY: 'auto',
               padding: 6,
               borderRadius: 'var(--radius-md, 8px)',
               border: '1px solid var(--border-strong, #333843)',
@@ -408,6 +441,44 @@ export function LibrarySidebar({
               boxShadow: 'var(--shadow-md)',
             }}
           >
+            <button type="button" style={menuItemStyle} onClick={() => { onOpenConnection(conn); setMenuConnId(null); }}>
+              <Power size={13} /> 连接
+            </button>
+            <button
+              type="button"
+              style={{ ...menuItemStyle, opacity: connSession ? 1 : 0.45 }}
+              disabled={!connSession}
+              onClick={() => { onDisconnectConnection?.(conn); setMenuConnId(null); }}
+            >
+              <Power size={13} /> 断开
+            </button>
+            <button
+              type="button"
+              style={{ ...menuItemStyle, opacity: connSession ? 1 : 0.45 }}
+              disabled={!connSession}
+              onClick={() => { onReconnectConnection?.(conn); setMenuConnId(null); }}
+            >
+              <RotateCcw size={13} /> 重连
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onCopyEndpoint?.(conn); setMenuConnId(null); }}>
+              <Copy size={13} /> 复制地址
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onEditConnection?.(conn); setMenuConnId(null); }}>
+              <Pencil size={13} /> 编辑
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onCloneConnection?.(conn); setMenuConnId(null); }}>
+              <CopyPlus size={13} /> 克隆
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onRunPresetWithConnection?.(conn); setMenuConnId(null); }}>
+              <Play size={13} /> 用预设运行
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onOpenInSplit?.(conn); setMenuConnId(null); }}>
+              <Columns size={13} /> 在新分屏打开
+            </button>
+            <button type="button" style={menuItemStyle} onClick={() => { onExportLog?.(conn); setMenuConnId(null); }}>
+              <Download size={13} /> 导出日志
+            </button>
+            <div style={{ height: 1, backgroundColor: 'var(--border-hairline, #1C1F26)', margin: '4px 0' }} />
             <button type="button" style={menuItemStyle} onClick={() => { setFavorite(conn.id, !meta.favorite); setMenuConnId(null); }}>
               <Star size={13} /> {meta.favorite ? '取消收藏' : '收藏'}
             </button>
@@ -466,6 +537,14 @@ export function LibrarySidebar({
         borderRight: '1px solid var(--border, #262A33)',
         boxSizing: 'border-box',
         minHeight: 0,
+        ...(overlay ? {
+          position: 'absolute' as const,
+          top: 0,
+          bottom: 0,
+          left: 0,
+          zIndex: 30,
+          boxShadow: 'var(--shadow-md)',
+        } : null),
       }}
     >
       {/* Header */}
@@ -483,7 +562,7 @@ export function LibrarySidebar({
           onClick={onOpenHome}
           title="首页"
           style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 6px',
+            display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 6px', minHeight: 24,
             borderRadius: 6, border: 'none', background: 'transparent',
             color: 'var(--text, #ECEDEF)', fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
           }}
@@ -497,7 +576,7 @@ export function LibrarySidebar({
           title="新建连接（⌘N）"
           onClick={onNewConnection}
           style={{
-            width: 26, height: 26, padding: 0, borderRadius: 6, border: '1px solid var(--border, #262A33)',
+            width: 28, height: 28, padding: 0, borderRadius: 6, border: '1px solid var(--border, #262A33)',
             background: 'var(--surface, #17191E)', color: 'var(--text-secondary, #A6AAB3)',
             display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
           }}
@@ -526,12 +605,12 @@ export function LibrarySidebar({
             placeholder="搜索连接、主机、串口…"
             aria-label="搜索连接库"
             style={{
-              flex: 1, minWidth: 0, height: '100%', border: 'none', outline: 'none',
-              background: 'transparent', color: 'var(--text, #ECEDEF)', fontSize: 12, boxShadow: 'none',
+              flex: 1, minWidth: 0, height: '100%', border: 'none',
+              background: 'transparent', color: 'var(--text, #ECEDEF)', fontSize: 12,
             }}
           />
           {query && (
-            <button type="button" aria-label="清除搜索" onClick={() => setQuery('')} style={{ border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', padding: 0, display: 'inline-flex' }}>
+            <button type="button" aria-label="清除搜索" onClick={() => setQuery('')} style={{ width: 28, height: 28, border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <X size={12} />
             </button>
           )}
@@ -541,7 +620,7 @@ export function LibrarySidebar({
             <span
               data-testid="library-filter-chip"
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: 4, height: 22, padding: '0 8px',
+                display: 'inline-flex', alignItems: 'center', gap: 4, height: 28, padding: '0 4px 0 8px',
                 borderRadius: 999, fontSize: 11,
                 backgroundColor: 'var(--primary-subtle, #7FA8FF1F)',
                 border: '1px solid var(--primary-border, #7FA8FF55)',
@@ -553,7 +632,7 @@ export function LibrarySidebar({
                 type="button"
                 aria-label="清除筛选"
                 onClick={() => onFilterChange('all')}
-                style={{ border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex' }}
+                style={{ width: 28, height: 28, border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
               >
                 <X size={11} />
               </button>
@@ -576,7 +655,7 @@ export function LibrarySidebar({
             <SectionHeader id="favorites" title="收藏" count={library.favorites.length} collapsed={false} onToggle={() => toggleSection('favorites')} />
             {library.favorites.length === 0 ? (
               <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无收藏连接</div>
-            ) : library.favorites.map(renderConnectionRow)}
+            ) : library.favorites.map(row => renderConnectionRow(row, 'favorites'))}
           </section>
         )}
 
@@ -586,7 +665,7 @@ export function LibrarySidebar({
             <SectionHeader id="recent" title="最近" count={library.recent.length} collapsed={false} onToggle={() => toggleSection('recent')} />
             {library.recent.length === 0 ? (
               <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无最近连接</div>
-            ) : library.recent.map(renderConnectionRow)}
+            ) : library.recent.map(row => renderConnectionRow(row, 'recent'))}
           </section>
         )}
 
@@ -604,7 +683,7 @@ export function LibrarySidebar({
                 data-testid="library-add-group"
                 title="新建分组"
                 onClick={() => setAddingGroup(v => !v)}
-                style={{ width: 22, height: 22, padding: 0, border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+                style={{ width: 28, height: 28, padding: 0, border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
               >
                 <Plus size={12} />
               </button>
@@ -623,12 +702,12 @@ export function LibrarySidebar({
                 placeholder="分组名称（如 生产环境）"
                 aria-label="新分组名称"
                 style={{
-                  flex: 1, minWidth: 0, height: 26, padding: '0 6px', fontSize: 11,
+                  flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
                   borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                  backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)', outline: 'none',
+                  backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
                 }}
               />
-              <button type="button" onClick={submitGroup} style={{ height: 26, padding: '0 8px', fontSize: 11, borderRadius: 6, border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', color: 'var(--text, #ECEDEF)', cursor: 'pointer' }}>
+              <button type="button" onClick={submitGroup} style={{ height: 28, padding: '0 8px', fontSize: 11, borderRadius: 6, border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', color: 'var(--text, #ECEDEF)', cursor: 'pointer' }}>
                 添加
               </button>
             </div>
@@ -649,7 +728,7 @@ export function LibrarySidebar({
                     <Folder size={11} /> {group.name}
                     <span style={{ fontWeight: 400, color: 'var(--text-tertiary, #7C818C)' }}>({group.rows.length})</span>
                   </div>
-                  {group.rows.map(renderConnectionRow)}
+                  {group.rows.map(row => renderConnectionRow(row, `group-${group.id || 'ungrouped'}`))}
                 </div>
               ))}
             </>
@@ -864,9 +943,9 @@ export function LibrarySidebar({
                   placeholder="主机 IP"
                   aria-label="信任设备主机"
                   style={{
-                    flex: 1, minWidth: 0, height: 24, padding: '0 6px', fontSize: 11,
+                    flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
                     borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)', outline: 'none',
+                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
                   }}
                 />
                 <input
@@ -875,9 +954,9 @@ export function LibrarySidebar({
                   placeholder="9400"
                   aria-label="设备端口"
                   style={{
-                    width: 46, height: 24, padding: '0 4px', fontSize: 11,
+                    width: 46, height: 28, padding: '0 4px', fontSize: 11,
                     borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)', outline: 'none',
+                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
                   }}
                 />
                 <button
@@ -890,6 +969,23 @@ export function LibrarySidebar({
                 >
                   信任
                 </button>
+              </div>
+              <div style={{ display: 'flex', gap: 4, padding: '0 12px 4px', alignItems: 'center' }}>
+                <input
+                  type="password"
+                  value={deviceCtx.token}
+                  onChange={(e) => deviceCtx.setToken(e.target.value)}
+                  placeholder="agent token（留空使用已保存）"
+                  aria-label="设备 Token"
+                  style={{
+                    flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
+                    borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
+                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
+                  }}
+                />
+              </div>
+              <div style={{ padding: '0 12px 6px', fontSize: 10, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.5 }}>
+                Token 仅本次会话内存 / 系统密钥库保存；连接时通过 Authorization 头发送，不写入配置与日志。
               </div>
             </>
           )}
@@ -968,7 +1064,7 @@ const railBtnStyle: React.CSSProperties = {
 };
 
 const refreshBtnStyle: React.CSSProperties = {
-  width: 22, height: 22, padding: 0, border: 'none', borderRadius: 6, background: 'transparent',
+  width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6, background: 'transparent',
   color: 'var(--text-tertiary, #7C818C)', display: 'inline-flex', alignItems: 'center',
   justifyContent: 'center', cursor: 'pointer', flexShrink: 0,
 };
@@ -993,8 +1089,11 @@ const discoveryRowStyle: React.CSSProperties = {
 
 const linkRowStyle: React.CSSProperties = {
   width: 'calc(100% - 16px)',
+  minHeight: 28,
   margin: '2px 8px 4px',
   padding: '4px 6px',
+  display: 'flex',
+  alignItems: 'center',
   border: 'none',
   background: 'transparent',
   color: 'var(--primary, #7FA8FF)',
@@ -1004,7 +1103,7 @@ const linkRowStyle: React.CSSProperties = {
 };
 
 const miniBtnStyle: React.CSSProperties = {
-  height: 22,
+  height: 28,
   padding: '0 8px',
   borderRadius: 5,
   border: '1px solid var(--border, #262A33)',

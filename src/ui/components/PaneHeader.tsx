@@ -49,8 +49,8 @@ export interface PaneHeaderProps {
 }
 
 const iconBtnStyle: React.CSSProperties = {
-  width: 24,
-  height: 24,
+  width: 28,
+  height: 28,
   padding: 0,
   display: 'inline-flex',
   alignItems: 'center',

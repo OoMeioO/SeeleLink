@@ -687,13 +687,13 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
               />
               断线自动重连
             </label>
-            <div style={hintText}>{NET_SERIAL_RECONNECT_NOTE}；断开/关闭标签会取消重试。重连状态与下次重试时间会显示在会话顶部状态栏。</div>
+            <div style={hintText}>{NET_SERIAL_RECONNECT_NOTE}；断开/关闭标签会取消重试。重连状态与下次重试时间会显示在窗格头（PaneHeader）；完整状态与状态日志可在检查器（Inspector）的「会话日志」查看。</div>
           </div>
         </div>
 
         <div style={{ fontSize: 10, color: c.textTertiary, lineHeight: 1.7, paddingBottom: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            <AlertTriangle size={11} /> 提示：连接后在会话顶部可查看状态机（idle → connecting → ready → reconnecting → closed/error）、重连尝试/下次重试、错误与状态日志；终端复用现有 xterm 与串口预设条。
+            <AlertTriangle size={11} /> 提示：连接后可在窗格头查看状态机（idle → connecting → ready → reconnecting → closed/error）与重连控制，在检查器（Inspector）「会话日志」查看错误与状态日志；终端复用现有 xterm 与串口预设条。
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>
             <Trash2 size={11} /> 取消配对后，若 requirePaired=true，后端会拒绝连接该目标；WebBridge 远程端出于安全考虑不允许配对/发现，请在本机桌面端操作。

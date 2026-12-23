@@ -74,7 +74,13 @@ function backendDisconnect(s: WorkSession) {
       case 'cmd': e.cmdDisconnect(s.connId); break;
       case 'websocket': e.wsDisconnect(s.connId); break;
       case 'ftp': e.ftpDisconnect(s.connId); break;
-      case 'android': if (e.androidDisconnect) (e as any).androidDisconnect(s.connId); break;
+      case 'android': {
+        if (e.androidDisconnect) {
+          const p = (e as any).androidDisconnect(s.connId);
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+        break;
+      }
       case 'device': break; // DeviceContext.closeTab 负责取消订阅与移除页签
     }
   } catch (err) { /* ignore */ }

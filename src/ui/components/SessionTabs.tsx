@@ -186,7 +186,7 @@ export function SessionTabs({
                 title={`关闭 ${tab.title}`}
                 onClick={(e) => { e.stopPropagation(); if (sess) onClose(sess); }}
                 style={{
-                  width: 24, height: 24, padding: 0, flexShrink: 0,
+                  width: 28, height: 28, padding: 0, flexShrink: 0,
                   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
                   border: 'none', borderRadius: 5, background: 'transparent',
                   color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer',

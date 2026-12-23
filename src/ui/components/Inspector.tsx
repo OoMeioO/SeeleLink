@@ -63,7 +63,7 @@ export interface InspectorProps {
 const EMPTY_NET_LOGS: never[] = [];
 
 const smallBtn: React.CSSProperties = {
-  height: 26,
+  height: 28,
   padding: '0 8px',
   display: 'inline-flex',
   alignItems: 'center',
@@ -126,7 +126,14 @@ export function Inspector({
   const netLogs = useNetSerialStore(s => (
     session.kind === 'netserial' ? (s.logs[session.connId] || EMPTY_NET_LOGS) : EMPTY_NET_LOGS
   ));
-  const transfers = useTransferStore(s => s.active.filter(t => t.connId === session.connId));
+  // Select the stable store array reference and filter in useMemo. Returning a
+  // fresh array directly from a Zustand v5 selector breaks useSyncExternalStore
+  // snapshot caching and triggers "Maximum update depth exceeded" (#185).
+  const activeTransfers = useTransferStore(s => s.active);
+  const transfers = useMemo(
+    () => activeTransfers.filter(t => t.connId === session.connId),
+    [activeTransfers, session.connId],
+  );
 
   const statusSummary = inspectorStatusSummary(session, netSerialStatuses);
   const detailRows = useMemo(() => buildInspectorDetailRows({

@@ -468,6 +468,14 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       const newTab: AndroidConnTab = { id: `android_${Date.now()}`, deviceId: deviceFull.id, device: deviceFull, connected: true };
       set(s => ({ tabs: [...s.tabs, newTab], activeTabId: newTab.id }));
 
+      // Best-effort backend registration so closing the tab can clean up the
+      // main-process connection table / scrcpy stream. Local adb sessions still
+      // work if registration is rejected (e.g. device already tracked by a
+      // Control API / WebBridge client).
+      try {
+        await window.electronAPI?.androidConnect?.(newTab.id, deviceFull.id);
+      } catch { /* non-fatal */ }
+
       await refreshPageInfo(newTab);
       await scanDevices();
     } catch (e: any) {
@@ -500,7 +508,12 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
     if (tab) stopStream(tabId);
     // 后端会话注册断开(WebBridge 同步),本地 execAdb 连接不在后端跟踪
     try {
-      if (tab && window.electronAPI?.androidDisconnect) window.electronAPI.androidDisconnect(tab.id);
+      if (tab && window.electronAPI?.androidDisconnect) {
+        const p = window.electronAPI.androidDisconnect(tab.id);
+        if (p && typeof (p as Promise<unknown>).catch === 'function') {
+          (p as Promise<unknown>).catch(() => {});
+        }
+      }
     } catch { /* ignore */ }
     const tabs = s.tabs.filter(t => t.id !== tabId);
     const activeTabId = s.activeTabId === tabId ? (tabs.length ? tabs[tabs.length - 1].id : null) : s.activeTabId;

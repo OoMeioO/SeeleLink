@@ -10511,6 +10511,32 @@ ipcMain.on('android:stream:control', (_, params) => {
   handleControlCommand({ cmd: 'android:stream:control', args: [params] }).catch(() => {});
 });
 
+// Local renderer Android session connect/disconnect. The renderer drives adb
+// directly for device sessions, but preload exposes these IPC channels and the
+// unified session registry closes Android tabs through android:disconnect.
+// Register handlers so closing a tab never produces an unhandled IPC rejection,
+// and clean up the tracked backend connection + scrcpy stream if present.
+ipcMain.handle('android:connect', async (_, params) => {
+  const p = (params && typeof params === 'object') ? params : {};
+  if (!p.connId || !p.deviceId) return { ok: false, error: 'connId and deviceId required' };
+  return await handleControlCommand({
+    cmd: 'android:connect',
+    args: [{ connId: p.connId, deviceId: p.deviceId }],
+  });
+});
+
+ipcMain.handle('android:disconnect', async (_, rawConnId) => {
+  const connId = rawConnId && typeof rawConnId === 'object' ? rawConnId.connId : rawConnId;
+  if (!connId) return { ok: false, error: 'connId required' };
+  const entry = androidConnections.get(connId);
+  const deviceId = entry && entry.deviceId;
+  const result = await handleControlCommand({ cmd: 'android:disconnect', args: [{ connId }] });
+  if (deviceId) {
+    try { await scrcpyManager.stop(deviceId); } catch (e) { /* ignore stream cleanup errors */ }
+  }
+  return { ok: true, removed: !!entry, result };
+});
+
 // Get window bounds on screen
 ipcMain.handle('window:getBounds', () => {
   if (!mainWindow) return null;

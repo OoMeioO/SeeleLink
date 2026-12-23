@@ -160,6 +160,8 @@ input:focus, select:focus, textarea:focus {
   outline: none;
   border-color: var(--primary, #7FA8FF) !important;
   box-shadow: 0 0 0 2px var(--focus-ring, #7FA8FF99);
+  /* Focus indicators must be immediate (not animated by the 150ms input transition). */
+  transition: none;
 }
 input:hover:not(:focus):not(:disabled),
 select:hover:not(:focus):not(:disabled),

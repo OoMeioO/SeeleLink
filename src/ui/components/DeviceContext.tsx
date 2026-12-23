@@ -8,6 +8,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { useTheme } from '../themes';
 import { Check, X } from 'lucide-react';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useUiStore } from '../store/uiStore';
 
 export type Device = {
   key: string;
@@ -86,7 +87,15 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
     useWorkspaceStore.getState().syncDevices(
       openTabs.map((d) => ({ key: DEVICE_KEY_PREFIX + d.key, connId: d.key, title: d.name })),
     );
-  }, [openTabs]);
+    // Keep the Omni active view on the device session after the session is
+    // registered (setting it before syncDevices can race with App's
+    // "missing session → home" fallback).
+    if (useUiStore.getState().layoutPreset === 'omni'
+      && activeKey
+      && openTabs.some((d) => d.key === activeKey)) {
+      useUiStore.getState().setActiveView({ kind: 'session', key: DEVICE_KEY_PREFIX + activeKey });
+    }
+  }, [openTabs, activeKey]);
 
   // 全局会话栏点击设备页签 → 同步激活对应设备
   useEffect(() => {
@@ -219,6 +228,9 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
       });
       setActiveKey(dev.key);
       useWorkspaceStore.getState().activate(DEVICE_KEY_PREFIX + dev.key);
+      if (useUiStore.getState().layoutPreset === 'omni') {
+        useUiStore.getState().setActiveView({ kind: 'session', key: DEVICE_KEY_PREFIX + dev.key });
+      }
       const api: any = (window as any).electronAPI;
       // Persist an explicitly entered token in the OS keychain before connecting.
       if (token && api?.deviceTokenSet) {
@@ -245,6 +257,9 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
   const activateTab = useCallback((key: string) => {
     setActiveKey(key);
     useWorkspaceStore.getState().activate(DEVICE_KEY_PREFIX + key);
+    if (useUiStore.getState().layoutPreset === 'omni') {
+      useUiStore.getState().setActiveView({ kind: 'session', key: DEVICE_KEY_PREFIX + key });
+    }
   }, []);
 
   const closeTab = useCallback((key: string) => {
@@ -256,6 +271,17 @@ export function DeviceProvider({ children }: { children: React.ReactNode }) {
     setActiveKey((cur) => (cur === key ? (next.length ? next[next.length - 1].key : '') : cur));
     if (wasActive && next.length) {
       useWorkspaceStore.getState().activate(DEVICE_KEY_PREFIX + next[next.length - 1].key);
+    }
+    if (useUiStore.getState().layoutPreset === 'omni') {
+      const nextKey = next.length ? next[next.length - 1].key : null;
+      if (nextKey) {
+        useUiStore.getState().setActiveView({ kind: 'session', key: DEVICE_KEY_PREFIX + nextKey });
+      } else {
+        const av = useUiStore.getState().activeView;
+        if (av !== 'home' && av.kind === 'session' && av.key === DEVICE_KEY_PREFIX + key) {
+          useUiStore.getState().setActiveView('home');
+        }
+      }
     }
     setStatusMap((prev) => {
       const copy = { ...prev };

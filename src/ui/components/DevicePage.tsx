@@ -118,7 +118,7 @@ export function DevicePage({ visible }: { visible: boolean }) {
 function DevicePane({ device }: { device: Device }) {
   const { theme } = useTheme();
   const c = theme.colors;
-  const { statusOf, connectedOf, token, connect, refreshStatus, notify } = useDevice();
+  const { statusOf, connectedOf, token, setToken, connect, refreshStatus, notify } = useDevice();
 
   const status = statusOf(device.key);
   const connected = connectedOf(device.key);
@@ -546,7 +546,25 @@ function DevicePane({ device }: { device: Device }) {
         >
           <Power size={30} style={{ opacity: 0.3 }} />
           <div style={{ fontSize: 13, color: c.textSecondary }}>未连接 {device.name}</div>
-          <div style={{ fontSize: 11 }}>检查左侧 Token 后点击连接</div>
+          <div style={{ fontSize: 11 }}>输入访问 Token（留空使用已保存）后点击连接</div>
+          <input
+            type="password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            placeholder="agent token（留空使用已保存）"
+            aria-label="设备 Token"
+            style={{
+              width: 240,
+              maxWidth: '80%',
+              boxSizing: 'border-box',
+              padding: '7px 9px',
+              fontSize: 12,
+              borderRadius: 7,
+              border: `1px solid ${c.border}`,
+              background: c.bgTertiary,
+              color: c.text,
+            }}
+          />
           <button style={{ ...btn('primary'), marginTop: 4 }} onClick={() => connect(device)}>
             <Power size={12} /> 连接设备
           </button>

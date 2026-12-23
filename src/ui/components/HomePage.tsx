@@ -249,7 +249,7 @@ export function HomePage({
 }
 
 const hintBtnStyle: React.CSSProperties = {
-  height: 26,
+  height: 28,
   padding: '0 10px',
   borderRadius: 6,
   border: '1px solid var(--border, #262A33)',

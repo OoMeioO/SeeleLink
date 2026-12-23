@@ -261,6 +261,7 @@ export default function App() {
     name: '', host: '', port: '22', username: '', password: '',
     serialPort: '', baudRate: '115200', url: 'ws://localhost:8080'
   });
+  const [editingConn, setEditingConn] = useState<SavedConn | null>(null);
   const [availableComPorts, setAvailableComPorts] = useState<ComPortInfo[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
@@ -450,12 +451,33 @@ export default function App() {
   const setActiveView = useUiStore(s => s.setActiveView);
   const sidebarCollapsed = useUiStore(s => s.sidebarCollapsed);
   const toggleSidebar = useUiStore(s => s.toggleSidebar);
+  const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 960);
+  const [narrowDrawerOpen, setNarrowDrawerOpen] = useState(false);
   const inspectorOpen = useUiStore(s => s.inspectorOpen);
   const unreadMap = useUiStore(s => s.unread);
   const splitLayout = useUiStore(s => s.splitLayout);
   const setSplitLayout = useUiStore(s => s.setSplitLayout);
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('details');
   const isOmni = layoutPreset === 'omni';
+  const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : sidebarCollapsed;
+  const handleToggleSidebar = useCallback(() => {
+    if (isNarrow) setNarrowDrawerOpen(v => !v);
+    else toggleSidebar();
+  }, [isNarrow, toggleSidebar]);
+  useEffect(() => {
+    const onResize = () => setIsNarrow(typeof window !== 'undefined' && window.innerWidth < 960);
+    window.addEventListener('resize', onResize);
+    onResize();
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  useEffect(() => {
+    if (!isNarrow) setNarrowDrawerOpen(false);
+  }, [isNarrow]);
+  // Selecting a view (connection/tool/home) closes the narrow overlay drawer.
+  useEffect(() => {
+    if (isNarrow) setNarrowDrawerOpen(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView]);
   const connectionMeta = useWorkspaceStore(s => s.connectionMeta);
   const connectionGroups = useWorkspaceStore(s => s.groups);
   const netSerialConfig = useNetSerialStore(s => s.config);
@@ -937,9 +959,14 @@ export default function App() {
 
   // Android 激活会话 → 全局标签同步聚焦(新连接设备会自动聚焦)
   useEffect(() => {
-    if (androidActiveTabId) wsActivate('android-' + androidActiveTabId);
+    if (!androidActiveTabId) return;
+    const key = 'android-' + androidActiveTabId;
+    wsActivate(key);
+    if (isOmni && useWorkspaceStore.getState().sessions.some(s => s.key === key)) {
+      useUiStore.getState().setActiveView({ kind: 'session', key });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [androidActiveTabId, wsActivate]);
+  }, [androidActiveTabId, wsActivate, isOmni]);
 
 // 进入会话型导航页时,若当前激活会话不属于该页类型,自动聚焦最近一个同类会话。
   // 否则该页所有会话标签都是 display:none,看起来像"页面没了"(FTP 尤其明显)。
@@ -1126,8 +1153,12 @@ export default function App() {
   // 关闭当前活动会话后若 activeView 指向不存在的会话，回到首页
   useEffect(() => {
     if (!isOmni) return;
-    if (activeView !== 'home' && activeView.kind === 'session' && !sessions.some(s => s.key === activeView.key)) {
-      setActiveView('home');
+    // Read the live store state: child effects (e.g. DeviceContext.syncDevices)
+    // may register a session in the same commit before this parent effect runs.
+    const current = useUiStore.getState().activeView;
+    if (current !== 'home' && current.kind === 'session'
+      && !useWorkspaceStore.getState().sessions.some(s => s.key === current.key)) {
+      useUiStore.getState().setActiveView('home');
     }
   }, [isOmni, activeView, sessions, setActiveView]);
 
@@ -1369,6 +1400,89 @@ export default function App() {
     }
     showToast('分屏仅支持终端类会话/连接');
   }, [isOmni, sessions, activeConnTabId, activeKey, savedConns, openConnection, activateSession, setSplitLayout, setActiveView, showToast]);
+
+  // ── N1 连接行动作面板(§5.3):编辑/克隆/复制地址/断开/重连/预设/分屏/导出日志 ──
+  const formFromConn = useCallback((conn: SavedConn) => ({
+    name: conn.name || '',
+    host: conn.host || '',
+    port: conn.port || (conn.type === 'ssh' ? '22' : conn.type === 'ftp' ? '21' : ''),
+    username: conn.username || '',
+    password: '',
+    serialPort: conn.serialPort || '',
+    baudRate: conn.baudRate || '115200',
+    url: conn.url || 'ws://localhost:8080',
+  }), []);
+
+  const openEditConnection = useCallback((conn: SavedConn) => {
+    setEditingConn(conn);
+    setNewConnTab(conn.type as TabType);
+    setForm(formFromConn(conn));
+    setShowModal(true);
+  }, [formFromConn]);
+
+  const cloneConnection = useCallback(async (conn: SavedConn) => {
+    const clone: SavedConn = {
+      ...conn,
+      id: `conn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name: `${conn.name || '连接'} 副本`,
+      favorite: false,
+      hasPassword: false,
+      lastUsedAt: 0,
+    };
+    delete clone.password;
+    try {
+      await window.electronAPI?.saveConnection?.(clone);
+      setSavedConns(prev => (prev.some(c => c.id === clone.id) ? prev : [...prev, clone]));
+      showToast(`已克隆连接：${clone.name}`);
+    } catch {
+      showToast('克隆失败');
+    }
+  }, [showToast]);
+
+  const copyConnectionEndpoint = useCallback((conn: SavedConn) => {
+    const ep = connectionEndpoint(conn) || conn.name || conn.id;
+    navigator.clipboard?.writeText(ep)
+      .then(() => showToast(`已复制地址：${ep}`))
+      .catch(() => showToast('复制失败：无法写入剪贴板'));
+  }, [showToast]);
+
+  const disconnectConnection = useCallback((conn: SavedConn) => {
+    const sess = sessions.find(s => s.conn?.id === conn.id);
+    if (!sess) { showToast('该连接没有打开的会话'); return; }
+    closeGlobalSession(sess);
+    showToast(`已断开：${sess.title}`);
+  }, [sessions, closeGlobalSession, showToast]);
+
+  const reconnectConnection = useCallback((conn: SavedConn) => {
+    const sess = sessions.find(s => s.conn?.id === conn.id);
+    if (!sess) { showToast('该连接没有打开的会话'); return; }
+    reconnectSession(sess);
+  }, [sessions, reconnectSession, showToast]);
+
+  const runPresetWithConnection = useCallback((conn: SavedConn) => {
+    goTool('presets');
+    showToast(`已打开预设，可为连接运行预设：${conn.name || conn.id}`);
+  }, [goTool, showToast]);
+
+  const openConnectionInSplit = useCallback((conn: SavedConn) => {
+    if (!isOmni) { showToast('分屏仅在 Omni 布局可用'); return; }
+    if (!isTerminalSessionKind(conn.type)) { showToast('分屏仅支持终端类连接'); return; }
+    const beforeKey = activeConnTabId || (activeKey && sessions.find(s => s.key === activeKey && isTerminalSessionKind(s.kind)) ? activeKey : null);
+    openConnection(conn);
+    const newKey = useWorkspaceStore.getState().activeKey;
+    if (newKey && beforeKey && beforeKey !== newKey) {
+      setSplitLayout([beforeKey, newKey]);
+      setActiveView({ kind: 'session', key: newKey });
+      showToast(`已在分屏中打开：${conn.name}`);
+    } else {
+      showToast('已打开连接；再次按 ⌘\\ 可分屏');
+    }
+  }, [isOmni, activeConnTabId, activeKey, sessions, openConnection, setSplitLayout, setActiveView, showToast]);
+
+  const exportConnectionLog = useCallback((conn: SavedConn) => {
+    void window.electronAPI?.logOpenFolder?.(null);
+    showToast(`已打开会话日志目录（${conn.name || conn.id}）`);
+  }, [showToast]);
 
   // 重启后会话 key 重新生成：把持久化的 splitLayout 偏好映射到当前终端会话
   useEffect(() => {
@@ -1722,14 +1836,14 @@ export default function App() {
       } else if (action === 'toggle-inspector') {
         toggleInspectorFromPalette();
       } else if (action === 'toggle-sidebar') {
-        if (isOmni) useUiStore.getState().toggleSidebar();
+        if (isOmni) handleToggleSidebar();
       } else if (action === 'toggle-split') {
         toggleSplit();
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [activeConnTabId, connTabs, closeTab, caps?.os, openNewConnection, toggleInspectorFromPalette, toggleSplit, isOmni]);
+  }, [activeConnTabId, connTabs, closeTab, caps?.os, openNewConnection, toggleInspectorFromPalette, toggleSplit, isOmni, handleToggleSidebar]);
 
   // ── 文件拖放: 拖到输入框/文本域 → 插入本地路径;拖到终端 → 粘贴路径 ──
   useEffect(() => {
@@ -2526,7 +2640,7 @@ export default function App() {
           title="主题画廊"
           style={{
             display: 'flex', alignItems: 'center', gap: 8, marginRight: 8,
-            padding: '3px 10px 3px 8px', borderRadius: theme.radius.sm,
+            padding: '3px 10px 3px 8px', minHeight: 28, borderRadius: theme.radius.sm,
             background: colors.bgHover, border: `1px solid ${colors.border}`,
             color: colors.textSecondary, cursor: 'pointer', fontSize: 11,
             ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties),
@@ -2602,8 +2716,8 @@ export default function App() {
                 || connectionKindLabel(sessions.find(s => s.key === activeView.key)?.kind || '')
                 || '会话')
               : toolViewLabel(activeView.id)}
-          sidebarCollapsed={sidebarCollapsed}
-          onToggleSidebar={toggleSidebar}
+          sidebarCollapsed={effectiveSidebarCollapsed}
+          onToggleSidebar={handleToggleSidebar}
           onOpenPalette={() => useUiStore.getState().setPaletteOpen(true)}
           onNewConnection={openProtocolPicker}
           onOpenSettings={() => goTool('settings')}
@@ -2617,9 +2731,22 @@ export default function App() {
           onOpenAndroid={() => { goTool('android'); setLibraryFilter('android'); }}
         />
       )}
-      <div style={styles.content}>
+      <div style={{ ...styles.content, ...(isOmni ? { position: 'relative' as const } : null) }}>
         {/* Omni 统一连接库（唯一入口；经典布局下不渲染） */}
         {isOmni && (
+          <>
+          {isNarrow && narrowDrawerOpen && (
+            <div
+              data-testid="library-drawer-backdrop"
+              onClick={() => setNarrowDrawerOpen(false)}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                zIndex: 25,
+                backgroundColor: 'var(--overlay, rgba(6, 7, 9, 0.6))',
+              }}
+            />
+          )}
           <LibrarySidebar
             connections={savedConns}
             sessions={sessions}
@@ -2646,11 +2773,21 @@ export default function App() {
             onOpenAndroidPage={() => { setLibraryFilter('android'); goTool('android'); }}
             onConnectAndroid={connectAndroidFromLibrary}
             onOpenDevicePage={() => { setLibraryFilter('device'); goTool('device'); }}
+            onEditConnection={openEditConnection}
+            onCloneConnection={(conn) => { void cloneConnection(conn); }}
+            onCopyEndpoint={copyConnectionEndpoint}
+            onDisconnectConnection={disconnectConnection}
+            onReconnectConnection={reconnectConnection}
+            onRunPresetWithConnection={runPresetWithConnection}
+            onOpenInSplit={openConnectionInSplit}
+            onExportLog={exportConnectionLog}
             activeTool={activeView !== 'home' && activeView.kind === 'tool' ? activeView.id : null}
-            collapsed={sidebarCollapsed}
-            onExpand={toggleSidebar}
+            collapsed={effectiveSidebarCollapsed}
+            onExpand={() => { if (isNarrow) setNarrowDrawerOpen(true); else toggleSidebar(); }}
+            overlay={isNarrow && narrowDrawerOpen}
             platform={caps?.os || window.electronAPI?.platform || ''}
           />
+          </>
         )}
 
         {/* 全局左栏:会话型/资源型页面显示(SSH/FTP 连接列表、Android 设备面板、IR 设备、ADB 隧道),全屏页(settings/logs/presets)隐藏（经典布局） */}
@@ -2681,7 +2818,7 @@ export default function App() {
               <>
             <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
               <span style={styles.sidebarTitle}>{activeTab.toUpperCase()}</span>
-              <button style={styles.buttonAdd} onClick={() => setShowModal(true)} title="New Connection"><Plus size={14} /></button>
+              <button style={styles.buttonAdd} onClick={() => setShowModal(true)} title="新建连接"><Plus size={14} /></button>
             </div>
 
             {/* Serial:列出全部 COM 口(不做 IR 过滤),点击自动探测波特率后打开 */}
@@ -2843,7 +2980,7 @@ export default function App() {
             onToggleSplit={toggleSplit}
             onToggleInspector={toggleInspectorFromPalette}
             onToggleFollow={() => { void toggleFollowPath(); }}
-            style={inspectorVisible ? { marginRight: ui.inspectorWidth } : undefined}
+            style={inspectorVisible ? (isNarrow ? undefined : { marginRight: ui.inspectorWidth }) : undefined}
           >
           {/* Tailnet 串口：经典布局保留顶部状态栏；Omni 下状态/错误/重连/日志迁入窗格头 + Inspector */}
           {!isOmni && activeTab === 'netserial' && activeNetSerialSession && (
@@ -2972,6 +3109,7 @@ export default function App() {
           {inspectorVisible && inspectorSession && (
             <div
               data-omni-inspector-host="1"
+              data-inspector-overlay={isNarrow ? 'true' : 'false'}
               style={{
                 position: 'absolute',
                 top: ui.sessionTabBarHeight,
@@ -2979,6 +3117,7 @@ export default function App() {
                 bottom: 0,
                 zIndex: 4,
                 display: 'flex',
+                ...(isNarrow ? { boxShadow: 'var(--shadow-md)' } : null),
               }}
             >
               <Inspector
@@ -3076,8 +3215,8 @@ export default function App() {
             onClick={() => setShowGallery(true)}
             title="主题画廊"
             style={{
-              ...styles.statusItem, background: 'none', border: 'none', padding: 0,
-              color: colors.textSecondary, fontSize: 'inherit', cursor: 'pointer',
+              ...styles.statusItem, background: 'none', border: 'none', padding: '0 6px', minHeight: 24,
+              display: 'inline-flex', alignItems: 'center', color: colors.textSecondary, fontSize: 'inherit', cursor: 'pointer',
             }}
           >
             {designTheme?.name || 'Default'}
@@ -3107,17 +3246,32 @@ export default function App() {
         <NewConnectionModal
           activeTab={newConnTab ?? activeTab}
           form={form}
+          editing={editingConn}
           availableComPorts={availableComPorts}
           setAvailableComPorts={setAvailableComPorts}
           onSave={async (conn) => {
             if (!window.electronAPI) return;
-            await window.electronAPI.saveConnection(conn);
-            setSavedConns(prev => [...prev, conn]);
+            if (editingConn) {
+              const merged: SavedConn = {
+                ...editingConn,
+                ...conn,
+                id: editingConn.id,
+                type: editingConn.type,
+              };
+              if (!conn.password) delete merged.password;
+              await window.electronAPI.saveConnection(merged);
+              setSavedConns(prev => prev.map(c => (c.id === merged.id ? merged : c)));
+              showToast(`已保存连接：${merged.name}`);
+            } else {
+              await window.electronAPI.saveConnection(conn);
+              setSavedConns(prev => [...prev, conn]);
+            }
             setShowModal(false);
             setNewConnTab(null);
+            setEditingConn(null);
             setForm({ name: '', host: '', port: '22', username: '', password: '', serialPort: '', baudRate: '115200', url: 'ws://localhost:8080' });
           }}
-          onClose={() => { setShowModal(false); setNewConnTab(null); }}
+          onClose={() => { setShowModal(false); setNewConnTab(null); setEditingConn(null); }}
         />
       )}
 
@@ -3778,8 +3932,8 @@ function MenuButton({ label, shortcut, icon, onClick }: { label: string; shortcu
 
 type ModalForm = Omit<SavedConn, 'id' | 'type'>;
 
-function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableComPorts, onSave, onClose }: {
-  activeTab: TabType; form: ModalForm; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => Promise<void> | void; onClose: () => void;
+function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAvailableComPorts, onSave, onClose }: {
+  activeTab: TabType; form: ModalForm; editing?: SavedConn | null; availableComPorts: ComPortInfo[]; setAvailableComPorts: (ports: ComPortInfo[]) => void; onSave: (conn: SavedConn) => Promise<void> | void; onClose: () => void;
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
@@ -3805,11 +3959,27 @@ function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableCo
   const dirty = JSON.stringify(localForm) !== JSON.stringify(form);
 
   const handleSave = async () => {
+    const base: SavedConn = editing
+      ? { ...editing }
+      : { id: `conn-${Date.now()}`, name: '', type: activeTab as SavedConn['type'] };
     const conn: SavedConn = {
-      id: `conn-${Date.now()}`, name: localForm.name || `${localForm.host || localForm.serialPort || localForm.url}`,
-      type: activeTab as SavedConn['type'], host: localForm.host, port: localForm.port, username: localForm.username, password: localForm.password,
-      serialPort: localForm.serialPort, baudRate: localForm.baudRate, url: localForm.url,
+      ...base,
+      id: editing ? editing.id : base.id,
+      name: localForm.name || `${localForm.host || localForm.serialPort || localForm.url}`,
+      type: editing ? editing.type : activeTab as SavedConn['type'],
+      host: localForm.host,
+      port: localForm.port,
+      username: localForm.username,
+      serialPort: localForm.serialPort,
+      baudRate: localForm.baudRate,
+      url: localForm.url,
     };
+    if (editing) {
+      if (localForm.password) conn.password = localForm.password;
+      else delete conn.password;
+    } else {
+      conn.password = localForm.password;
+    }
     setSaving(true);
     setSaveError('');
     try {
@@ -3824,27 +3994,27 @@ function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableCo
   return (
     <FormDialog
       open
-      title="New Connection"
+      title={editing ? '编辑连接' : '新建连接'}
       size="lg"
       dirty={dirty}
       onClose={onClose}
       onSubmit={handleSave}
-      submitLabel="Save"
-      cancelLabel="Cancel"
+      submitLabel="保存"
+      cancelLabel="取消"
       submitting={saving}
       error={saveError}
     >
-        <SimpleInput label="Name" icon={<Activity size={11} />} value={localForm.name} onChange={v => setLocalForm({ ...localForm, name: v })} placeholder="My Server" />
+        <SimpleInput label="名称" icon={<Activity size={11} />} value={localForm.name} onChange={v => setLocalForm({ ...localForm, name: v })} placeholder="我的服务器" />
 
         {(activeTab === 'ssh' || activeTab === 'websocket') && (
           <>
-            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.0.2.100" />
+            <SimpleInput label="主机" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
             {activeTab === 'ssh' && <>
-              <SimpleInput label="Port" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="22" />
-              <SimpleInput label="Username" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} />
-              <SimpleInput label="Password" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
+              <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="22" />
+              <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} />
+              <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
             </>}
-            {activeTab === 'websocket' && <SimpleInput label="URL" icon={<Globe size={11} />} value={localForm.url} onChange={v => setLocalForm({ ...localForm, url: v })} placeholder="ws://localhost:8080" />}
+            {activeTab === 'websocket' && <SimpleInput label="地址（URL）" icon={<Globe size={11} />} value={localForm.url} onChange={v => setLocalForm({ ...localForm, url: v })} placeholder="ws://localhost:8080" />}
           </>
         )}
 
@@ -3852,25 +4022,25 @@ function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableCo
           <>
             <div style={{ marginBottom: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}><Cable size={11} style={{ opacity: 0.7, verticalAlign: 'middle' }} /> Port</div>
+                <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}><Cable size={11} style={{ opacity: 0.7, verticalAlign: 'middle' }} /> 串口</div>
                 <button
                   type="button"
-                  title="Refresh ports"
+                  title="刷新串口"
                   onClick={refreshPorts}
                   disabled={refreshing}
-                  style={{ width: 26, height: 26, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', background: 'none', border: `1px solid ${colors.border}`, borderRadius: 4, color: refreshing ? colors.textTertiary : colors.textSecondary }}
+                  style={{ width: 28, height: 28, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', background: 'none', border: `1px solid ${colors.border}`, borderRadius: 4, color: refreshing ? colors.textTertiary : colors.textSecondary }}
                 >
                   <RefreshCw size={13} style={refreshing ? { animation: 'spin 1s linear infinite', verticalAlign: 'middle' } : { verticalAlign: 'middle' }} />
                 </button>
               </div>
               <select
                 id="serial-port-select"
-                title="Serial Port"
+                title="串口端口"
                 value={localForm.serialPort}
                 onChange={e => setLocalForm({ ...localForm, serialPort: e.target.value })}
                 style={styles.select}
               >
-                <option value="">Select...</option>
+                <option value="">请选择…</option>
                 {availableComPorts.map(port => (
                   <option key={port.path} value={port.path}>
                     {port.path}{port.manufacturer ? ` (${port.manufacturer})` : ''}
@@ -3879,19 +4049,19 @@ function NewConnectionModal({ activeTab, form, availableComPorts, setAvailableCo
                 ))}
               </select>
               {availableComPorts.length === 0 && (
-                <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>No serial ports found</div>
+                <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>未检测到串口</div>
               )}
             </div>
-            <SimpleInput label="Baud Rate" icon={<Hash size={11} />} value={localForm.baudRate} onChange={v => setLocalForm({ ...localForm, baudRate: v })} placeholder="115200 / auto" />
+            <SimpleInput label="波特率" icon={<Hash size={11} />} value={localForm.baudRate} onChange={v => setLocalForm({ ...localForm, baudRate: v })} placeholder="115200 / auto" />
           </>
         )}
 
         {activeTab === 'ftp' && (
           <>
-            <SimpleInput label="Host" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.0.2.100" />
-            <SimpleInput label="Port" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
-            <SimpleInput label="Username" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
-            <SimpleInput label="Password" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
+            <SimpleInput label="主机" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
+            <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
+            <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
+            <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
           </>
         )}
     </FormDialog>
@@ -3952,4 +4122,3 @@ function SimpleSelect({ label, value, onChange, options, icon }: {
     </div>
   );
 }
-
