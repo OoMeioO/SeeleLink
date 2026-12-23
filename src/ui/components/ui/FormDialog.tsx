@@ -40,6 +40,7 @@ const FormDialogBody: React.FC<{
 
   return (
     <form
+      data-testid="form-dialog"
       onSubmit={onSubmit}
       style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1 }}
     >

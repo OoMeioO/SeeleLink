@@ -2770,7 +2770,7 @@ export default function App() {
       {/* 导入文件输入(隐藏)+ 全局 toast */}
       <input ref={fileInputRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={onImportFile} />
       {toastMsg && (
-        <div style={{ position: 'fixed', bottom: 44, left: '50%', transform: 'translateX(-50%)', zIndex: 99998, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '8px 16px', fontSize: 13, color: colors.text, boxShadow: '0 4px 16px rgba(0,0,0,0.25)', fontFamily: 'system-ui,sans-serif' }}>
+        <div data-testid="app-toast" role="status" style={{ position: 'fixed', bottom: 44, left: '50%', transform: 'translateX(-50%)', zIndex: 99998, backgroundColor: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 8, padding: '8px 16px', fontSize: 13, color: colors.text, boxShadow: '0 4px 16px rgba(0,0,0,0.25)', fontFamily: 'system-ui,sans-serif' }}>
           {toastMsg}
         </div>
       )}
@@ -3062,7 +3062,7 @@ export default function App() {
               <>
             <div style={{ ...styles.sidebarHeader, padding: '0 16px' }}>
               <span style={styles.sidebarTitle}>{activeTab.toUpperCase()}</span>
-              <button style={styles.buttonAdd} onClick={() => setShowModal(true)} title="新建连接"><Plus size={14} /></button>
+              <button data-testid="classic-new-connection" style={styles.buttonAdd} onClick={() => setShowModal(true)} title="新建连接"><Plus size={14} /></button>
             </div>
 
             {/* Serial:列出全部 COM 口(不做 IR 过滤),点击自动探测波特率后打开 */}
@@ -3078,6 +3078,7 @@ export default function App() {
                   return (
                     <div
                       key={p.path}
+                      data-testid={`classic-serial-${p.path}`}
                       onClick={() => openSerialPort(p.path)}
                       title={`${p.path}${p.manufacturer ? ' — ' + p.manufacturer : ''} · 自动波特率`}
                       style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '2px 8px', padding: '6px 10px', cursor: 'pointer', borderRadius: theme.radius.md }}
@@ -3096,14 +3097,14 @@ export default function App() {
             <div style={{ padding: '8px 12px', borderBottom: `1px solid ${colors.border}` }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '4px 8px' }}>
                 <Search size={14} style={{ color: colors.textTertiary }} />
-                <input ref={searchInputRef} type="text" placeholder="Search..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 12, color: colors.text }} />
+                <input data-testid="classic-search-input" ref={searchInputRef} type="text" placeholder="Search..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 12, color: colors.text }} />
               </div>
             </div>
             <div style={styles.sidebarContent}>
               {activeTabConns.length === 0 ? (
                 <div style={{ padding: '20px 16px', textAlign: 'center' as const }}>
                   <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 12 }}>{searchQuery ? 'No matches found' : 'No connections'}</div>
-                  <button style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => activeTab === 'ftp' ? openBlankFtpTab() : setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> 新建连接</button>
+                  <button data-testid="classic-empty-new-connection" style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => activeTab === 'ftp' ? openBlankFtpTab() : setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> 新建连接</button>
                 </div>
               ) : (
                 <div role="list">
@@ -3111,7 +3112,7 @@ export default function App() {
                       const isActive = sessions.some(s => s.conn?.id === conn.id && s.key === activeKey);
                       const isConnected = isActive;
                       return (
-                        <div role="listitem" key={conn.id} onClick={() => openConnection(conn)}
+                        <div role="listitem" data-testid={`classic-conn-${conn.id}`} key={conn.id} onClick={() => openConnection(conn)}
                           className="fade-up"
                           style={{
                             display: 'flex', alignItems: 'center', gap: 10, margin: '2px 8px',
@@ -3129,7 +3130,7 @@ export default function App() {
                             boxShadow: isConnected ? `0 0 6px ${colors.success}aa` : 'none',
                           }} />
                           <span style={{ flex: 1, fontSize: 13, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>{conn.name}</span>
-                          <button aria-label="Delete connection"
+                          <button data-testid={`classic-conn-delete-${conn.id}`} aria-label="Delete connection"
                             onClick={e => { e.stopPropagation(); deleteConnection(conn.id); }}
                             style={{
                               width: 20, height: 20, border: 'none', borderRadius: theme.radius.sm,
@@ -3464,7 +3465,7 @@ export default function App() {
           )}
         </div>
       ) : (
-      <div style={{ ...styles.statusBar, padding: '0 16px' }}>
+      <div data-testid="classic-status-bar" style={{ ...styles.statusBar, padding: '0 16px' }}>
         <span style={styles.statusItem}>{currentTime}</span>
         <span>•</span>
         <span style={styles.statusItem}>UTF-8</span>
@@ -4301,6 +4302,7 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
                 <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}><Cable size={11} style={{ opacity: 0.7, verticalAlign: 'middle' }} /> 串口</div>
                 <button
                   type="button"
+                  data-testid="conn-serial-refresh"
                   title="刷新串口"
                   onClick={refreshPorts}
                   disabled={refreshing}
@@ -4311,6 +4313,7 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
               </div>
               <select
                 id="serial-port-select"
+                data-testid="conn-serial-port"
                 title="串口端口"
                 value={localForm.serialPort}
                 onChange={e => setLocalForm({ ...localForm, serialPort: e.target.value })}
@@ -4351,11 +4354,21 @@ function SimpleInput({ label, value, onChange, placeholder, type = 'text', icon 
   const colors = theme.colors;
   const [reveal, setReveal] = useState(false);
   const isPassword = type === 'password';
+  const TESTID_BY_LABEL: Record<string, string> = {
+    '名称': 'conn-name',
+    '主机': 'conn-host',
+    '端口': 'conn-port',
+    '用户名': 'conn-username',
+    '密码': 'conn-password',
+    '地址（URL）': 'conn-url',
+    '波特率': 'conn-baud',
+  };
   return (
     <div style={{ marginBottom: 12 }}>
       <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>{icon && <span style={{ opacity: 0.7 }}>{icon}</span>}{label}</div>
       <div style={{ position: 'relative', display: 'flex' }}>
         <input
+          data-testid={TESTID_BY_LABEL[label]}
           type={isPassword && reveal ? 'text' : type}
           value={value}
           onChange={e => onChange(e.target.value)}
@@ -4365,6 +4378,7 @@ function SimpleInput({ label, value, onChange, placeholder, type = 'text', icon 
         {isPassword && (
           <button
             type="button"
+            data-testid="conn-password-toggle"
             onClick={() => setReveal(v => !v)}
             title={reveal ? '隐藏密码' : '显示密码'}
             aria-label={reveal ? '隐藏密码' : '显示密码'}

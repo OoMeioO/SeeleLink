@@ -228,6 +228,47 @@ async function main() {
     await win.locator('[data-testid="home-page"]').waitFor({ state: 'visible', timeout: 5000 });
     check('view-name-home', true, true);
 
+    // 9. New-connection flow (protocol picker -> form -> save) + toast hook
+    await win.locator('[data-testid="global-new-connection"]').click();
+    await win.locator('[data-testid="protocol-picker"]').waitFor({ state: 'visible', timeout: 5000 });
+    const protocolCount = await win.locator('[data-protocol-option]').count();
+    await win.locator('[data-protocol-option="ssh"]').click();
+    await win.locator('[data-testid="form-dialog"]').waitFor({ state: 'visible', timeout: 5000 });
+    await win.locator('[data-testid="conn-name"]').fill('自检 SSH');
+    await win.locator('[data-testid="conn-host"]').fill('192.0.2.9');
+    await win.locator('[data-testid="conn-port"]').fill('2222');
+    await win.locator('[data-testid="conn-username"]').fill('tester');
+    await win.locator('[data-testid="form-dialog-submit"]').click();
+    await win.locator('[data-testid="form-dialog"]').waitFor({ state: 'hidden', timeout: 5000 });
+    await win.waitForTimeout(300);
+    const saved = session.readConfig().connections || [];
+    check('new-connection-flow', protocolCount === 9 && saved.some(c => c.name === '自检 SSH' && c.host === '192.0.2.9' && String(c.port) === '2222'), { protocolCount, saved });
+
+    await win.locator('[data-testid="global-new-connection"]').click();
+    await win.locator('[data-testid="protocol-picker"]').waitFor({ state: 'visible', timeout: 5000 });
+    await win.locator('[data-protocol-option="ir"]').click();
+    await win.locator('[data-testid="app-toast"]').waitFor({ state: 'visible', timeout: 4000 });
+    const toastText = await win.locator('[data-testid="app-toast"]').innerText();
+    check('toast-hook', toastText.includes('已打开 IR 设备页'), toastText);
+
+    // 10. Classic layout switch + classic DOM hooks + switch back
+    await win.locator('[data-testid="global-settings-button"]').click();
+    await win.locator('[data-testid="settings-page"]').waitFor({ state: 'visible', timeout: 8000 });
+    await win.locator('[data-testid="settings-nav-appearance"]').click();
+    await win.locator('[data-testid="layout-preset-select"]').selectOption('classic');
+    await win.locator('[data-testid="classic-status-bar"]').waitFor({ state: 'visible', timeout: 8000 });
+    const classic = await win.evaluate(() => ({
+      navTabs: [...document.querySelectorAll('[data-nav-tab]')].map(el => el.getAttribute('data-nav-tab')),
+      statusBar: !!document.querySelector('[data-testid="classic-status-bar"]'),
+      globalBar: !!document.querySelector('[data-testid="global-bar"]'),
+    }));
+    check('classic-layout-hooks', classic.statusBar && !classic.globalBar && classic.navTabs.includes('ssh') && classic.navTabs.includes('settings'), classic);
+    await win.locator('[data-nav-tab="settings"]').click();
+    await win.locator('[data-testid="settings-nav-appearance"]').click();
+    await win.locator('[data-testid="layout-preset-select"]').selectOption('omni');
+    await win.locator('[data-testid="global-bar"]').waitFor({ state: 'visible', timeout: 8000 });
+    check('layout-roundtrip-omni', true, true);
+
     check('no-page-errors', session.pageErrors.length === 0, session.pageErrors.slice(0, 3));
   } finally {
     const cleanup = await session.close();
