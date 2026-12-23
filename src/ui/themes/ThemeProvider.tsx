@@ -15,6 +15,22 @@ import {
 } from './theme.js';
 import { builtinDesignThemes } from './design-themes';
 import type { DesignTheme, DesignThemeColors } from './types';
+import {
+  ATELIER_DARK_COLORS,
+  ATELIER_FONT_SANS,
+  ATELIER_FONT_MONO,
+  ATELIER_FONT_SIZE,
+  ATELIER_SPACING,
+  ATELIER_RADIUS,
+  ATELIER_SHADOWS_DARK,
+  ATELIER_SHADOWS_LIGHT,
+  ATELIER_MOTION,
+  DEFAULT_DESIGN_THEME_ID,
+  DESIGN_THEME_STORAGE_KEY,
+  DESIGN_THEME_MIGRATION_KEY,
+  migrateDesignThemePreference,
+  deriveAccentTokens,
+} from './tokens';
 
 interface UnifiedContextValue {
   // Theme state
@@ -28,59 +44,61 @@ interface UnifiedContextValue {
 }
 
 const ThemeContext = createContext<UnifiedContextValue | null>(null);
-const DESIGN_THEME_KEY = 'seelelink-design-theme';
+const DESIGN_THEME_KEY = DESIGN_THEME_STORAGE_KEY;
 
-// Default theme when none is selected
+/** Atelier Obsidian — default theme when no preference is stored. */
 const defaultTheme: Theme = {
   name: 'dark',
   colors: {
-    bg: '#1C1C1E',
-    bgSecondary: '#252526',
-    bgTertiary: '#2D2D2F',
-    bgElevated: '#333333',
-    bgHover: '#2A2D2E',
-    bgActive: '#37373D',
-    bgSelected: '#0D7FD920',
-    surface: '#252526',
-    surfaceHover: '#2A2D2E',
-    surfaceActive: '#37373D',
-    border: '#3C3C3C',
-    borderLight: '#2D2D2F',
-    borderStrong: '#505050',
-    borderHover: '#4E4E4E',
-    primary: '#4A9EFF',
-    primaryHover: '#6BB3FF',
-    primaryActive: '#3D8BE0',
-    success: '#4CAF50',
-    warning: '#F5A623',
-    error: '#E53935',
-    danger: '#E53935',
-    text: '#E5E5E5',
-    textSecondary: '#ABABAB',
-    textTertiary: '#6E6E6E',
-    textMuted: '#858585',
-    textPlaceholder: '#666666',
-    textInverse: '#FFFFFF',
-    textDisabled: '#4E4E4E',
-    input: '#2D2D2F',
-    inputBorder: '#3C3C3C',
-    inputPlaceholder: '#666666',
-    scrollbar: '#4A4A4A',
-    scrollbarHover: '#5A5A5A',
-    focusRing: 'rgba(14, 99, 156, 0.5)',
-    overlay: 'rgba(0, 0, 0, 0.5)',
-    terminal: { bg: '#0D0D0D', text: '#D4D4D4' },
+    ...ATELIER_DARK_COLORS,
+    bg: ATELIER_DARK_COLORS.bg!,
+    bgSecondary: ATELIER_DARK_COLORS.bgSecondary!,
+    bgTertiary: ATELIER_DARK_COLORS.bgTertiary!,
+    bgElevated: ATELIER_DARK_COLORS.bgElevated!,
+    bgHover: ATELIER_DARK_COLORS.bgHover!,
+    bgActive: ATELIER_DARK_COLORS.bgActive!,
+    bgSelected: ATELIER_DARK_COLORS.bgSelected!,
+    surface: ATELIER_DARK_COLORS.surface!,
+    surfaceHover: ATELIER_DARK_COLORS.surfaceHover!,
+    surfaceActive: ATELIER_DARK_COLORS.surfaceActive!,
+    border: ATELIER_DARK_COLORS.border!,
+    borderLight: ATELIER_DARK_COLORS.borderLight!,
+    borderStrong: ATELIER_DARK_COLORS.borderStrong!,
+    borderHover: ATELIER_DARK_COLORS.borderHover!,
+    primary: ATELIER_DARK_COLORS.primary!,
+    primaryHover: ATELIER_DARK_COLORS.primaryHover!,
+    primaryActive: ATELIER_DARK_COLORS.primaryActive!,
+    success: ATELIER_DARK_COLORS.success!,
+    warning: ATELIER_DARK_COLORS.warning!,
+    error: ATELIER_DARK_COLORS.error!,
+    danger: ATELIER_DARK_COLORS.danger!,
+    text: ATELIER_DARK_COLORS.text!,
+    textSecondary: ATELIER_DARK_COLORS.textSecondary!,
+    textTertiary: ATELIER_DARK_COLORS.textTertiary!,
+    textMuted: ATELIER_DARK_COLORS.textMuted!,
+    textPlaceholder: ATELIER_DARK_COLORS.textPlaceholder!,
+    textInverse: ATELIER_DARK_COLORS.textInverse!,
+    textDisabled: ATELIER_DARK_COLORS.textDisabled!,
+    input: ATELIER_DARK_COLORS.input!,
+    inputBorder: ATELIER_DARK_COLORS.inputBorder!,
+    inputPlaceholder: ATELIER_DARK_COLORS.inputPlaceholder!,
+    scrollbar: ATELIER_DARK_COLORS.scrollbar!,
+    scrollbarHover: ATELIER_DARK_COLORS.scrollbarHover!,
+    focusRing: ATELIER_DARK_COLORS.focusRing!,
+    overlay: ATELIER_DARK_COLORS.overlay!,
+    terminal: ATELIER_DARK_COLORS.terminal!,
   },
-  spacing: { xs: 4, sm: 8, md: 12, lg: 16, xl: 20 },
-  radius: { sm: 4, md: 6, lg: 8 },
+  spacing: { ...ATELIER_SPACING },
+  radius: { ...ATELIER_RADIUS },
   font: {
-    family: 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    size: { xs: 11, sm: 12, md: 13, lg: 14, xl: 16 },
+    family: ATELIER_FONT_SANS,
+    mono: ATELIER_FONT_MONO,
+    size: { ...ATELIER_FONT_SIZE },
   },
 };
 
 /** Apply design theme colors to base theme */
-function applyDesignThemeColors(
+export function applyDesignThemeColors(
   base: Theme['colors'],
   designColors: DesignThemeColors
 ): Theme['colors'] {
@@ -92,22 +110,54 @@ function applyDesignThemeColors(
     }
   });
 
+  // New Atelier tokens are optional on legacy themes: derive them from the
+  // theme's own primary color instead of inheriting Atelier's blue.
+  if (!designColors.primarySubtle || !designColors.primaryBorder || !designColors.onPrimary) {
+    const derived = deriveAccentTokens(result.primary);
+    if (!designColors.primarySubtle) result.primarySubtle = derived.primarySubtle;
+    if (!designColors.primaryBorder) result.primaryBorder = derived.primaryBorder;
+    if (!designColors.onPrimary) result.onPrimary = derived.onPrimary;
+  }
+  if (!designColors.surfaceOverlay) result.surfaceOverlay = result.bgElevated;
+  if (!designColors.borderHairline) result.borderHairline = result.borderLight;
+  if (!designColors.terminal) result.terminal = base.terminal;
+
   return result;
 }
 
-/** Default visual tokens (elegance layer): soft shadows, glow, motion. */
+/** Default visual tokens (elegance layer): Atelier shadows, focus ring, motion. */
 export const defaultVisuals = {
-  shadows: {
-    sm: '0 1px 3px rgba(0,0,0,0.35)',
-    md: '0 4px 16px rgba(0,0,0,0.35)',
-    lg: '0 12px 40px rgba(0,0,0,0.45)',
-  },
-  glow: '0 0 24px rgba(74,158,255,0.35)',
-  transition: '0.15s cubic-bezier(0.2, 0, 0, 1)',
+  shadows: { ...ATELIER_SHADOWS_DARK },
+  glow: '0 0 0 2px #7FA8FF99',
+  transition: ATELIER_MOTION.transition,
 };
 
+function isLightDesignTheme(designTheme: DesignTheme | null): boolean {
+  if (!designTheme) return false;
+  if (designTheme.mode) return designTheme.mode === 'light';
+  return designTheme.id.includes('light');
+}
+
+function getDefaultDesignTheme(): DesignTheme {
+  return (
+    builtinDesignThemes.find((t) => t.id === DEFAULT_DESIGN_THEME_ID) ||
+    builtinDesignThemes[0]
+  );
+}
+
+function loadInitialDesignTheme(): DesignTheme | null {
+  try {
+    if (typeof localStorage === 'undefined') return getDefaultDesignTheme();
+    const knownIds = builtinDesignThemes.map((t) => t.id);
+    const id = migrateDesignThemePreference(localStorage, knownIds);
+    return builtinDesignThemes.find((t) => t.id === id) || getDefaultDesignTheme();
+  } catch {
+    return getDefaultDesignTheme();
+  }
+}
+
 /** Get theme from design theme */
-function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
+export function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
   if (!designTheme) return defaultTheme;
 
   const base = defaultTheme;
@@ -127,12 +177,13 @@ function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
   const font = designTheme.tokens.font
     ? {
         family: designTheme.tokens.font.family || base.font.family,
+        mono: designTheme.tokens.font.mono || base.font.mono,
         size: { ...base.font.size, ...designTheme.tokens.font.size },
       }
     : base.font;
 
   return {
-    name: 'dark',
+    name: isLightDesignTheme(designTheme) ? 'light' : 'dark',
     colors: themeColors,
     spacing,
     radius,
@@ -141,17 +192,9 @@ function getThemeFromDesignTheme(designTheme: DesignTheme | null): Theme {
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  // Design theme state
-  const [designTheme, setDesignThemeState] = useState<DesignTheme | null>(() => {
-    const stored = localStorage.getItem(DESIGN_THEME_KEY);
-    if (stored) {
-      const builtin = builtinDesignThemes.find(t => t.id === stored);
-      if (builtin) return builtin;
-      return null;
-    }
-    // Default to first builtin theme (airbnb dark)
-    return builtinDesignThemes[0] || null;
-  });
+  // Design theme state — new installs get Atelier; existing users keep their
+  // stored theme (legacy users without a stored id keep the old Airbnb default).
+  const [designTheme, setDesignThemeState] = useState<DesignTheme | null>(() => loadInitialDesignTheme());
 
   // Compute full theme from design theme
   const theme = useMemo(() => {
@@ -204,13 +247,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
   const styles = useMemo(() => createStyles(oldColors), [oldColors]);
 
-  // Set design theme and persist
+  // Set design theme and persist. `null` resets to the default (Atelier) and
+  // persists it explicitly so "restore default" also sticks for legacy users.
   const setDesignTheme = useCallback((newTheme: DesignTheme | null) => {
-    setDesignThemeState(newTheme);
-    if (newTheme) {
-      localStorage.setItem(DESIGN_THEME_KEY, newTheme.id);
-    } else {
-      localStorage.removeItem(DESIGN_THEME_KEY);
+    const resolved = newTheme || getDefaultDesignTheme();
+    setDesignThemeState(resolved);
+    try {
+      localStorage.setItem(DESIGN_THEME_KEY, resolved.id);
+      localStorage.setItem(DESIGN_THEME_MIGRATION_KEY, '1');
+    } catch {
+      /* storage unavailable — keep in-memory selection */
     }
   }, []);
 
@@ -229,20 +275,21 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     });
 
     // Elegance tokens (shadows / glow / motion) — prefer theme-specified,
-    // fall back to measured defaults derived from bg darkness.
-    const isDark = designTheme?.mode !== 'light';
-    const primary = theme.colors.primary || '#4A9EFF';
+    // fall back to Atelier defaults matching the active dark/light mode.
+    const isDark = !isLightDesignTheme(designTheme);
+    const primary = theme.colors.primary || '#7FA8FF';
     const visuals = designTheme?.tokens.visuals;
-    const glow = visuals?.glow || `0 0 0 1px ${primary}40, 0 0 20px ${primary}30`;
-    const shadowBase = isDark ? 'rgba(0,0,0,0.55)' : 'rgba(20,20,35,0.18)';
-    root.style.setProperty('--shadow-sm', visuals?.shadows?.sm || `0 1px 3px ${shadowBase}`);
-    root.style.setProperty('--shadow-md', visuals?.shadows?.md || `0 6px 24px ${shadowBase}`);
-    root.style.setProperty('--shadow-lg', visuals?.shadows?.lg || `0 16px 48px ${shadowBase}`);
+    const fallbackShadows = isDark ? ATELIER_SHADOWS_DARK : ATELIER_SHADOWS_LIGHT;
+    const glow = visuals?.glow || `0 0 0 2px ${theme.colors.focusRing || `${primary}99`}`;
+    root.style.setProperty('--shadow-xs', visuals?.shadows?.xs || fallbackShadows.xs);
+    root.style.setProperty('--shadow-sm', visuals?.shadows?.sm || fallbackShadows.sm);
+    root.style.setProperty('--shadow-md', visuals?.shadows?.md || fallbackShadows.md);
+    root.style.setProperty('--shadow-lg', visuals?.shadows?.lg || fallbackShadows.lg);
     root.style.setProperty('--glow', glow);
     root.style.setProperty('--transition', visuals?.transition || defaultVisuals.transition);
 
-    root.setAttribute('data-theme', designTheme?.mode || 'dark');
-    root.setAttribute('data-design-theme', designTheme?.id || 'default');
+    root.setAttribute('data-theme', isLightDesignTheme(designTheme) ? 'light' : 'dark');
+    root.setAttribute('data-design-theme', designTheme?.id || DEFAULT_DESIGN_THEME_ID);
   }, [theme, designTheme]);
 
   const value = useMemo(() => ({

@@ -60,7 +60,7 @@ export const TerminalCore = forwardRef<TerminalHandle, TerminalCoreProps>(
         term = new XTerminal({
           cursorBlink: true,
           fontSize: 14,
-          fontFamily: '"SF Mono", Menlo, "Cascadia Code", "Fira Code", Consolas, "Microsoft YaHei", monospace',
+          fontFamily: '"Geist Mono", "JetBrains Mono", "SF Mono", Menlo, "Cascadia Code", "Fira Code", Consolas, "Microsoft YaHei", monospace',
           theme: xtermTheme,
           cursorStyle: 'block',
           // bellStyle was removed from ITerminalOptions in newer xterm; suppress

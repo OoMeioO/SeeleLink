@@ -117,7 +117,7 @@ const defaultConfig = {
   startup: { autoLaunch: false, launchHidden: true },
   followPath: { enabled: false }, // SSH 路径跟随:终端 cd 时文件面板跟随显示
   workspace: { root: '', items: { logs: { ...defaultWorkspaceItem }, ftp: { ...defaultWorkspaceItem }, tmp: { ...defaultWorkspaceItem }, screenshots: { ...defaultWorkspaceItem } } },
-  ui: { zoom: null }, // UI 偏好(缩放等),存入 yaml 随用户配置走
+  ui: { zoom: null, layoutPreset: 'omni' }, // UI 偏好(缩放/布局预设),存入 yaml 随用户配置走
   update: { autoCheck: true }, // 自动检查更新(Windows 静默升级 / macOS 下载 pkg)
 };
 
@@ -1940,7 +1940,13 @@ ipcMain.handle('workspace:saveScreenshot', async (e, base64) => {
 ipcMain.handle('config:getPath', () => ({ path: configYamlPath, exists: fs.existsSync(configYamlPath) }));
 ipcMain.handle('ui:getConfig', () => appConfig.ui || {});
 ipcMain.handle('ui:setConfig', (e, next) => {
-  appConfig.ui = { ...(appConfig.ui || {}), ...(next || {}) };
+  const patch = { ...(next || {}) };
+  // Layout preset: only 'omni' | 'classic' | null (null → default omni on read).
+  if ('layoutPreset' in patch && patch.layoutPreset !== null
+      && patch.layoutPreset !== 'omni' && patch.layoutPreset !== 'classic') {
+    delete patch.layoutPreset;
+  }
+  appConfig.ui = { ...(appConfig.ui || {}), ...patch };
   saveConfig(appConfig);
   // UI 缩放即时生效(Electron 原生页面缩放;Web UI 端仍用 CSS zoom 兜底)
   if (typeof appConfig.ui.zoom === 'number') applyUiZoom(e.sender);

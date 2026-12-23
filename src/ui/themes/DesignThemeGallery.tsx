@@ -238,7 +238,7 @@ export function DesignThemeGallery({
                 borderRadius: theme.radius.sm || 4, cursor: 'pointer',
               }}
             >
-              Reset to Default
+              恢复默认主题
             </button>
           </div>
         )}

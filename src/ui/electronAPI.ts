@@ -90,8 +90,8 @@ export interface ElectronAPI {
   // --- 配置文件 ---
   configGetPath: () => Promise<{ path: string; exists: boolean }>;
   configOpen: () => Promise<{ ok: boolean; error?: string | null }>;
-  uiGetConfig: () => Promise<{ zoom?: number | null }>;
-  uiSetConfig: (cfg: { zoom?: number | null }) => Promise<{ zoom?: number | null }>;
+  uiGetConfig: () => Promise<import('./types').UiConfig>;
+  uiSetConfig: (cfg: import('./types').UiConfig) => Promise<import('./types').UiConfig>;
 
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;

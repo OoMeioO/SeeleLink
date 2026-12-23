@@ -40,7 +40,13 @@ import {
 } from './netSerialLogic';
 import { DesignThemeGallery } from './themes/DesignThemeGallery';
 import type { DesignTheme } from './themes/types';
-import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities } from './types';
+import type { SavedConn, ComPortInfo, IRData, StartupConfig, AdbDeviceStatus, AdbBridgeTunnel, IRDevice, UpdateState, AppCapabilities, LayoutPreset } from './types';
+import {
+  DEFAULT_LAYOUT_PRESET,
+  getLayoutPreset,
+  normalizeLayoutPreset,
+  setLayoutPreset as persistLayoutPreset,
+} from './store/uiPrefs';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
 import { resolveShortcut } from './shortcuts';
 import { getCopyConfigAvailability } from './mcpConfig';
@@ -51,7 +57,7 @@ import {
   Monitor, Terminal as TerminalIcon, Cable, Command, Globe, Smartphone, Tv, Settings,
   Plus, Search, X, Minus, Square, Activity, FileText, Folder, LogOut, Info,
   ZoomIn, ZoomOut, RefreshCw, RotateCcw, Server, Database, Network, Monitor as MonitorIcon, TerminalSquare, Hash, HardDrive,
-  Palette, Wrench, Power, Wifi, Download, Eye, EyeOff,
+  Palette, Wrench, Power, Wifi, Download, Eye, EyeOff, LayoutTemplate,
 } from 'lucide-react';
 import { useTransferStore } from './store/transferStore';
 import { FormDialog, OverlayRoot, hasOpenModal } from './components/ui';
@@ -399,6 +405,26 @@ export default function App() {
     }, 300);
     return () => clearTimeout(t);
   }, [zoom]);
+
+  // 布局预设（N0 仅存储与设置项；N1 的 Omni 外壳消费它；默认 Omni，经典布局为回退）
+  const [layoutPreset, setLayoutPresetState] = useState<LayoutPreset>(() => getLayoutPreset());
+  useEffect(() => {
+    const api = window.electronAPI;
+    if (!api?.uiGetConfig) return;
+    api.uiGetConfig().then(cfg => {
+      if (cfg && cfg.layoutPreset != null) {
+        const preset = normalizeLayoutPreset(cfg.layoutPreset);
+        setLayoutPresetState(preset);
+        persistLayoutPreset(preset);
+      }
+    }).catch(() => {});
+  }, []);
+  const updateLayoutPreset = useCallback((value: LayoutPreset | string) => {
+    const preset = normalizeLayoutPreset(value);
+    setLayoutPresetState(preset);
+    persistLayoutPreset(preset);
+    window.electronAPI?.uiSetConfig?.({ layoutPreset: preset }).catch(() => {});
+  }, []);
 
   // Control API `window:switchTab` → 切换主导航页(之前未订阅,功能失效)
   // 与 irData/配置同款:浏览器模式挂载时 electronAPI 可能未就绪,连接就绪后重挂
@@ -1281,6 +1307,15 @@ export default function App() {
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
           <Palette size={16} style={{ color: colors.textSecondary, flexShrink: 0 }} />
           <span style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>Design Theme</span>
+          <button
+            type="button"
+            data-testid="theme-reset-default"
+            onClick={() => setDesignTheme(null)}
+            title="恢复默认主题（Atelier 曜石）"
+            style={{ ...styles.button, marginLeft: 'auto', fontSize: 11, padding: '3px 10px' }}
+          >
+            恢复默认主题
+          </button>
         </div>
         {/* Row 2: Description */}
         <div style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 10, paddingLeft: 28 }}>
@@ -1379,6 +1414,24 @@ export default function App() {
           })}
         </div>
       </div>
+
+      {/* 布局预设（N0：仅存储与设置项；N1 的 Omni 外壳消费；默认 Omni，经典布局为回退） */}
+      <SettingsRow
+        icon={<LayoutTemplate size={16} style={{ verticalAlign: 'middle' }} />}
+        label="布局预设"
+        description={`Omni 统一连接库（默认）或经典协议标签布局（当前：${layoutPreset === 'classic' ? '经典布局' : 'Omni'}）；经典布局在后续版本接入，选择会被保留`}
+      >
+        <select
+          data-testid="layout-preset-select"
+          aria-label="布局预设"
+          value={layoutPreset || DEFAULT_LAYOUT_PRESET}
+          onChange={e => updateLayoutPreset(e.target.value)}
+          style={{ ...cfgInput, width: 160 }}
+        >
+          <option value="omni">Omni（默认）</option>
+          <option value="classic">经典布局</option>
+        </select>
+      </SettingsRow>
 
       {/* Zoom */}
       <SettingsRow icon={<ZoomIn size={16} style={{ verticalAlign: 'middle' }} />} label="Zoom" description="Adjust UI scale">

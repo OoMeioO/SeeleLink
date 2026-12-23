@@ -25,17 +25,27 @@ export interface Theme {
     surface: string;
     surfaceHover: string;
     surfaceActive: string;
+    /** Translucent overlay surface for modals/popovers (opaque fallback via bgElevated). */
+    surfaceOverlay?: string;
 
     // ── Border ──────────────────────────────────────────────────────
     border: string;
     borderLight: string;
     borderStrong: string;
     borderHover: string;
+    /** Hairline divider for list rows / grouped settings. */
+    borderHairline?: string;
 
     // ── Primary ─────────────────────────────────────────────────────
     primary: string;
     primaryHover: string;
     primaryActive: string;
+    /** Accent fill at ~12% (replaces `primary + '1F'` string concatenation). */
+    primarySubtle?: string;
+    /** Accent border at ~25–33%. */
+    primaryBorder?: string;
+    /** Text/icon color placed on top of `primary`. */
+    onPrimary?: string;
 
     // ── Semantic ────────────────────────────────────────────────────
     success: string;
@@ -85,6 +95,8 @@ export interface Theme {
   };
   font: {
     family: string;
+    /** Monospace stack (technical values: hosts, ports, paths, tokens, time). */
+    mono?: string;
     size: {
       xs: number;
       sm: number;
@@ -113,17 +125,22 @@ export interface DesignThemeColors {
   surface?: string;
   surfaceHover?: string;
   surfaceActive?: string;
+  surfaceOverlay?: string;
 
   // Border
   border?: string;
   borderLight?: string;
   borderStrong?: string;
   borderHover?: string;
+  borderHairline?: string;
 
   // Primary
   primary?: string;
   primaryHover?: string;
   primaryActive?: string;
+  primarySubtle?: string;
+  primaryBorder?: string;
+  onPrimary?: string;
 
   // Semantic
   success?: string;
@@ -152,10 +169,17 @@ export interface DesignThemeColors {
   // Overlay
   focusRing?: string;
   overlay?: string;
+
+  // Terminal (always dark; fixed ANSI palette lives in tokens.ts)
+  terminal?: {
+    bg: string;
+    text: string;
+  };
 }
 
 export interface DesignThemeFont {
   family?: string;
+  mono?: string;
   size?: {
     xs?: number;
     sm?: number;
@@ -181,8 +205,9 @@ export interface DesignThemeRadius {
 
 /** Shadows + glow + motion — the "elegance" tokens the old themes lacked. */
 export interface DesignThemeVisuals {
-  /** Soft shadows: sm (edges), md (cards/dropdowns), lg (modals). Keys are RGBA-able hex. */
+  /** Soft shadows: xs (cards), sm (edges), md (cards/dropdowns), lg (modals). Keys are RGBA-able hex. */
   shadows?: {
+    xs?: string;
     sm?: string;
     md?: string;
     lg?: string;

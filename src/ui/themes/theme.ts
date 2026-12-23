@@ -14,182 +14,131 @@
  */
 import type { Theme } from './types';
 import { getUiMetrics } from '../platform';
+import {
+  ATELIER_DARK_COLORS,
+  ATELIER_LIGHT_COLORS,
+  ATELIER_FONT_SANS,
+  ATELIER_FONT_MONO,
+  ATELIER_FONT_SIZE,
+  ATELIER_SPACING,
+  ATELIER_RADIUS,
+  ATELIER_SPACE_SCALE,
+  ATELIER_RADIUS_FULL,
+  ATELIER_TYPE_SCALE,
+  ATELIER_SHADOWS_DARK,
+  ATELIER_MOTION,
+  DEFAULT_MONO_FONT_STACK,
+  TERMINAL_FIXED_THEME,
+  PROTOCOL_BADGE_COLORS,
+  PROTOCOL_BADGE_COLORS_LIGHT,
+  withAlpha,
+  deriveAccentTokens,
+} from './tokens';
 
 // 平台 UI 度量（macOS 按 HIG：13pt 正文 / 6-10 圆角 / 24px 状态栏 / 260 侧栏）
 const PLATFORM = typeof window !== 'undefined' ? window.electronAPI?.platform : undefined;
 const UI = getUiMetrics(PLATFORM);
 
-// ── Dark Theme ──────────────────────────────────────────────────────────────
+// ── Dark Theme (Atelier Obsidian defaults) ───────────────────────────────────
 export const darkTheme: Theme = {
   name: 'dark',
   colors: {
-    // Background layers
-    bg: '#1C1C1E',
-    bgSecondary: '#252526',
-    bgTertiary: '#2D2D2F',
-    bgElevated: '#333333',
-    bgHover: '#2A2D2E',
-    bgActive: '#37373D',
-    bgSelected: '#0D7DD920',
-
-    // Surface (component-level)
-    surface: '#252526',
-    surfaceHover: '#2A2D2E',
-    surfaceActive: '#37373D',
-
-    // Border
-    border: '#3C3C3C',
-    borderLight: '#2D2D2F',
-    borderStrong: '#505050',
-    borderHover: '#4E4E4E',
-
-    // Primary
-    primary: '#4A9EFF',
-    primaryHover: '#6BB3FF',
-    primaryActive: '#3D8BE0',
-
-    // Semantic
-    success: '#4CAF50',
-    warning: '#F5A623',
-    error: '#E53935',
-    danger: '#E53935',
-
-    // Text
-    text: '#E5E5E5',
-    textSecondary: '#ABABAB',
-    textTertiary: '#6E6E6E',
-    textMuted: '#858585',
-    textPlaceholder: '#666666',
-    textInverse: '#FFFFFF',
-    textDisabled: '#4E4E4E',
-
-    // Input / Form
-    input: '#2D2D2F',
-    inputBorder: '#3C3C3C',
-    inputPlaceholder: '#666666',
-
-    // Scrollbar
-    scrollbar: '#4A4A4A',
-    scrollbarHover: '#5A5A5A',
-
-    // Overlay
-    focusRing: 'rgba(14, 99, 156, 0.5)',
-    overlay: 'rgba(0, 0, 0, 0.5)',
-
-    // Terminal (always dark)
-    terminal: {
-      bg: '#0D0D0D',
-      text: '#D4D4D4',
-    },
+    ...ATELIER_DARK_COLORS,
+    // Required color fields (DesignThemeColors makes them optional)
+    bg: ATELIER_DARK_COLORS.bg!,
+    bgSecondary: ATELIER_DARK_COLORS.bgSecondary!,
+    bgTertiary: ATELIER_DARK_COLORS.bgTertiary!,
+    bgElevated: ATELIER_DARK_COLORS.bgElevated!,
+    bgHover: ATELIER_DARK_COLORS.bgHover!,
+    bgActive: ATELIER_DARK_COLORS.bgActive!,
+    bgSelected: ATELIER_DARK_COLORS.bgSelected!,
+    surface: ATELIER_DARK_COLORS.surface!,
+    surfaceHover: ATELIER_DARK_COLORS.surfaceHover!,
+    surfaceActive: ATELIER_DARK_COLORS.surfaceActive!,
+    border: ATELIER_DARK_COLORS.border!,
+    borderLight: ATELIER_DARK_COLORS.borderLight!,
+    borderStrong: ATELIER_DARK_COLORS.borderStrong!,
+    borderHover: ATELIER_DARK_COLORS.borderHover!,
+    primary: ATELIER_DARK_COLORS.primary!,
+    primaryHover: ATELIER_DARK_COLORS.primaryHover!,
+    primaryActive: ATELIER_DARK_COLORS.primaryActive!,
+    success: ATELIER_DARK_COLORS.success!,
+    warning: ATELIER_DARK_COLORS.warning!,
+    error: ATELIER_DARK_COLORS.error!,
+    danger: ATELIER_DARK_COLORS.danger!,
+    text: ATELIER_DARK_COLORS.text!,
+    textSecondary: ATELIER_DARK_COLORS.textSecondary!,
+    textTertiary: ATELIER_DARK_COLORS.textTertiary!,
+    textMuted: ATELIER_DARK_COLORS.textMuted!,
+    textPlaceholder: ATELIER_DARK_COLORS.textPlaceholder!,
+    textInverse: ATELIER_DARK_COLORS.textInverse!,
+    textDisabled: ATELIER_DARK_COLORS.textDisabled!,
+    input: ATELIER_DARK_COLORS.input!,
+    inputBorder: ATELIER_DARK_COLORS.inputBorder!,
+    inputPlaceholder: ATELIER_DARK_COLORS.inputPlaceholder!,
+    scrollbar: ATELIER_DARK_COLORS.scrollbar!,
+    scrollbarHover: ATELIER_DARK_COLORS.scrollbarHover!,
+    focusRing: ATELIER_DARK_COLORS.focusRing!,
+    overlay: ATELIER_DARK_COLORS.overlay!,
+    terminal: ATELIER_DARK_COLORS.terminal!,
   },
-  spacing: {
-    xs: 4,
-    sm: 8,
-    md: 12,
-    lg: 16,
-    xl: 20,
-  },
-  radius: {
-    sm: 4,
-    md: 6,
-    lg: 8,
-  },
+  spacing: { ...ATELIER_SPACING },
+  radius: { ...ATELIER_RADIUS },
   font: {
-    family: 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    size: {
-      xs: 11,
-      sm: 12,
-      md: 13,
-      lg: 14,
-      xl: 16,
-    },
+    family: ATELIER_FONT_SANS,
+    mono: ATELIER_FONT_MONO,
+    size: { ...ATELIER_FONT_SIZE },
   },
 };
 
-// ── Light Theme ─────────────────────────────────────────────────────────────
+// ── Light Theme (Atelier Porcelain defaults) ─────────────────────────────────
 export const lightTheme: Theme = {
   name: 'light',
   colors: {
-    // Background layers
-    bg: '#FFFFFF',
-    bgSecondary: '#F3F3F3',
-    bgTertiary: '#EBEBEB',
-    bgElevated: '#FFFFFF',
-    bgHover: '#E8E8E8',
-    bgActive: '#DCDCDC',
-    bgSelected: '#0066CC15',
-
-    // Surface (component-level)
-    surface: '#FFFFFF',
-    surfaceHover: '#E8E8E8',
-    surfaceActive: '#DCDCDC',
-
-    // Border
-    border: '#AAAAAA',
-    borderLight: '#CCCCCC',
-    borderStrong: '#888888',
-    borderHover: '#999999',
-
-    // Primary
-    primary: '#0078D4',
-    primaryHover: '#106EBE',
-    primaryActive: '#005A9E',
-
-    // Semantic
-    success: '#107C10',
-    warning: '#CA5017',
-    error: '#D13438',
-    danger: '#D13438',
-
-    // Text
-    text: '#333333',
-    textSecondary: '#616161',
-    textTertiary: '#A0A0A0',
-    textMuted: '#6E6E6E',
-    textPlaceholder: '#A0A0A0',
-    textInverse: '#FFFFFF',
-    textDisabled: '#BEBEBE',
-
-    // Input / Form
-    input: '#FFFFFF',
-    inputBorder: '#A0A0A0',
-    inputPlaceholder: '#A0A0A0',
-
-    // Scrollbar
-    scrollbar: '#C1C1C1',
-    scrollbarHover: '#A8A8A8',
-
-    // Overlay
-    focusRing: 'rgba(0, 120, 212, 0.3)',
-    overlay: 'rgba(0, 0, 0, 0.3)',
-
-    // Terminal (always dark)
-    terminal: {
-      bg: '#1A1A1A',
-      text: '#D4D4D4',
-    },
+    ...ATELIER_LIGHT_COLORS,
+    bg: ATELIER_LIGHT_COLORS.bg!,
+    bgSecondary: ATELIER_LIGHT_COLORS.bgSecondary!,
+    bgTertiary: ATELIER_LIGHT_COLORS.bgTertiary!,
+    bgElevated: ATELIER_LIGHT_COLORS.bgElevated!,
+    bgHover: ATELIER_LIGHT_COLORS.bgHover!,
+    bgActive: ATELIER_LIGHT_COLORS.bgActive!,
+    bgSelected: ATELIER_LIGHT_COLORS.bgSelected!,
+    surface: ATELIER_LIGHT_COLORS.surface!,
+    surfaceHover: ATELIER_LIGHT_COLORS.surfaceHover!,
+    surfaceActive: ATELIER_LIGHT_COLORS.surfaceActive!,
+    border: ATELIER_LIGHT_COLORS.border!,
+    borderLight: ATELIER_LIGHT_COLORS.borderLight!,
+    borderStrong: ATELIER_LIGHT_COLORS.borderStrong!,
+    borderHover: ATELIER_LIGHT_COLORS.borderHover!,
+    primary: ATELIER_LIGHT_COLORS.primary!,
+    primaryHover: ATELIER_LIGHT_COLORS.primaryHover!,
+    primaryActive: ATELIER_LIGHT_COLORS.primaryActive!,
+    success: ATELIER_LIGHT_COLORS.success!,
+    warning: ATELIER_LIGHT_COLORS.warning!,
+    error: ATELIER_LIGHT_COLORS.error!,
+    danger: ATELIER_LIGHT_COLORS.danger!,
+    text: ATELIER_LIGHT_COLORS.text!,
+    textSecondary: ATELIER_LIGHT_COLORS.textSecondary!,
+    textTertiary: ATELIER_LIGHT_COLORS.textTertiary!,
+    textMuted: ATELIER_LIGHT_COLORS.textMuted!,
+    textPlaceholder: ATELIER_LIGHT_COLORS.textPlaceholder!,
+    textInverse: ATELIER_LIGHT_COLORS.textInverse!,
+    textDisabled: ATELIER_LIGHT_COLORS.textDisabled!,
+    input: ATELIER_LIGHT_COLORS.input!,
+    inputBorder: ATELIER_LIGHT_COLORS.inputBorder!,
+    inputPlaceholder: ATELIER_LIGHT_COLORS.inputPlaceholder!,
+    scrollbar: ATELIER_LIGHT_COLORS.scrollbar!,
+    scrollbarHover: ATELIER_LIGHT_COLORS.scrollbarHover!,
+    focusRing: ATELIER_LIGHT_COLORS.focusRing!,
+    overlay: ATELIER_LIGHT_COLORS.overlay!,
+    terminal: ATELIER_LIGHT_COLORS.terminal!,
   },
-  spacing: {
-    xs: 4,
-    sm: 8,
-    md: 12,
-    lg: 16,
-    xl: 20,
-  },
-  radius: {
-    sm: 4,
-    md: 6,
-    lg: 8,
-  },
+  spacing: { ...ATELIER_SPACING },
+  radius: { ...ATELIER_RADIUS },
   font: {
-    family: 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
-    size: {
-      xs: 11,
-      sm: 12,
-      md: 13,
-      lg: 14,
-      xl: 16,
-    },
+    family: ATELIER_FONT_SANS,
+    mono: ATELIER_FONT_MONO,
+    size: { ...ATELIER_FONT_SIZE },
   },
 };
 
@@ -224,6 +173,17 @@ export function generateCSSVariables(theme: Theme): Record<string, string> {
   vars['--primary-hover'] = c.primaryHover;
   vars['--primary-active'] = c.primaryActive;
 
+  // Extended accent tokens — legacy themes derive them from `primary` so the
+  // Atelier palette never leaks into the other 16 themes.
+  const derivedAccent = deriveAccentTokens(c.primary);
+  vars['--primary-subtle'] = c.primarySubtle || derivedAccent.primarySubtle;
+  vars['--primary-border'] = c.primaryBorder || derivedAccent.primaryBorder;
+  vars['--on-primary'] = c.onPrimary || derivedAccent.onPrimary;
+
+  // Extended surface / border tokens
+  vars['--surface-overlay'] = c.surfaceOverlay || c.bgElevated;
+  vars['--border-hairline'] = c.borderHairline || c.borderLight;
+
   // Semantic
   vars['--success'] = c.success;
   vars['--warning'] = c.warning;
@@ -252,24 +212,59 @@ export function generateCSSVariables(theme: Theme): Record<string, string> {
   vars['--focus-ring'] = c.focusRing;
   vars['--overlay'] = c.overlay;
 
-  // Spacing
+  // Terminal (always dark)
+  vars['--terminal-bg'] = c.terminal?.bg || TERMINAL_FIXED_THEME.background;
+  vars['--terminal-text'] = c.terminal?.text || TERMINAL_FIXED_THEME.foreground;
+
+  // Protocol badge accents (theme-aware)
+  const badgePalette = theme.name === 'light' ? PROTOCOL_BADGE_COLORS_LIGHT : PROTOCOL_BADGE_COLORS;
+  Object.entries(badgePalette).forEach(([key, value]) => {
+    vars[`--badge-${key}`] = value;
+    vars[`--badge-${key}-bg`] = withAlpha(value, 0.14);
+  });
+
+  // Spacing (legacy 5-step + 4px-grid space scale)
   Object.entries(theme.spacing).forEach(([key, value]) => {
     vars[`--spacing-${key}`] = `${value}px`;
+  });
+  Object.entries(ATELIER_SPACE_SCALE).forEach(([key, value]) => {
+    vars[`--space-${key}`] = `${value}px`;
   });
 
   // Border radius
   Object.entries(theme.radius).forEach(([key, value]) => {
     vars[`--radius-${key}`] = `${value}px`;
   });
+  vars['--radius-full'] = `${ATELIER_RADIUS_FULL}px`;
 
-  // Font
+  // Font stacks
+  const monoStack = theme.font.mono || DEFAULT_MONO_FONT_STACK;
   vars['--font-family'] = theme.font.family;
-  vars['--font-family-mono'] = '"SF Mono", "Fira Code", "Consolas", "Monaco", monospace';
+  vars['--font-sans'] = theme.font.family;
+  vars['--font-family-mono'] = monoStack;
+  vars['--font-mono'] = monoStack;
 
   // Font sizes
   Object.entries(theme.font.size).forEach(([key, value]) => {
     vars[`--font-size-${key}`] = `${value}px`;
   });
+
+  // Role-based type scale
+  Object.entries(ATELIER_TYPE_SCALE).forEach(([role, token]) => {
+    vars[`--text-${role}`] = `${token.size}px`;
+    vars[`--leading-${role}`] = `${token.lineHeight}`;
+    vars[`--weight-${role}`] = `${token.weight}`;
+    if (token.letterSpacing) vars[`--tracking-${role}`] = token.letterSpacing;
+  });
+
+  // Motion
+  vars['--dur-instant'] = ATELIER_MOTION.durInstant;
+  vars['--dur-fast'] = ATELIER_MOTION.durFast;
+  vars['--dur-normal'] = ATELIER_MOTION.durNormal;
+  vars['--dur-slow'] = ATELIER_MOTION.durSlow;
+  vars['--ease-standard'] = ATELIER_MOTION.easeStandard;
+  vars['--ease-emphasized'] = ATELIER_MOTION.easeEmphasized;
+  vars['--transition'] = ATELIER_MOTION.transition;
 
   return vars;
 }
@@ -278,10 +273,10 @@ export function generateCSSVariables(theme: Theme): Record<string, string> {
 export type { Theme } from './types';
 
 // ── Old Design Tokens (for compatibility with App.tsx createStyles) ─────────────────────
-// These tokens were in the original src/ui/theme.ts
+// These tokens were in the original src/ui/theme.ts; stacks now follow Atelier.
 export const typography = {
-  fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-  fontFamilyMono: '"SF Mono", "Cascadia Code", Consolas, monospace',
+  fontFamily: ATELIER_FONT_SANS,
+  fontFamilyMono: ATELIER_FONT_MONO,
   size: { xs: 10, sm: 11, base: UI.baseFontSize, md: 13, lg: UI.baseFontSize >= 13 ? 15 : 14, xl: 16, xxl: 18, title: 20 },
   weight: { regular: 400, medium: 500, semibold: 600, bold: 700 },
   lineHeight: { tight: 1.2, normal: 1.5, relaxed: 1.75 },
@@ -298,16 +293,12 @@ export const radius = {
   full: 9999,
 };
 
-export const shadows = {
-  sm: '0 1px 4px rgba(0,0,0,0.1)',
-  md: '0 2px 8px rgba(0,0,0,0.15)',
-  lg: '0 4px 16px rgba(0,0,0,0.2)',
-};
+export const shadows = { ...ATELIER_SHADOWS_DARK };
 
 export const transitions = {
-  fast: '0.08s ease',
-  normal: '0.12s ease',
-  slow: '0.2s ease',
+  fast: '90ms cubic-bezier(0.2, 0, 0, 1)',
+  normal: '150ms cubic-bezier(0.2, 0, 0, 1)',
+  slow: '220ms cubic-bezier(0.2, 0, 0, 1)',
 };
 
 // Re-export aliases for consumers that use Typography/Spacing naming
@@ -326,76 +317,92 @@ export const Transitions = transitions;
 // Values are now synced with darkTheme/lightTheme to ensure single source of truth.
 export const colors = {
   light: {
-    bg: '#FFFFFF',
-    bgSecondary: '#F3F3F3',
-    bgTertiary: '#EBEBEB',
-    bgElevated: '#FFFFFF',
-    bgHover: '#E8E8E8',
-    bgActive: '#DCDCDC',
-    bgSelected: '#0066CC15',
-    surface: '#FFFFFF',
-    surfaceHover: '#E8E8E8',
-    text: '#333333',
-    textSecondary: '#616161',
-    textTertiary: '#A0A0A0',
-    textMuted: '#6E6E6E',
-    textPlaceholder: '#A0A0A0',
-    textInverse: '#FFFFFF',
-    textDisabled: '#BEBEBE',
-    border: '#D4D4D4',
-    borderLight: '#E8E8E8',
-    borderStrong: '#A0A0A0',
-    borderHover: '#BEBEBE',
-    primary: '#0078D4',
-    primaryHover: '#106EBE',
-    primaryActive: '#005A9E',
-    success: '#107C10',
-    warning: '#CA5017',
-    error: '#D13438',
-    danger: '#D13438',
-    focusRing: 'rgba(0, 120, 212, 0.3)',
-    overlay: 'rgba(0, 0, 0, 0.3)',
-    input: '#FFFFFF',
-    inputBorder: '#D4D4D4',
-    inputPlaceholder: '#A0A0A0',
-    scrollbar: '#C1C1C1',
-    scrollbarHover: '#A8A8A8',
+    ...ATELIER_LIGHT_COLORS,
+    bg: ATELIER_LIGHT_COLORS.bg!,
+    bgSecondary: ATELIER_LIGHT_COLORS.bgSecondary!,
+    bgTertiary: ATELIER_LIGHT_COLORS.bgTertiary!,
+    bgElevated: ATELIER_LIGHT_COLORS.bgElevated!,
+    bgHover: ATELIER_LIGHT_COLORS.bgHover!,
+    bgActive: ATELIER_LIGHT_COLORS.bgActive!,
+    bgSelected: ATELIER_LIGHT_COLORS.bgSelected!,
+    surface: ATELIER_LIGHT_COLORS.surface!,
+    surfaceHover: ATELIER_LIGHT_COLORS.surfaceHover!,
+    surfaceActive: ATELIER_LIGHT_COLORS.surfaceActive!,
+    text: ATELIER_LIGHT_COLORS.text!,
+    textSecondary: ATELIER_LIGHT_COLORS.textSecondary!,
+    textTertiary: ATELIER_LIGHT_COLORS.textTertiary!,
+    textMuted: ATELIER_LIGHT_COLORS.textMuted!,
+    textPlaceholder: ATELIER_LIGHT_COLORS.textPlaceholder!,
+    textInverse: ATELIER_LIGHT_COLORS.textInverse!,
+    textDisabled: ATELIER_LIGHT_COLORS.textDisabled!,
+    border: ATELIER_LIGHT_COLORS.border!,
+    borderLight: ATELIER_LIGHT_COLORS.borderLight!,
+    borderStrong: ATELIER_LIGHT_COLORS.borderStrong!,
+    borderHover: ATELIER_LIGHT_COLORS.borderHover!,
+    primary: ATELIER_LIGHT_COLORS.primary!,
+    primaryHover: ATELIER_LIGHT_COLORS.primaryHover!,
+    primaryActive: ATELIER_LIGHT_COLORS.primaryActive!,
+    primarySubtle: ATELIER_LIGHT_COLORS.primarySubtle!,
+    primaryBorder: ATELIER_LIGHT_COLORS.primaryBorder!,
+    onPrimary: ATELIER_LIGHT_COLORS.onPrimary!,
+    success: ATELIER_LIGHT_COLORS.success!,
+    warning: ATELIER_LIGHT_COLORS.warning!,
+    error: ATELIER_LIGHT_COLORS.error!,
+    danger: ATELIER_LIGHT_COLORS.danger!,
+    focusRing: ATELIER_LIGHT_COLORS.focusRing!,
+    overlay: ATELIER_LIGHT_COLORS.overlay!,
+    input: ATELIER_LIGHT_COLORS.input!,
+    inputBorder: ATELIER_LIGHT_COLORS.inputBorder!,
+    inputPlaceholder: ATELIER_LIGHT_COLORS.inputPlaceholder!,
+    scrollbar: ATELIER_LIGHT_COLORS.scrollbar!,
+    scrollbarHover: ATELIER_LIGHT_COLORS.scrollbarHover!,
+    surfaceOverlay: ATELIER_LIGHT_COLORS.surfaceOverlay!,
+    borderHairline: ATELIER_LIGHT_COLORS.borderHairline!,
+    terminal: ATELIER_LIGHT_COLORS.terminal!,
   },
   dark: {
-    bg: '#1C1C1E',
-    bgSecondary: '#252526',
-    bgTertiary: '#2D2D2F',
-    bgElevated: '#333333',
-    bgHover: '#2A2D2E',
-    bgActive: '#37373D',
-    bgSelected: '#0D7DD920',
-    surface: '#252526',
-    surfaceHover: '#2A2D2E',
-    text: '#E5E5E5',
-    textSecondary: '#ABABAB',
-    textTertiary: '#6E6E6E',
-    textMuted: '#858585',
-    textPlaceholder: '#666666',
-    textInverse: '#FFFFFF',
-    textDisabled: '#4E4E4E',
-    border: '#3C3C3C',
-    borderLight: '#2D2D2F',
-    borderStrong: '#505050',
-    borderHover: '#4E4E4E',
-    primary: '#4A9EFF',
-    primaryHover: '#6BB3FF',
-    primaryActive: '#3D8BE0',
-    success: '#4CAF50',
-    warning: '#F5A623',
-    error: '#E53935',
-    danger: '#E53935',
-    focusRing: 'rgba(14, 99, 156, 0.5)',
-    overlay: 'rgba(0, 0, 0, 0.5)',
-    input: '#2D2D2F',
-    inputBorder: '#3C3C3C',
-    inputPlaceholder: '#666666',
-    scrollbar: '#4A4A4A',
-    scrollbarHover: '#5A5A5A',
+    ...ATELIER_DARK_COLORS,
+    bg: ATELIER_DARK_COLORS.bg!,
+    bgSecondary: ATELIER_DARK_COLORS.bgSecondary!,
+    bgTertiary: ATELIER_DARK_COLORS.bgTertiary!,
+    bgElevated: ATELIER_DARK_COLORS.bgElevated!,
+    bgHover: ATELIER_DARK_COLORS.bgHover!,
+    bgActive: ATELIER_DARK_COLORS.bgActive!,
+    bgSelected: ATELIER_DARK_COLORS.bgSelected!,
+    surface: ATELIER_DARK_COLORS.surface!,
+    surfaceHover: ATELIER_DARK_COLORS.surfaceHover!,
+    surfaceActive: ATELIER_DARK_COLORS.surfaceActive!,
+    text: ATELIER_DARK_COLORS.text!,
+    textSecondary: ATELIER_DARK_COLORS.textSecondary!,
+    textTertiary: ATELIER_DARK_COLORS.textTertiary!,
+    textMuted: ATELIER_DARK_COLORS.textMuted!,
+    textPlaceholder: ATELIER_DARK_COLORS.textPlaceholder!,
+    textInverse: ATELIER_DARK_COLORS.textInverse!,
+    textDisabled: ATELIER_DARK_COLORS.textDisabled!,
+    border: ATELIER_DARK_COLORS.border!,
+    borderLight: ATELIER_DARK_COLORS.borderLight!,
+    borderStrong: ATELIER_DARK_COLORS.borderStrong!,
+    borderHover: ATELIER_DARK_COLORS.borderHover!,
+    primary: ATELIER_DARK_COLORS.primary!,
+    primaryHover: ATELIER_DARK_COLORS.primaryHover!,
+    primaryActive: ATELIER_DARK_COLORS.primaryActive!,
+    primarySubtle: ATELIER_DARK_COLORS.primarySubtle!,
+    primaryBorder: ATELIER_DARK_COLORS.primaryBorder!,
+    onPrimary: ATELIER_DARK_COLORS.onPrimary!,
+    success: ATELIER_DARK_COLORS.success!,
+    warning: ATELIER_DARK_COLORS.warning!,
+    error: ATELIER_DARK_COLORS.error!,
+    danger: ATELIER_DARK_COLORS.danger!,
+    focusRing: ATELIER_DARK_COLORS.focusRing!,
+    overlay: ATELIER_DARK_COLORS.overlay!,
+    input: ATELIER_DARK_COLORS.input!,
+    inputBorder: ATELIER_DARK_COLORS.inputBorder!,
+    inputPlaceholder: ATELIER_DARK_COLORS.inputPlaceholder!,
+    scrollbar: ATELIER_DARK_COLORS.scrollbar!,
+    scrollbarHover: ATELIER_DARK_COLORS.scrollbarHover!,
+    surfaceOverlay: ATELIER_DARK_COLORS.surfaceOverlay!,
+    borderHairline: ATELIER_DARK_COLORS.borderHairline!,
+    terminal: ATELIER_DARK_COLORS.terminal!,
   },
 };
 
@@ -497,7 +504,7 @@ export function createStyles(theme: Theme['colors']) {
     },
     buttonPrimary: {
       padding: `${spacing.xs}px ${spacing.sm}px`, fontSize: typography.size.sm,
-      backgroundColor: t.primary, color: '#FFFFFF', border: 'none',
+      backgroundColor: t.primary, color: (t as { onPrimary?: string }).onPrimary || '#FFFFFF', border: 'none',
       borderRadius: radius.sm, cursor: 'pointer', transition: transitions.fast,
     },
     buttonSecondary: {
@@ -627,11 +634,14 @@ export function applyMorandi(
 ): Theme['colors'] {
   const isDark = baseColors.bg === darkTheme.colors.bg;
   const ac = isDark ? scheme.dark : scheme.light;
+  const derived = deriveAccentTokens(ac.primary);
   return {
     ...baseColors,
     primary: ac.primary,
     primaryHover: ac.primaryHover,
     primaryActive: ac.primaryActive,
+    primarySubtle: derived.primarySubtle,
+    primaryBorder: derived.primaryBorder,
     success: ac.success,
     warning: ac.warning,
     error: ac.error,

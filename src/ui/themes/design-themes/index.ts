@@ -5,6 +5,7 @@
  */
 import type { DesignTheme } from '../types';
 
+import { atelierTheme, atelierLightTheme } from './atelier';
 import { airbnbTheme, airbnbThemeLight } from './airbnb';
 import { linearTheme, linearThemeLight } from './linear';
 import { stripeTheme, stripeThemeLight } from './stripe';
@@ -18,6 +19,9 @@ import { maceyVinylTheme } from './macey-vinyl';
 import { maceyPickerTheme } from './macey-picker';
 
 export const builtinDesignThemes: DesignTheme[] = [
+  // Atelier — default visual system (Obsidian dark / Porcelain light)
+  atelierTheme,
+  atelierLightTheme,
   airbnbTheme,
   airbnbThemeLight,
   linearTheme,
@@ -38,6 +42,7 @@ export const builtinDesignThemes: DesignTheme[] = [
   maceyPickerTheme,
 ];
 
+export { atelierTheme, atelierLightTheme } from './atelier';
 export { airbnbTheme, airbnbThemeLight } from './airbnb';
 export { linearTheme, linearThemeLight } from './linear';
 export { stripeTheme, stripeThemeLight } from './stripe';

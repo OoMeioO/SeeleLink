@@ -95,34 +95,46 @@ describe('fullscreen title bar', () => {
   });
 });
 
-describe('UI metrics (HIG)', () => {
-  it('macOS uses 13pt body, 6/8/10 radii, 24px status bar, 260 sidebar', () => {
+describe('UI metrics (Atelier spec §3.6)', () => {
+  it('macOS uses comfortable density: 13pt body, 6/8/12 radii, 264 sidebar', () => {
     const m = getUiMetrics('darwin');
     expect(m.baseFontSize).toBe(13);
     expect(m.titleBarHeight).toBe(28);
+    expect(m.titleBarPaddingLeft).toBe(84);
+    expect(m.globalBarHeight).toBe(48);
+    expect(m.sessionTabBarHeight).toBe(40);
     expect(m.radiusSm).toBe(6);
     expect(m.radiusMd).toBe(8);
-    expect(m.radiusLg).toBe(10);
+    expect(m.radiusLg).toBe(12);
     expect(m.statusBarHeight).toBe(24);
     expect(m.statusBarFontSize).toBe(11);
-    expect(m.sidebarWidth).toBe(260);
+    expect(m.sidebarWidth).toBe(264);
     expect(m.sidebarItemInset).toBe(6);
-    expect(m.settingsMaxWidth).toBe(900);
+    expect(m.controlHeight).toBe(32);
+    expect(m.controlHeightSm).toBe(26);
+    expect(m.inspectorWidth).toBe(304);
+    expect(m.settingsMaxWidth).toBe(760);
     expect(m.tabPillHeight).toBe(28);
   });
 
-  it('Windows keeps the existing density', () => {
+  it('Windows uses compact density: 12pt body, 4/6/8 radii, 248 sidebar', () => {
     const m = getUiMetrics('win32');
     expect(m.baseFontSize).toBe(12);
     expect(m.titleBarHeight).toBe(34);
-    expect(m.radiusSm).toBe(3);
-    expect(m.radiusMd).toBe(4);
-    expect(m.radiusLg).toBe(6);
+    expect(m.titleBarPaddingLeft).toBe(16);
+    expect(m.globalBarHeight).toBe(44);
+    expect(m.sessionTabBarHeight).toBe(36);
+    expect(m.radiusSm).toBe(4);
+    expect(m.radiusMd).toBe(6);
+    expect(m.radiusLg).toBe(8);
     expect(m.statusBarHeight).toBe(22);
-    expect(m.statusBarFontSize).toBe(10);
-    expect(m.sidebarWidth).toBe(250);
+    expect(m.statusBarFontSize).toBe(11);
+    expect(m.sidebarWidth).toBe(248);
     expect(m.sidebarItemInset).toBe(0);
-    expect(m.settingsMaxWidth).toBe(1040);
+    expect(m.controlHeight).toBe(28);
+    expect(m.controlHeightSm).toBe(24);
+    expect(m.inspectorWidth).toBe(288);
+    expect(m.settingsMaxWidth).toBe(760);
     expect(m.tabPillHeight).toBe(32);
   });
 

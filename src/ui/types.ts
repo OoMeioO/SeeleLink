@@ -12,6 +12,15 @@ export interface ComPortInfo {
   productId?: string;
 }
 
+/** Layout preset: Omni (default, N1+) or Classic (existing protocol-tab layout). */
+export type LayoutPreset = 'omni' | 'classic';
+
+/** UI preferences persisted to config.yaml (settings.ui) with localStorage fallback. */
+export interface UiConfig {
+  zoom?: number | null;
+  layoutPreset?: LayoutPreset | null;
+}
+
 export type SerialTransportKind = 'local' | 'tcp' | 'agent';
 export type SerialConnectionState = 'idle' | 'connecting' | 'ready' | 'reconnecting' | 'closed' | 'error';
 
@@ -718,8 +727,8 @@ export interface WindowAPI {
   workspaceSaveScreenshot: (base64: string) => Promise<{ ok: boolean; file?: string; error?: string }>;
   configGetPath: () => Promise<{ path: string; exists: boolean }>;
   configOpen: () => Promise<{ ok: boolean; error?: string | null }>;
-  uiGetConfig: () => Promise<{ zoom?: number | null }>;
-  uiSetConfig: (cfg: { zoom?: number | null }) => Promise<{ zoom?: number | null }>;
+  uiGetConfig: () => Promise<UiConfig>;
+  uiSetConfig: (cfg: UiConfig) => Promise<UiConfig>;
 
   // IR Storage
   irLoad: () => Promise<unknown>;

@@ -50,8 +50,8 @@ export function shouldShowTitleBar(caps: AppCapabilities | null | undefined, isF
 }
 
 /**
- * UI 度量：Windows 保持现有密度；macOS 按 HIG 调整
- * （正文 13pt、圆角 6/8/10、状态栏 24/11、侧栏 260、设置页 900）。
+ * UI 度量：Atelier 布局规格（implementation-spec §3.6）
+ * macOS 舒适密度（正文 13pt、圆角 6/8/12、侧栏 264）；Windows/Linux 紧凑（12pt、圆角 4/6/8、侧栏 248）。
  */
 export interface UiMetrics {
   baseFontSize: number;
@@ -61,6 +61,8 @@ export interface UiMetrics {
   tabPillHeight: number;
   tabPillPadding: string;
   tabPillGap: number;
+  globalBarHeight: number;
+  sessionTabBarHeight: number;
   statusBarHeight: number;
   statusBarFontSize: number;
   radiusSm: number;
@@ -68,6 +70,9 @@ export interface UiMetrics {
   radiusLg: number;
   sidebarWidth: number;
   sidebarItemInset: number;
+  controlHeight: number;
+  controlHeightSm: number;
+  inspectorWidth: number;
   settingsMaxWidth: number;
   settingsPadding: string;
   settingsCardPadding: string;
@@ -82,14 +87,19 @@ const WINDOWS_METRICS: UiMetrics = {
   tabPillHeight: 32,
   tabPillPadding: '6px 14px',
   tabPillGap: 4,
+  globalBarHeight: 44,
+  sessionTabBarHeight: 36,
   statusBarHeight: 22,
-  statusBarFontSize: 10,
-  radiusSm: 3,
-  radiusMd: 4,
-  radiusLg: 6,
-  sidebarWidth: 250,
+  statusBarFontSize: 11,
+  radiusSm: 4,
+  radiusMd: 6,
+  radiusLg: 8,
+  sidebarWidth: 248,
   sidebarItemInset: 0,
-  settingsMaxWidth: 1040,
+  controlHeight: 28,
+  controlHeightSm: 24,
+  inspectorWidth: 288,
+  settingsMaxWidth: 760,
   settingsPadding: '20px 28px',
   settingsCardPadding: '14px 16px',
   settingsTitleSize: 16,
@@ -103,14 +113,19 @@ const MAC_METRICS: UiMetrics = {
   tabPillHeight: 28,
   tabPillPadding: '4px 12px',
   tabPillGap: 6,
+  globalBarHeight: 48,
+  sessionTabBarHeight: 40,
   statusBarHeight: 24,
   statusBarFontSize: 11,
   radiusSm: 6,
   radiusMd: 8,
-  radiusLg: 10,
-  sidebarWidth: 260,
+  radiusLg: 12,
+  sidebarWidth: 264,
   sidebarItemInset: 6,
-  settingsMaxWidth: 900,
+  controlHeight: 32,
+  controlHeightSm: 26,
+  inspectorWidth: 304,
+  settingsMaxWidth: 760,
   settingsPadding: '24px 24px',
   settingsCardPadding: '16px 18px',
   settingsTitleSize: 17,
