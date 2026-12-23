@@ -20,6 +20,8 @@ interface SerialPresetBarProps {
   connId: string;
   /** 仅在激活标签页渲染时 true(非激活标签页整条 display:none,由外层控制) */
   active?: boolean;
+  /** v4.3: 'bar' = terminal tab strip; 'panel' = compact wrapped chips inside the serial domain panel fold. */
+  layout?: 'bar' | 'panel';
 }
 
 // 全局共享键:与 electron/main.cjs 的 SERIAL_PRESETS_GLOBAL_KEY 保持一致
@@ -39,7 +41,7 @@ function newPreset(): SerialPresetButton {
   return { id: 'sp-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), label: '新指令', lines: [''], sendEnter: true };
 }
 
-export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active = true }) => {
+export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active = true, layout = 'bar' }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
 
@@ -127,11 +129,16 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
     background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`,
   };
 
+  const panel = layout === 'panel';
   return (
-    <div style={{ display: active ? 'flex' : 'none', alignItems: 'center', gap: 6, padding: '4px 8px', background: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`, flexShrink: 0, overflowX: 'auto' as const, overflowY: 'hidden' as const, minHeight: 34 }}>
-      <span title="预设指令:点击按配置逐行发送(每行自动回车)" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: colors.textTertiary, fontSize: 11, flexShrink: 0 }}>
-        <Zap size={11} style={{ verticalAlign: 'middle' }} /> 指令
-      </span>
+    <div style={panel
+      ? { display: 'flex', flexWrap: 'wrap' as const, alignItems: 'center', gap: 6, padding: '4px 0', background: 'transparent', flexShrink: 0, minWidth: 0 }
+      : { display: active ? 'flex' : 'none', alignItems: 'center', gap: 6, padding: '4px 8px', background: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`, flexShrink: 0, overflowX: 'auto' as const, overflowY: 'hidden' as const, minHeight: 34 }}>
+      {!panel && (
+        <span title="预设指令:点击按配置逐行发送(每行自动回车)" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: colors.textTertiary, fontSize: 11, flexShrink: 0 }}>
+          <Zap size={11} style={{ verticalAlign: 'middle' }} /> 指令
+        </span>
+      )}
       {presets.length === 0 ? (
         <span style={{ fontSize: 11, color: colors.textTertiary, whiteSpace: 'nowrap', flexShrink: 0 }}>暂无预设 — 点 ⚙ 配置快速指令按钮</span>
       ) : (
@@ -150,7 +157,7 @@ export const SerialPresetBar: React.FC<SerialPresetBarProps> = ({ connId, active
           </button>
         ))
       )}
-      <button onClick={openConfig} title="配置预设指令(增删/排序/指令内容)" style={{ ...btnBase, marginLeft: 'auto', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+      <button onClick={openConfig} title="配置预设指令(增删/排序/指令内容)" style={{ ...btnBase, marginLeft: panel ? 0 : 'auto', flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: panel ? 11 : undefined }}>
         <Settings2 size={12} style={{ verticalAlign: 'middle' }} /> 配置
       </button>
 

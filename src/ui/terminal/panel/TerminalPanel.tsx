@@ -50,9 +50,11 @@ export interface TerminalPanelProps {
    */
   visibleTabIds?: string[] | null;
   onTerminalReady?: (tabId: string, connId: string, connType: string) => void;
+  /** v4.3: Omni moves serial presets into the serial domain panel fold; classic keeps the top strip. */
+  showSerialPresets?: boolean;
 }
 
-export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady }: TerminalPanelProps) {
+export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady, showSerialPresets = true }: TerminalPanelProps) {
   const handleMapRef   = useRef<Map<string, TerminalHandle>>(new Map());
   const adapterMapRef  = useRef<Map<string, ProtocolAdapter>>(new Map());
   const ipcReadyRef    = useRef<Set<string>>(new Set()); // connIds that have IPC listeners
@@ -262,7 +264,7 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
               borderLeft: multiPane && visibleIndex > 0 ? '1px solid var(--border, #262A33)' : 'none',
             }}
           >
-            {(tab.conn.type === 'serial' || tab.conn.type === 'netserial') && (
+            {showSerialPresets && (tab.conn.type === 'serial' || tab.conn.type === 'netserial') && (
               <SerialPresetBar connId={tab.connId} active={visible} />
             )}
             <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>

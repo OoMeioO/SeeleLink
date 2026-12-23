@@ -29,9 +29,9 @@ class MemStorage {
 }
 
 describe('Settings model (N3 §6.1)', () => {
-  it('defines the 5 left-nav sections in order', () => {
-    expect(SETTINGS_SECTIONS.map(s => s.id)).toEqual(['general', 'appearance', 'integrations', 'workspace', 'about']);
-    expect(SETTINGS_SECTIONS.map(s => s.label)).toEqual(['通用', '外观', '集成', '工作区与路径', '关于与更新']);
+  it('defines the 6 left-nav sections in order (v4.3 adds 工具)', () => {
+    expect(SETTINGS_SECTIONS.map(s => s.id)).toEqual(['general', 'appearance', 'integrations', 'tools', 'workspace', 'about']);
+    expect(SETTINGS_SECTIONS.map(s => s.label)).toEqual(['通用', '外观', '集成', '工具', '工作区与路径', '关于与更新']);
     expect(getSettingsSection('appearance').title).toBe('外观');
     expect(getSettingsSection('bogus' as any).id).toBe('general');
   });
@@ -133,13 +133,17 @@ describe('N3 settings / visual surfaces (static)', () => {
   const app = read('src/ui/App.tsx');
   const css = read('src/ui/index.css');
 
-  it('renders the two-column settings page with all 5 sections and preserved ids', () => {
+  it('renders the two-column settings page with all 6 sections and preserved ids', () => {
     for (const token of [
       'className="settings-page"', 'data-testid="settings-page"', 'className="settings-nav"',
       'settings-nav-${section.id}', 'data-settings-section={section.id}',
       'data-settings-panel="general"', 'data-settings-panel="appearance"',
-      'data-settings-panel="integrations"', 'data-settings-panel="workspace"',
-      'data-settings-panel="about"',
+      'data-settings-panel="integrations"', 'data-settings-panel="tools"',
+      'data-settings-panel="workspace"', 'data-settings-panel="about"',
+      'settings-tool-tabs', 'settings-tool-tab-${t.id}',
+      'settings-tool-panel-presets', 'settings-tool-panel-logs', 'settings-tool-panel-ir-library',
+      'settings-ir-tab-${v.id}',
+      '<PresetPage', '<LogSessionsPage', '<IRPage',
       'settings-theme-grid', 'settings-theme-${card.id}', 'theme-reset-default',
       'layout-preset-select', 'zoom-preset-${v}', 'ui-language-select', 'reduced-motion-toggle',
       'service-card-control-api', 'service-card-mcp-server', 'service-card-web-bridge',
@@ -171,16 +175,22 @@ describe('N3 settings / visual surfaces (static)', () => {
     expect(css).toContain('html[data-reduced-motion="1"]');
   });
 
-  it('wires the D14 service capsule to live configs', () => {
+  it('moves D14 service status into Settings → 集成 (no top-bar capsules in v4.3)', () => {
     expect(app).toContain('buildServiceCards');
-    expect(app).toContain('buildServiceCapsules');
     expect(app).toContain('snapshotFromAppConfigs');
-    expect(app).toContain('services={serviceCapsules}');
     expect(app).toContain("setSettingsSection('integrations')");
     expect(app).toContain('webBridgeGetConfig');
+    expect(app).toContain('data-testid="service-card-control-api"');
+    expect(app).toContain('data-testid="service-card-mcp-server"');
+    expect(app).toContain('data-testid="service-card-web-bridge"');
+    expect(app).toContain('data-testid="service-card-adb-bridge"');
+    expect(app).not.toContain('services={serviceCapsules}');
     const bar = read('src/ui/components/GlobalBar.tsx');
-    expect(bar).toContain('visibleServiceCapsules');
-    expect(bar).toContain('service-capsule');
+    expect(bar).toContain('global-view-name');
+    expect(bar).not.toContain('service-capsule');
+    expect(bar).not.toContain('adb-capsule');
+    expect(bar).not.toContain('layout-switch-');
+    expect(bar).not.toContain('global-theme-button');
   });
 
   it('DesignThemeGallery is Chinese-first and token-driven', () => {

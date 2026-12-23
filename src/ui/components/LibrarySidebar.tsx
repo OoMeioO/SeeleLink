@@ -1,48 +1,75 @@
 /**
- * LibrarySidebar — Omni unified connection library (N1)
+ * LibrarySidebar — Omni v4.3 left sidebar: 7 functional domain icons +
+ * second-level domain detail panel.
  *
- * Sections: 收藏 / 最近 / 分组（未分组）/ 5 个发现源（各自显式刷新/配对/信任）/
- * 底部工具（预设、日志会话、ADB Bridge、IR 指令库、设置）。
- * 连接行 40px：协议徽标 24px + 名称 + 端点 mono + 状态点 + 收藏/更多菜单。
+ * 第 1 级：功能域图标轨（48px 仅图标，悬停出全名称；176px 图标 + 全名称）
+ *   终端 · 串口 · Tailnet · Android · IR · 设备 · FTP
+ * 第 2 级：选中域详情面板（240px，最多 3 节）
+ *   自动发现 / 已保存·最近 / 私有工具折叠区（默认折叠）
+ *
+ * 工具（预设 / 日志会话 / IR 指令库 / ADB Bridge）不占左栏，收进设置。
+ * 不自动连接、不隐式扫描：只调用现有只读/显式动作，点击条目才连接。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Search, Plus, Star, MoreHorizontal, ChevronDown, ChevronRight, Home,
-  RefreshCw, Cable, Smartphone, Tv, HardDrive, Monitor, X, Wrench,
-  FileText, Settings, Play, Server, Network, Loader, ShieldCheck, Folder,
-  Power, RotateCcw, Copy, Pencil, CopyPlus, Columns, Download,
+  Terminal, Cable, Waypoints, Smartphone, RadioTower, HardDrive, FolderOpen,
+  RefreshCw, Loader, Star, MoreHorizontal, X, Power, RotateCcw, Copy,
+  Pencil, CopyPlus, Columns, Download, Play, Folder, ChevronDown, ChevronRight,
+  ShieldCheck, Network, Plus, Wifi,
   type LucideIcon,
 } from 'lucide-react';
-import { useTheme } from '../themes';
-import { getUiMetrics } from '../platform';
 import type {
-  SavedConn, ComPortInfo, IRDevice, LibraryFilter, AndroidDevice,
+  SavedConn, ComPortInfo, IRDevice, IRData, IRCommandDef, IRSequence,
+  AndroidDevice, AppCapabilities,
 } from '../types';
 import type { WorkSession } from '../store/workspaceStore';
 import { useWorkspaceStore } from '../store/workspaceStore';
 import { useUiStore } from '../store/uiStore';
 import { useNetSerialStore } from '../store/netSerialStore';
 import { useAndroidStore } from '../store/androidStore';
+import { useTransferStore } from '../store/transferStore';
 import { useDevice } from './DeviceContext';
 import {
-  buildLibraryModel,
-  libraryFilterLabel,
-  type LibraryConnectionRow,
-} from './libraryModel';
+  DOMAINS,
+  getDomain,
+  buildDomainSavedRows,
+  sessionsForDomain,
+  localShellOptions,
+  type DomainId,
+  type DomainDef,
+  type LocalShellOption,
+} from './domainModel';
+import {
+  connectionBadgeKey,
+  connectionIconKey,
+  sessionEndpoint,
+} from '../connectionFormat';
+import { SerialPresetBar } from './SerialPresetBar';
+import { QuickKeys } from './QuickKeys';
 
-const ICONS: Record<string, LucideIcon> = {
-  terminal: Monitor,
+const RAIL_ICONS: Record<string, LucideIcon> = {
+  terminal: Terminal,
+  cable: Cable,
+  network: Waypoints,
+  smartphone: Smartphone,
+  ir: RadioTower,
+  device: HardDrive,
+  folder: FolderOpen,
+};
+
+const ROW_ICONS: Record<string, LucideIcon> = {
+  terminal: Terminal,
   cable: Cable,
   network: Network,
   folder: Folder,
-  globe: Monitor,
+  globe: Terminal,
   smartphone: Smartphone,
-  tv: Tv,
-  monitor: Monitor,
+  tv: RadioTower,
+  monitor: HardDrive,
 };
 
 function RowIcon({ icon, badge }: { icon: string; badge?: string }) {
-  const Icon = ICONS[icon] || Monitor;
+  const Icon = ROW_ICONS[icon] || Terminal;
   return (
     <span
       className={badge ? `pbadge pbadge--${badge}` : 'pbadge'}
@@ -62,29 +89,20 @@ function RowIcon({ icon, badge }: { icon: string; badge?: string }) {
 }
 
 export interface LibrarySidebarProps {
+  /** 'expanded' = names rail + detail panel; 'icons' = 48px icon rail only. */
+  mode: 'expanded' | 'icons';
+  selectedDomain: DomainId;
+  onSelectDomain: (id: DomainId) => void;
+  overlay?: boolean;
+  platform?: string;
+  caps?: AppCapabilities | null;
+  isMac?: boolean;
   connections: SavedConn[];
   sessions: WorkSession[];
   activeKey: string | null;
-  filter: LibraryFilter;
-  onFilterChange: (filter: LibraryFilter) => void;
   onOpenConnection: (conn: SavedConn) => void;
+  onActivateSession: (sess: WorkSession) => void;
   onDeleteConnection: (id: string) => void;
-  onOpenHome: () => void;
-  onOpenTool: (tool: 'presets' | 'logs' | 'adb-bridge' | 'ir-library' | 'settings') => void;
-  onNewConnection: () => void;
-  serialPorts: ComPortInfo[];
-  onRefreshSerial: () => void;
-  onConnectSerial: (path: string) => void;
-  irDevices: IRDevice[];
-  onRefreshIr: () => void;
-  onOpenIrDevice: (device: IRDevice) => void;
-  onOpenIrLibrary: () => void;
-  onOpenIrPage: () => void;
-  onOpenNetSerialPage: () => void;
-  onConnectNetSerial: (target: { host: string; name?: string; port?: number }) => void;
-  onOpenAndroidPage: () => void;
-  onConnectAndroid: (device: AndroidDevice) => void;
-  onOpenDevicePage?: () => void;
   onEditConnection?: (conn: SavedConn) => void;
   onCloneConnection?: (conn: SavedConn) => void;
   onCopyEndpoint?: (conn: SavedConn) => void;
@@ -93,88 +111,92 @@ export interface LibrarySidebarProps {
   onRunPresetWithConnection?: (conn: SavedConn) => void;
   onOpenInSplit?: (conn: SavedConn) => void;
   onExportLog?: (conn: SavedConn) => void;
-  overlay?: boolean;
-  activeTool?: string | null;
-  collapsed?: boolean;
-  onExpand?: () => void;
-  platform?: string;
+  onNewConnection: () => void;
+  onNewFtp?: () => void;
+  onOpenLocalShell?: (opt: LocalShellOption) => void;
+  serialPorts: ComPortInfo[];
+  onRefreshSerial: () => void;
+  onConnectSerial: (path: string) => void;
+  onConnectNetSerial: (target: { host: string; name?: string; port?: number }) => void;
+  onOpenNetSerialPage: () => void;
+  onConnectAndroid: (device: AndroidDevice) => void;
+  onOpenAndroidPage: () => void;
+  irData: IRData;
+  onRefreshIr: () => void;
+  onOpenIrDevice: (device: IRDevice) => void;
+  onOpenIrBoard?: (port: string) => void;
+  onOpenIrPage?: () => void;
+  onOpenIrLibrary?: () => void;
+  onOpenDevicePage?: () => void;
+  onOpenFtpPage?: () => void;
 }
 
-function SectionHeader({
+function PanelSection({
   id,
   title,
   count,
-  collapsed,
-  onToggle,
   action,
+  children,
 }: {
   id: string;
   title: string;
   count?: number;
-  collapsed?: boolean;
-  onToggle?: () => void;
   action?: React.ReactNode;
+  children: React.ReactNode;
 }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 8px 4px' }}>
-      <button
-        type="button"
-        onClick={onToggle}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 4,
-          flex: 1,
-          minWidth: 0,
-          minHeight: 24,
-          padding: '2px 0',
-          border: 'none',
-          background: 'transparent',
-          color: 'var(--text-tertiary, #7C818C)',
-          fontSize: 10.5,
-          fontWeight: 600,
-          letterSpacing: '0.06em',
-          textTransform: 'uppercase',
-          cursor: onToggle ? 'pointer' : 'default',
-          textAlign: 'left',
-        }}
-        data-section={id}
-      >
-        {onToggle && (collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />)}
-        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-        {typeof count === 'number' && (
-          <span style={{ fontWeight: 500, opacity: 0.75 }}>({count})</span>
-        )}
-      </button>
-      {action}
-    </div>
+    <section data-domain-section={id} style={{ paddingTop: 4 }}>
+      <div style={{
+        padding: '10px 12px 4px',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        fontSize: 10.5,
+        fontWeight: 600,
+        letterSpacing: '0.06em',
+        textTransform: 'uppercase',
+        color: 'var(--text-tertiary, #7C818C)',
+      }}>
+        <span>{title}</span>
+        {typeof count === 'number' && <span style={{ fontWeight: 500, opacity: 0.75 }}>{count}</span>}
+        {action && <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center' }}>{action}</span>}
+      </div>
+      {children}
+    </section>
   );
 }
 
+const panelRowStyle: React.CSSProperties = {
+  width: 'calc(100% - 12px)',
+  minHeight: 34,
+  margin: '1px 6px',
+  padding: '4px 8px',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 8,
+  borderRadius: 7,
+  border: 'none',
+  background: 'transparent',
+  color: 'var(--text, #ECEDEF)',
+  fontSize: 12,
+  textAlign: 'left',
+  cursor: 'pointer',
+  boxSizing: 'border-box',
+};
+
 export function LibrarySidebar({
+  mode,
+  selectedDomain,
+  onSelectDomain,
+  overlay,
+  caps,
+  isMac,
   connections,
   sessions,
   activeKey,
-  filter,
-  onFilterChange,
   onOpenConnection,
+  onActivateSession,
   onDeleteConnection,
-  onOpenHome,
-  onOpenTool,
-  onNewConnection,
-  serialPorts,
-  onRefreshSerial,
-  onConnectSerial,
-  irDevices,
-  onRefreshIr,
-  onOpenIrDevice,
-  onOpenIrLibrary,
-  onOpenIrPage,
-  onOpenNetSerialPage,
-  onConnectNetSerial,
-  onOpenAndroidPage,
-  onConnectAndroid,
-  onOpenDevicePage,
   onEditConnection,
   onCloneConnection,
   onCopyEndpoint,
@@ -183,57 +205,110 @@ export function LibrarySidebar({
   onRunPresetWithConnection,
   onOpenInSplit,
   onExportLog,
-  overlay,
-  activeTool,
-  collapsed,
-  onExpand,
-  platform,
+  onNewConnection,
+  onNewFtp,
+  onOpenLocalShell,
+  serialPorts,
+  onRefreshSerial,
+  onConnectSerial,
+  onConnectNetSerial,
+  onOpenNetSerialPage,
+  onConnectAndroid,
+  onOpenAndroidPage,
+  irData,
+  onRefreshIr,
+  onOpenIrDevice,
+  onOpenIrBoard,
+  onOpenIrPage,
+  onOpenIrLibrary,
+  onOpenDevicePage,
+  onOpenFtpPage,
 }: LibrarySidebarProps) {
-  const { theme } = useTheme();
-  const ui = getUiMetrics(platform);
-  const colors = theme.colors;
-
-  // Workspace metadata (favorite / group / lastUsedAt)
+  // Workspace metadata (favorite / group) for the connection row menu.
   const connectionMeta = useWorkspaceStore(s => s.connectionMeta);
   const groups = useWorkspaceStore(s => s.groups);
   const setFavorite = useWorkspaceStore(s => s.setFavorite);
   const setConnectionGroup = useWorkspaceStore(s => s.setConnectionGroup);
-  const addGroup = useWorkspaceStore(s => s.addGroup);
+  const recentIds = useUiStore(s => s.recentConnectionIds);
 
-  // NetSerial discovery store (explicit only; never auto-connect)
+  // Tailnet discovery store (read-only tailscale status; explicit pair/unpair).
   const netConfig = useNetSerialStore(s => s.config);
   const netConfigLoaded = useNetSerialStore(s => s.configLoaded);
   const netDiscover = useNetSerialStore(s => s.discover);
+  const netDiscoverLoaded = useNetSerialStore(s => s.discoverLoaded);
   const netDiscovering = useNetSerialStore(s => s.discovering);
   const netDiscoverError = useNetSerialStore(s => s.discoverError);
   const netRunDiscover = useNetSerialStore(s => s.runDiscover);
   const netPairTarget = useNetSerialStore(s => s.pairTarget);
+  const netUnpairTarget = useNetSerialStore(s => s.unpairTarget);
   const netLoadConfig = useNetSerialStore(s => s.loadConfig);
 
-  // Android discovery store
+  // Android discovery store.
   const androidUsb = useAndroidStore(s => s.usbDevices);
   const androidNetwork = useAndroidStore(s => s.networkDevices);
   const androidLan = useAndroidStore(s => s.lanDiscoveredDevices);
   const androidScanning = useAndroidStore(s => s.scanning || s.refreshingDevices || s.lanScanning);
+  const androidLanScanning = useAndroidStore(s => s.lanScanning);
   const androidError = useAndroidStore(s => s.error);
   const androidScan = useAndroidStore(s => s.scanDevices);
+  const androidLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
+  const androidManualIp = useAndroidStore(s => s.manualIp);
+  const setAndroidManualIp = useAndroidStore(s => s.setManualIp);
+  const androidManualConnect = useAndroidStore(s => s.manualConnect);
+  const androidConnecting = useAndroidStore(s => s.connecting);
+  const androidTabs = useAndroidStore(s => s.tabs);
+  const androidActiveTabId = useAndroidStore(s => s.activeTabId);
+  const androidExecAdb = useAndroidStore(s => s.execAdb);
 
-  // LAN Device Agent discovery context
+  // LAN Device Agent discovery context.
   const deviceCtx = useDevice();
 
-  const [query, setQuery] = useState('');
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  // FTP transfers.
+  const activeTransfers = useTransferStore(s => s.active);
+
   const [menuConnId, setMenuConnId] = useState<string | null>(null);
-  const [addingGroup, setAddingGroup] = useState(false);
-  const [newGroupName, setNewGroupName] = useState('');
+  const [foldOpen, setFoldOpen] = useState<Record<string, boolean>>({});
+  const [hoveredDomain, setHoveredDomain] = useState<DomainId | null>(null);
   const [trustHost, setTrustHost] = useState('');
   const [trustPort, setTrustPort] = useState('9400');
   const [trustBusy, setTrustBusy] = useState(false);
+  const [irBoards, setIrBoards] = useState<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>([]);
+  const [irStatus, setIrStatus] = useState('');
+  const [irSending, setIrSending] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const domain = getDomain(selectedDomain);
+  const domainDef: DomainDef = domain;
+  const expanded = mode === 'expanded';
+
+  const loadIrBoards = useCallback(async () => {
+    try {
+      const r = await window.electronAPI?.irBoardList?.({ force: false, probe: false });
+      setIrBoards(Array.isArray(r) ? r : []);
+    } catch { /* ignore */ }
+  }, []);
+
+  // Load net config once; explicit panel-open read-only refreshes.
   useEffect(() => {
     if (!netConfigLoaded) void netLoadConfig();
   }, [netConfigLoaded, netLoadConfig]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    if (selectedDomain === 'serial') {
+      onRefreshSerial();
+    } else if (selectedDomain === 'tailnet') {
+      if (!netConfigLoaded) void netLoadConfig();
+      if (!netDiscoverLoaded && !netDiscovering) void netRunDiscover();
+    } else if (selectedDomain === 'android') {
+      // adb devices list only (read-only); LAN scan stays an explicit button.
+      void androidScan(true);
+    } else if (selectedDomain === 'ir') {
+      onRefreshIr();
+      void loadIrBoards();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expanded, selectedDomain]);
 
   useEffect(() => {
     if (!menuConnId) return;
@@ -251,29 +326,23 @@ export function LibrarySidebar({
     };
   }, [menuConnId]);
 
-  const recentIds = useUiStore(s => s.recentConnectionIds);
-
-  const library = useMemo(() => buildLibraryModel({
+  const savedRows = useMemo(() => buildDomainSavedRows({
     connections,
     meta: connectionMeta,
-    groups,
-    query,
-    filter,
     recentConnectionIds: recentIds,
-  }), [connections, connectionMeta, groups, query, filter, recentIds]);
+    domain: selectedDomain,
+  }), [connections, connectionMeta, recentIds, selectedDomain]);
 
-  const toggleSection = (id: string) => setCollapsedSections(prev => ({ ...prev, [id]: !prev[id] }));
-  const isCollapsed = (id: string) => !!collapsedSections[id];
+  const domainSessions = useMemo(() => sessionsForDomain(sessions, selectedDomain), [sessions, selectedDomain]);
+
+  // Open sessions in this domain that are not represented by a saved connection row.
+  const extraSessions = useMemo(() => {
+    const savedIds = new Set(savedRows.map(r => r.conn.id));
+    return domainSessions.filter(s => !s.conn?.id || !savedIds.has(s.conn.id));
+  }, [domainSessions, savedRows]);
 
   const isConnActive = (connId: string) => sessions.some(s => s.key === activeKey && s.conn?.id === connId);
   const isConnOpen = (connId: string) => sessions.some(s => s.conn?.id === connId);
-
-  const submitGroup = () => {
-    const name = newGroupName.trim();
-    if (name) addGroup(name);
-    setNewGroupName('');
-    setAddingGroup(false);
-  };
 
   const submitTrust = async () => {
     const host = trustHost.trim();
@@ -290,55 +359,13 @@ export function LibrarySidebar({
     }
   };
 
-  if (collapsed) {
-    return (
-      <aside
-        data-testid="library-sidebar-rail"
-        style={{
-          width: 56,
-          flexShrink: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: 6,
-          padding: '8px 0',
-          backgroundColor: 'var(--bg-secondary, #131418)',
-          borderRight: '1px solid var(--border, #262A33)',
-          boxSizing: 'border-box',
-        }}
-      >
-        <button type="button" title="展开连接库" onClick={onExpand} style={railBtnStyle}>
-          <ChevronRight size={16} />
-        </button>
-        <button type="button" title="首页" onClick={onOpenHome} style={railBtnStyle}>
-          <Home size={16} />
-        </button>
-        <button type="button" title="新建连接" onClick={onNewConnection} style={railBtnStyle}>
-          <Plus size={16} />
-        </button>
-        <button type="button" title="预设" onClick={() => onOpenTool('presets')} style={railBtnStyle}>
-          <Play size={16} />
-        </button>
-        <button type="button" title="日志会话" onClick={() => onOpenTool('logs')} style={railBtnStyle}>
-          <FileText size={16} />
-        </button>
-        <button type="button" title="ADB Bridge" onClick={() => onOpenTool('adb-bridge')} style={railBtnStyle}>
-          <Server size={16} />
-        </button>
-        <div style={{ flex: 1 }} />
-        <button type="button" title="设置" onClick={() => onOpenTool('settings')} style={railBtnStyle}>
-          <Settings size={16} />
-        </button>
-      </aside>
-    );
-  }
+  const toggleFold = (key: string) => setFoldOpen(prev => ({ ...prev, [key]: !prev[key] }));
 
-  const renderConnectionRow = (row: LibraryConnectionRow, scope = 'row') => {
+  // ── Connection row (favorite + action menu; shared with saved rows) ──────
+  const renderConnectionRow = (row: { conn: SavedConn; meta: { favorite: boolean }; endpoint: string; badge: string; icon: string; kindLabel: string }, scope = 'row') => {
     const { conn, meta } = row;
     const active = isConnActive(conn.id);
     const open = isConnOpen(conn.id);
-    // A connection can appear in favorites / recent / groups at the same time;
-    // key the open menu by row scope so only the clicked row shows its menu.
     const menuKey = `${scope}:${conn.id}`;
     const menuOpen = menuConnId === menuKey;
     const connSession = sessions.find(s => s.conn?.id === conn.id) || null;
@@ -501,463 +528,435 @@ export function LibrarySidebar({
     );
   };
 
-  const q = query.trim().toLowerCase();
-  const matchesText = (...fields: Array<string | undefined | null>) => {
-    if (!q) return true;
-    return q.split(/\s+/).every(t => fields.filter(Boolean).join(' ').toLowerCase().includes(t));
+  const renderSessionRow = (sess: WorkSession) => {
+    const active = sess.key === activeKey;
+    const badge = connectionBadgeKey(sess.kind);
+    const icon = connectionIconKey(sess.kind);
+    return (
+      <div
+        key={`sess:${sess.key}`}
+        role="listitem"
+        data-session-item={sess.key}
+        data-session-key={sess.key}
+        onClick={() => onActivateSession(sess)}
+        style={{
+          minHeight: 38,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          margin: '1px 6px',
+          padding: '4px 6px',
+          borderRadius: 7,
+          backgroundColor: active ? 'var(--bg-selected, #7FA8FF1F)' : 'transparent',
+          boxShadow: active ? 'inset 2px 0 0 var(--primary, #7FA8FF)' : 'none',
+          cursor: 'pointer',
+          boxSizing: 'border-box',
+        }}
+      >
+        <RowIcon icon={icon} badge={badge} />
+        <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+          <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text, #ECEDEF)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {sess.title || sess.key}
+          </span>
+          <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {sessionEndpoint(sess) || '已打开'}
+          </span>
+        </div>
+        <span className="status-dot status-dot--ok" />
+      </div>
+    );
   };
 
-  // Discovery data
-  const serialItems = serialPorts.filter(p => matchesText(p.path, p.manufacturer));
-  const pairedPeers = (netConfig?.peers || []).filter(p => matchesText(p.name, p.dnsName, p.hostname, p.ip));
-  const discoveredPeers = (netDiscover?.peers || []).filter(p => matchesText(p.hostname, p.dnsName, p.ips?.join(' '), p.hosts?.join(' ')));
+  // ── Discovery rows per domain ─────────────────────────────────────────────
+  const serialItems = serialPorts;
+  const pairedPeers = netConfig?.peers || [];
+  const discoveredPeers = (netDiscover?.peers || []).filter((peer) => {
+    const host = peer.ips?.[0] || peer.hosts?.[0] || peer.dnsName || peer.hostname || '';
+    return !pairedPeers.some(p => (p.ip || p.dnsName || p.hostname) === host);
+  });
+
   const androidDevices: AndroidDevice[] = [];
   const seenAndroid = new Set<string>();
   for (const d of [...androidUsb, ...androidNetwork, ...androidLan]) {
     const id = d.deviceId || d.id;
     if (!id || seenAndroid.has(id)) continue;
-    if (!matchesText(d.id, d.model, d.manufacturer, d.ip, id)) continue;
     seenAndroid.add(id);
     androidDevices.push(d);
   }
-  const irItems = irDevices.filter(d => matchesText(d.name, d.connectionType, d.port, d.adbDeviceId));
-  const lanDevices = deviceCtx.devices.filter(d => matchesText(d.name, d.host, d.key, d.caps?.join(' ')));
+  const irItems = irData.devices || [];
+  const irBoardItems = irBoards.filter(b => b.isBoard);
+  const lanDevices = deviceCtx.devices || [];
+  const shellOptions = localShellOptions(caps, isMac);
+  const activeSerialConnId = sessions.find(s => s.kind === 'serial' && s.key === activeKey)?.connId
+    || sessions.find(s => s.kind === 'serial')?.connId
+    || '';
+  const activeAndroidTab = androidTabs.find(t => t.id === androidActiveTabId) || androidTabs[0] || null;
+  const activeIrSession = sessions.find(s => s.kind === 'ir' && s.key === activeKey) || null;
+  const irDevice = irItems.find(d => d.id === activeIrSession?.connId) || irItems[0] || null;
+  const irCommands = irDevice
+    ? [
+        ...irData.commands.filter(c => !c.deviceTypeId || c.deviceTypeId === irDevice.deviceTypeId),
+        ...(irDevice.customCommands || []),
+      ]
+    : [];
+  const irSequences = irDevice ? irData.sequences.filter(seq => seq.deviceId === irDevice.id) : [];
 
-  return (
-    <aside
-      data-testid="library-sidebar"
-      style={{
-        width: ui.sidebarWidth,
-        minWidth: ui.sidebarWidth,
-        maxWidth: ui.sidebarWidth,
-        flexShrink: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        backgroundColor: 'var(--bg-secondary, #131418)',
-        borderRight: '1px solid var(--border, #262A33)',
-        boxSizing: 'border-box',
-        minHeight: 0,
-        ...(overlay ? {
-          position: 'absolute' as const,
-          top: 0,
-          bottom: 0,
-          left: 0,
-          zIndex: 30,
-          boxShadow: 'var(--shadow-md)',
-        } : null),
-      }}
-    >
-      {/* Header */}
-      <div style={{
-        height: 40,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        padding: '0 10px',
-        borderBottom: '1px solid var(--border, #262A33)',
-        flexShrink: 0,
-      }}>
-        <button
-          type="button"
-          onClick={onOpenHome}
-          title="首页"
-          style={{
-            display: 'inline-flex', alignItems: 'center', gap: 6, padding: '4px 6px', minHeight: 24,
-            borderRadius: 6, border: 'none', background: 'transparent',
-            color: 'var(--text, #ECEDEF)', fontSize: 12.5, fontWeight: 600, cursor: 'pointer',
-          }}
-        >
-          <Home size={14} /> 连接库
-        </button>
-        <div style={{ flex: 1 }} />
-        <button
-          type="button"
-          data-testid="library-new-connection"
-          title="新建连接（⌘N）"
-          onClick={onNewConnection}
-          style={{
-            width: 28, height: 28, padding: 0, borderRadius: 6, border: '1px solid var(--border, #262A33)',
-            background: 'var(--surface, #17191E)', color: 'var(--text-secondary, #A6AAB3)',
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
-          }}
-        >
-          <Plus size={14} />
-        </button>
-      </div>
+  const sendIrCommand = useCallback(async (cmd: IRCommandDef, device: IRDevice) => {
+    if (irSending) return;
+    setIrSending(true);
+    setIrStatus(`发送：${cmd.name}…`);
+    try {
+      if (device.connectionType === 'usb-serial') {
+        await window.electronAPI?.serialExecute?.(device.port || device.id, cmd.pattern || 'AA BB CC DD');
+      } else if (cmd.adbArgs && cmd.adbArgs.length > 0) {
+        await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
+      } else {
+        await window.electronAPI?.execAdb([
+          '-s', device.adbDeviceId || device.id,
+          'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
+          '--es', 'hex_string', cmd.pattern || '0000',
+        ]);
+      }
+      setIrStatus(`已发送：${cmd.name}`);
+    } catch {
+      setIrStatus('发送失败');
+    } finally {
+      setIrSending(false);
+    }
+  }, [irSending]);
 
-      {/* Search + filter */}
-      <div style={{ padding: '8px 10px 6px', flexShrink: 0 }}>
-        <div style={{
-          height: 32,
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          padding: '0 8px',
-          borderRadius: 'var(--radius-sm, 6px)',
-          border: '1px solid var(--input-border, #2A2F39)',
-          backgroundColor: 'var(--input, #121418)',
-        }}>
-          <Search size={13} style={{ color: 'var(--text-tertiary, #7C818C)', flexShrink: 0 }} />
-          <input
-            data-testid="library-search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索连接、主机、串口…"
-            aria-label="搜索连接库"
-            style={{
-              flex: 1, minWidth: 0, height: '100%', border: 'none',
-              background: 'transparent', color: 'var(--text, #ECEDEF)', fontSize: 12,
-            }}
-          />
-          {query && (
-            <button type="button" aria-label="清除搜索" onClick={() => setQuery('')} style={{ width: 28, height: 28, border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-              <X size={12} />
-            </button>
-          )}
-        </div>
-        {filter !== 'all' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 }}>
-            <span
-              data-testid="library-filter-chip"
-              style={{
-                display: 'inline-flex', alignItems: 'center', gap: 4, height: 28, padding: '0 4px 0 8px',
-                borderRadius: 999, fontSize: 11,
-                backgroundColor: 'var(--primary-subtle, #7FA8FF1F)',
-                border: '1px solid var(--primary-border, #7FA8FF55)',
-                color: 'var(--primary, #7FA8FF)',
-              }}
+  const sendIrSequence = useCallback(async (seq: IRSequence, device: IRDevice) => {
+    if (irSending) return;
+    setIrSending(true);
+    setIrStatus(`执行序列：${seq.name}…`);
+    try {
+      for (const step of seq.steps) {
+        const cmd = irData.commands.find(c => c.id === step.commandId);
+        if (!cmd) continue;
+        if (device.connectionType === 'usb-serial') {
+          await window.electronAPI?.serialExecute?.(device.port || device.id, cmd.pattern || '');
+        } else if (cmd.adbArgs && cmd.adbArgs.length > 0) {
+          await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
+        } else {
+          await window.electronAPI?.execAdb([
+            '-s', device.adbDeviceId || device.id,
+            'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
+            '--es', 'hex_string', cmd.pattern || '0000',
+          ]);
+        }
+        if (step.delayMs > 0) await new Promise(r => setTimeout(r, step.delayMs));
+      }
+      setIrStatus(`已执行：${seq.name}`);
+    } catch {
+      setIrStatus('执行失败');
+    } finally {
+      setIrSending(false);
+    }
+  }, [irSending, irData.commands]);
+
+  const renderDiscovery = () => {
+    if (selectedDomain === 'serial') {
+      return (
+        <>
+          {serialItems.length === 0 ? (
+            <div data-testid="domain-empty-serial" style={emptyLineStyle}>
+              <span>未发现串口</span>
+              <button type="button" onClick={onRefreshSerial} style={inlineRefreshStyle} title="刷新串口" aria-label="刷新串口"><RefreshCw size={11} /></button>
+            </div>
+          ) : serialItems.map(p => (
+            <button
+              key={p.path}
+              type="button"
+              data-discovery-item={`serial:${p.path}`}
+              onClick={() => onConnectSerial(p.path)}
+              style={panelRowStyle}
+              title={`${p.path} · 自动波特率`}
             >
-              筛选：{libraryFilterLabel(filter)}
-              <button
-                type="button"
-                aria-label="清除筛选"
-                onClick={() => onFilterChange('all')}
-                style={{ width: 28, height: 28, border: 'none', background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+              <RowIcon icon="cable" badge="serial" />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <span className="mono" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.path}</span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>{p.manufacturer || '自动波特率'}</span>
+              </span>
+            </button>
+          ))}
+        </>
+      );
+    }
+    if (selectedDomain === 'tailnet') {
+      const hasAny = pairedPeers.length > 0 || discoveredPeers.length > 0;
+      return (
+        <>
+          {pairedPeers.map((peer, idx) => {
+            const host = peer.ip || peer.dnsName || peer.hostname || '';
+            const label = peer.name || peer.dnsName || host;
+            return (
+              <div
+                key={`paired-${host || idx}`}
+                data-discovery-item={`tailnet-paired:${host}`}
+                role="listitem"
+                style={{ ...panelRowStyle, cursor: 'pointer' }}
+                onClick={() => onConnectNetSerial({ host, name: label, port: peer.port })}
+                title={`已配对 · ${host}（点击连接）`}
               >
-                <X size={11} />
-              </button>
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* Scrollable sections */}
-      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 8 }}>
-        {library.noMatches && (
-          <div data-testid="library-no-matches" style={{ padding: '14px 12px', fontSize: 12, color: 'var(--text-tertiary, #7C818C)' }}>
-            没有匹配项
-          </div>
-        )}
-
-        {/* 收藏 */}
-        {!isCollapsed('favorites') && (
-          <section data-lib-section="favorites">
-            <SectionHeader id="favorites" title="收藏" count={library.favorites.length} collapsed={false} onToggle={() => toggleSection('favorites')} />
-            {library.favorites.length === 0 ? (
-              <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无收藏连接</div>
-            ) : library.favorites.map(row => renderConnectionRow(row, 'favorites'))}
-          </section>
-        )}
-
-        {/* 最近 */}
-        {!isCollapsed('recent') && (
-          <section data-lib-section="recent">
-            <SectionHeader id="recent" title="最近" count={library.recent.length} collapsed={false} onToggle={() => toggleSection('recent')} />
-            {library.recent.length === 0 ? (
-              <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无最近连接</div>
-            ) : library.recent.map(row => renderConnectionRow(row, 'recent'))}
-          </section>
-        )}
-
-        {/* 分组 */}
-        <section data-lib-section="groups">
-          <SectionHeader
-            id="groups"
-            title="分组"
-            count={library.visibleCount}
-            collapsed={isCollapsed('groups')}
-            onToggle={() => toggleSection('groups')}
-            action={
-              <button
-                type="button"
-                data-testid="library-add-group"
-                title="新建分组"
-                onClick={() => setAddingGroup(v => !v)}
-                style={{ width: 28, height: 28, padding: 0, border: 'none', background: 'transparent', color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
-              >
-                <Plus size={12} />
-              </button>
-            }
-          />
-          {addingGroup && (
-            <div style={{ display: 'flex', gap: 4, padding: '2px 10px 6px' }}>
-              <input
-                autoFocus
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') submitGroup();
-                  if (e.key === 'Escape') { setAddingGroup(false); setNewGroupName(''); }
-                }}
-                placeholder="分组名称（如 生产环境）"
-                aria-label="新分组名称"
-                style={{
-                  flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
-                  borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                  backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
-                }}
-              />
-              <button type="button" onClick={submitGroup} style={{ height: 28, padding: '0 8px', fontSize: 11, borderRadius: 6, border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', color: 'var(--text, #ECEDEF)', cursor: 'pointer' }}>
-                添加
+                <RowIcon icon="network" badge="netserial" />
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                  <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{host}</span>
+                </span>
+                <ShieldCheck size={11} style={{ color: 'var(--success, #5BC98B)', flexShrink: 0 }} />
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); void netUnpairTarget(host); }}
+                  title={`取消配对 ${host}`}
+                  aria-label={`取消配对 ${host}`}
+                  style={inlineRefreshStyle}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            );
+          })}
+          {discoveredPeers.map((peer) => {
+            const host = peer.ips?.[0] || peer.hosts?.[0] || peer.dnsName || peer.hostname || '';
+            const label = peer.hostname || peer.dnsName || host;
+            return (
+              <div key={`cand-${peer.id || host}`} data-discovery-item={`tailnet-candidate:${host}`} style={{ ...panelRowStyle, cursor: 'default' }}>
+                <RowIcon icon="network" badge="netserial" />
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+                  <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{host}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void netPairTarget({ host, name: label })}
+                  style={miniBtnStyle}
+                  title={`显式配对 ${host}`}
+                >
+                  配对
+                </button>
+              </div>
+            );
+          })}
+          {!hasAny && (
+            <div data-testid="domain-empty-tailnet" style={emptyLineStyle}>
+              <span>{netDiscoverError || '未发现节点'}</span>
+              <button type="button" onClick={() => void netRunDiscover()} disabled={netDiscovering} style={inlineRefreshStyle} title="刷新" aria-label="刷新">
+                {netDiscovering ? <Loader size={11} /> : <RefreshCw size={11} />}
               </button>
             </div>
           )}
-          {!isCollapsed('groups') && (
-            <>
-              {library.groups.length === 0 && !library.noMatches && (
-                <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>
-                  {library.allCount === 0 ? '暂无已保存连接' : '没有匹配的连接'}
-                </div>
-              )}
-              {library.groups.map(group => (
-                <div key={group.id || 'ungrouped'} data-lib-group={group.id || 'ungrouped'} style={{ marginBottom: 2 }}>
-                  <div style={{
-                    display: 'flex', alignItems: 'center', gap: 4, padding: '4px 12px 2px',
-                    fontSize: 11, fontWeight: 600, color: 'var(--text-secondary, #A6AAB3)',
-                  }}>
-                    <Folder size={11} /> {group.name}
-                    <span style={{ fontWeight: 400, color: 'var(--text-tertiary, #7C818C)' }}>({group.rows.length})</span>
-                  </div>
-                  {group.rows.map(row => renderConnectionRow(row, `group-${group.id || 'ungrouped'}`))}
-                </div>
-              ))}
-            </>
+          <button type="button" data-testid="tailnet-manual-add" onClick={onOpenNetSerialPage} style={linkRowStyle}>
+            手动添加…
+          </button>
+        </>
+      );
+    }
+    if (selectedDomain === 'android') {
+      return (
+        <>
+          {androidDevices.length === 0 ? (
+            <div data-testid="domain-empty-android" style={emptyLineStyle}>
+              <span>{androidError || '未发现设备'}</span>
+            </div>
+          ) : androidDevices.map(d => (
+            <button
+              key={d.id}
+              type="button"
+              data-discovery-item={`android:${d.id}`}
+              onClick={() => onConnectAndroid(d)}
+              style={panelRowStyle}
+              title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
+            >
+              <RowIcon icon="smartphone" badge="android" />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}
+                </span>
+              </span>
+            </button>
+          ))}
+          <div style={{ display: 'flex', gap: 4, padding: '6px 12px 2px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="android-lan-scan"
+              onClick={() => void androidLanDiscovery()}
+              disabled={androidLanScanning}
+              style={{ ...miniBtnStyle, opacity: androidLanScanning ? 0.6 : 1 }}
+              title="显式扫描局域网 Android 设备"
+            >
+              {androidLanScanning ? <Loader size={11} /> : <Wifi size={11} />} 局域网扫描
+            </button>
+            <button type="button" onClick={onOpenAndroidPage} style={{ ...miniBtnStyle, border: 'none', background: 'transparent', color: 'var(--primary, #7FA8FF)' }}>
+              全部设备…
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 4, padding: '4px 12px 2px', alignItems: 'center' }}>
+            <input
+              type="text"
+              value={androidManualIp}
+              onChange={e => setAndroidManualIp(e.target.value)}
+              onKeyDown={e => { if (e.key === 'Enter' && androidManualIp.trim()) void androidManualConnect(); }}
+              placeholder="手动 IP:5555"
+              aria-label="手动 IP"
+              style={panelInputStyle}
+            />
+            <button
+              type="button"
+              data-testid="android-manual-connect"
+              onClick={() => void androidManualConnect()}
+              disabled={androidConnecting || !androidManualIp.trim()}
+              style={{ ...miniBtnStyle, opacity: androidConnecting || !androidManualIp.trim() ? 0.5 : 1 }}
+            >
+              {androidConnecting ? '...' : '连接'}
+            </button>
+          </div>
+        </>
+      );
+    }
+    if (selectedDomain === 'ir') {
+      const hasAny = irItems.length > 0 || irBoardItems.length > 0;
+      return (
+        <>
+          {!hasAny && (
+            <div data-testid="domain-empty-ir" style={emptyLineStyle}>
+              <span>未发现 IR 设备</span>
+            </div>
           )}
-        </section>
-
-        {/* ── 发现：5 个来源各自保留显式刷新/配对/信任 ──────────────── */}
-        <section data-lib-section="discovery" style={{ marginTop: 6, borderTop: '1px solid var(--border-hairline, #1C1F26)', paddingTop: 4 }}>
-          {/* 1. 本机串口 */}
-          <SectionHeader
-            id="discovery-serial"
-            title="发现 · 本机串口"
-            count={serialItems.length}
-            collapsed={isCollapsed('discovery-serial')}
-            onToggle={() => toggleSection('discovery-serial')}
-            action={
-              <button type="button" data-testid="discovery-refresh-serial" title="刷新串口" onClick={onRefreshSerial} style={refreshBtnStyle}>
-                <RefreshCw size={11} />
-              </button>
-            }
-          />
-          {!isCollapsed('discovery-serial') && (
-            serialItems.length === 0 ? (
-              <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>未检测到串口设备</div>
-            ) : serialItems.map(p => (
-              <button
-                key={p.path}
-                type="button"
-                data-discovery-item={`serial:${p.path}`}
-                onClick={() => onConnectSerial(p.path)}
-                style={discoveryRowStyle}
-                title={`${p.path} · 自动波特率`}
-              >
-                <Cable size={12} />
-                <span className="mono" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.path}</span>
-                <span style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{p.manufacturer || '自动'}</span>
-              </button>
-            ))
-          )}
-
-          {/* 2. Tailnet 节点（已配对 + 已发现；配对为显式动作） */}
-          <SectionHeader
-            id="discovery-tailnet"
-            title="发现 · Tailnet 节点"
-            count={pairedPeers.length + discoveredPeers.length}
-            collapsed={isCollapsed('discovery-tailnet')}
-            onToggle={() => toggleSection('discovery-tailnet')}
-            action={
-              <button type="button" data-testid="discovery-refresh-tailnet" title="发现 Tailscale 节点" onClick={() => void netRunDiscover()} disabled={netDiscovering} style={refreshBtnStyle}>
-                {netDiscovering ? <Loader size={11} /> : <RefreshCw size={11} />}
-              </button>
-            }
-          />
-          {!isCollapsed('discovery-tailnet') && (
-            <>
-              {pairedPeers.map((peer, idx) => {
-                const host = peer.ip || peer.dnsName || peer.hostname || '';
-                const label = peer.name || peer.dnsName || host;
-                return (
-                  <button
-                    key={`paired-${host || idx}`}
-                    type="button"
-                    data-discovery-item={`tailnet-paired:${host}`}
-                    onClick={() => onConnectNetSerial({ host, name: label, port: peer.port })}
-                    style={discoveryRowStyle}
-                    title={`已配对 · ${host}（点击连接）`}
-                  >
-                    <ShieldCheck size={12} style={{ color: 'var(--success, #5BC98B)' }} />
-                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-                    <span className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{host}</span>
-                  </button>
-                );
-              })}
-              {discoveredPeers.map((peer) => {
-                const host = peer.ips?.[0] || peer.hosts?.[0] || peer.dnsName || peer.hostname || '';
-                const label = peer.hostname || peer.dnsName || host;
-                const alreadyPaired = pairedPeers.some(p => (p.ip || p.dnsName || p.hostname) === host);
-                if (alreadyPaired) return null;
-                return (
-                  <div key={`cand-${peer.id || host}`} data-discovery-item={`tailnet-candidate:${host}`} style={{ ...discoveryRowStyle, cursor: 'default' }}>
-                    <Network size={12} />
-                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
-                    <button
-                      type="button"
-                      onClick={() => void netPairTarget({ host, name: label })}
-                      style={miniBtnStyle}
-                      title={`显式配对 ${host}`}
-                    >
-                      配对
-                    </button>
-                  </div>
-                );
-              })}
-              {pairedPeers.length === 0 && discoveredPeers.length === 0 && (
-                <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>
-                  {netDiscoverError || '尚未发现节点；可手动添加或刷新'}
-                </div>
-              )}
-              <button type="button" onClick={onOpenNetSerialPage} style={linkRowStyle}>
-                管理 / 手动添加 Tailnet 串口…
-              </button>
-            </>
-          )}
-
-          {/* 3. Android 设备 */}
-          <SectionHeader
-            id="discovery-android"
-            title="发现 · Android 设备"
-            count={androidDevices.length}
-            collapsed={isCollapsed('discovery-android')}
-            onToggle={() => toggleSection('discovery-android')}
-            action={
-              <button type="button" data-testid="discovery-refresh-android" title="刷新 Android 设备" onClick={() => void androidScan()} disabled={androidScanning} style={refreshBtnStyle}>
-                {androidScanning ? <Loader size={11} /> : <RefreshCw size={11} />}
-              </button>
-            }
-          />
-          {!isCollapsed('discovery-android') && (
-            <>
-              {androidDevices.length === 0 ? (
-                <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>
-                  {androidError || '未发现 Android 设备'}
-                </div>
-              ) : androidDevices.map(d => (
-                <button
-                  key={d.id}
-                  type="button"
-                  data-discovery-item={`android:${d.id}`}
-                  onClick={() => onConnectAndroid(d)}
-                  style={discoveryRowStyle}
-                  title={`${d.id}${d.model ? ' · ' + d.model : ''}（点击连接）`}
-                >
-                  <Smartphone size={12} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.model || d.id}</span>
-                  <span className="mono" style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{d.type === 'usb' ? 'USB' : (d.ip || 'WiFi')}</span>
-                </button>
-              ))}
-              <button type="button" onClick={onOpenAndroidPage} style={linkRowStyle}>打开 Android 设备页…</button>
-            </>
-          )}
-
-          {/* 4. IR 设备 */}
-          <SectionHeader
-            id="discovery-ir"
-            title="发现 · IR 设备"
-            count={irItems.length}
-            collapsed={isCollapsed('discovery-ir')}
-            onToggle={() => toggleSection('discovery-ir')}
-            action={
-              <button type="button" data-testid="discovery-refresh-ir" title="刷新 IR 设备" onClick={onRefreshIr} style={refreshBtnStyle}>
-                <RefreshCw size={11} />
-              </button>
-            }
-          />
-          {!isCollapsed('discovery-ir') && (
-            <>
-              {irItems.length === 0 ? (
-                <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无已配置 IR 设备</div>
-              ) : irItems.map(dev => (
-                <button
-                  key={dev.id}
-                  type="button"
-                  data-discovery-item={`ir:${dev.id}`}
-                  onClick={() => onOpenIrDevice(dev)}
-                  style={discoveryRowStyle}
-                  title={`${dev.name} · ${dev.connectionType}`}
-                >
-                  <Tv size={12} />
-                  <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
-                  <span style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{dev.connectionType}</span>
-                </button>
-              ))}
-              <div style={{ display: 'flex', gap: 6, padding: '2px 12px 4px' }}>
-                <button type="button" onClick={onOpenIrLibrary} style={{ ...miniBtnStyle, flex: 1 }}>IR 指令库</button>
-                <button type="button" onClick={onOpenIrPage} style={{ ...miniBtnStyle, flex: 1 }}>IR 页面（扫描）</button>
+          {irItems.map(dev => (
+            <button
+              key={dev.id}
+              type="button"
+              data-discovery-item={`ir:${dev.id}`}
+              onClick={() => onOpenIrDevice(dev)}
+              style={panelRowStyle}
+              title={`${dev.name} · ${dev.connectionType}`}
+            >
+              <RowIcon icon="tv" badge="ir" />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name}</span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>{dev.connectionType}</span>
+              </span>
+            </button>
+          ))}
+          {irBoardItems.map(b => (
+            <button
+              key={`board-${b.path}`}
+              type="button"
+              data-discovery-item={`ir-board:${b.path}`}
+              onClick={() => onOpenIrBoard?.(b.path)}
+              style={panelRowStyle}
+              title={`红外小板 · ${b.path}`}
+            >
+              <RowIcon icon="tv" badge="ir" />
+              <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>红外小板</span>
+                <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{b.path}</span>
+              </span>
+            </button>
+          ))}
+        </>
+      );
+    }
+    if (selectedDomain === 'device') {
+      return (
+        <>
+          {lanDevices.length === 0 ? (
+            <div data-testid="domain-empty-device" style={emptyLineStyle}>
+              <span>未发现设备</span>
+            </div>
+          ) : lanDevices.map(dev => {
+            const trusted = deviceCtx.trustedHosts.some(h => String(h).toLowerCase() === String(dev.host || '').toLowerCase());
+            return (
+              <div key={dev.key} data-discovery-item={`device:${dev.key}`} style={{ ...panelRowStyle, cursor: 'default' }}>
+                <RowIcon icon="monitor" badge="device" />
+                <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.name || dev.host}</span>
+                  <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{dev.host}:{dev.port}</span>
+                </span>
+                {trusted && <ShieldCheck size={11} style={{ color: 'var(--success, #5BC98B)', flexShrink: 0 }} />}
+                <button type="button" onClick={() => { onOpenDevicePage?.(); void deviceCtx.connect(dev); }} style={miniBtnStyle} title="打开设备会话">打开</button>
               </div>
-            </>
-          )}
+            );
+          })}
+        </>
+      );
+    }
+    return null;
+  };
 
-          {/* 5. 局域网设备（Device Agent；信任为显式动作） */}
-          <SectionHeader
-            id="discovery-device"
-            title="发现 · 局域网设备（Device Agent）"
-            count={lanDevices.length}
-            collapsed={isCollapsed('discovery-device')}
-            onToggle={() => toggleSection('discovery-device')}
-            action={
-              <button type="button" data-testid="discovery-refresh-device" title="刷新局域网发现" onClick={() => void deviceCtx.refreshDiscovery()} style={refreshBtnStyle}>
-                <RefreshCw size={11} />
-              </button>
-            }
-          />
-          {!isCollapsed('discovery-device') && (
-            <>
-              {lanDevices.length === 0 ? (
-                <div style={{ padding: '2px 14px 6px', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>未发现局域网设备</div>
-              ) : lanDevices.map(dev => {
-                const trusted = deviceCtx.trustedHosts.some(h => String(h).toLowerCase() === String(dev.host || '').toLowerCase());
-                return (
-                  <div key={dev.key} data-discovery-item={`device:${dev.key}`} style={{ ...discoveryRowStyle, cursor: 'default' }}>
-                    <HardDrive size={12} />
-                    <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${dev.host}:${dev.port}`}>{dev.name || dev.host}</span>
-                    {trusted && <ShieldCheck size={11} style={{ color: 'var(--success, #5BC98B)' }} />}
-                    <button type="button" onClick={() => { onOpenDevicePage?.(); void deviceCtx.connect(dev); }} style={miniBtnStyle} title="打开设备会话">打开</button>
-                  </div>
-                );
-              })}
-              <div style={{ display: 'flex', gap: 4, padding: '4px 12px 4px', alignItems: 'center' }}>
+  // ── Private tools fold (collapsed by default) ─────────────────────────────
+  const renderPrivateTools = () => {
+    if (selectedDomain === 'serial') {
+      const open = !!foldOpen['serial-presets'];
+      return (
+        <>
+          <FoldHeader id="serial-presets" label="预设指令" open={open} onToggle={() => toggleFold('serial-presets')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px' }} data-testid="serial-presets-panel">
+              <SerialPresetBar connId={activeSerialConnId} active={!!activeSerialConnId} layout="panel" />
+              {!activeSerialConnId && (
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', marginTop: 4 }}>打开串口会话后可发送</div>
+              )}
+            </div>
+          )}
+        </>
+      );
+    }
+    if (selectedDomain === 'android') {
+      const open = !!foldOpen['android-quickkeys'];
+      return (
+        <>
+          <FoldHeader id="android-quickkeys" label="端口转发 / 遥控键" open={open} onToggle={() => toggleFold('android-quickkeys')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px' }} data-testid="android-quickkeys-panel">
+              {activeAndroidTab?.deviceId ? (
+                <QuickKeys deviceId={activeAndroidTab.deviceId} execAdb={androidExecAdb} compact />
+              ) : (
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>连接设备后可用</div>
+              )}
+            </div>
+          )}
+        </>
+      );
+    }
+    if (selectedDomain === 'tailnet') {
+      const open = !!foldOpen['tailnet-manual'];
+      return (
+        <>
+          <FoldHeader id="tailnet-manual" label="配对与手动添加" open={open} onToggle={() => toggleFold('tailnet-manual')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px', display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="tailnet-tools-panel">
+              <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.5 }}>
+                配对策略：{netConfig?.requirePaired === false ? '允许未配对' : '需显式配对'}；仅读取本机 tailscale status。
+              </div>
+              <button type="button" onClick={onOpenNetSerialPage} style={miniBtnStyle}>管理 / 手动添加…</button>
+            </div>
+          )}
+        </>
+      );
+    }
+    if (selectedDomain === 'device') {
+      const open = !!foldOpen['device-trust'];
+      return (
+        <>
+          <FoldHeader id="device-trust" label="信任与 Token" open={open} onToggle={() => toggleFold('device-trust')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px', display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="device-tools-panel">
+              <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                 <input
                   value={trustHost}
                   onChange={(e) => setTrustHost(e.target.value)}
                   placeholder="主机 IP"
                   aria-label="信任设备主机"
-                  style={{
-                    flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
-                    borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
-                  }}
+                  style={panelInputStyle}
                 />
                 <input
                   value={trustPort}
                   onChange={(e) => setTrustPort(e.target.value)}
                   placeholder="9400"
                   aria-label="设备端口"
-                  style={{
-                    width: 46, height: 28, padding: '0 4px', fontSize: 11,
-                    borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
-                  }}
+                  style={{ ...panelInputStyle, width: 52, flex: '0 0 52px' }}
                 />
                 <button
                   type="button"
@@ -970,98 +969,411 @@ export function LibrarySidebar({
                   信任
                 </button>
               </div>
-              <div style={{ display: 'flex', gap: 4, padding: '0 12px 4px', alignItems: 'center' }}>
-                <input
-                  type="password"
-                  value={deviceCtx.token}
-                  onChange={(e) => deviceCtx.setToken(e.target.value)}
-                  placeholder="agent token（留空使用已保存）"
-                  aria-label="设备 Token"
-                  style={{
-                    flex: 1, minWidth: 0, height: 28, padding: '0 6px', fontSize: 11,
-                    borderRadius: 6, border: '1px solid var(--input-border, #2A2F39)',
-                    backgroundColor: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
-                  }}
-                />
+              <input
+                type="password"
+                value={deviceCtx.token}
+                onChange={(e) => deviceCtx.setToken(e.target.value)}
+                placeholder="agent token（留空使用已保存）"
+                aria-label="设备 Token"
+                style={panelInputStyle}
+              />
+              <div style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.5 }}>
+                Token 仅本次会话内存 / 系统密钥库保存；不写入配置与日志。
               </div>
-              <div style={{ padding: '0 12px 6px', fontSize: 10, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.5 }}>
-                Token 仅本次会话内存 / 系统密钥库保存；连接时通过 Authorization 头发送，不写入配置与日志。
-              </div>
-            </>
+            </div>
           )}
-        </section>
-      </div>
+        </>
+      );
+    }
+    if (selectedDomain === 'ir') {
+      const open = !!foldOpen['ir-quick'];
+      return (
+        <>
+          <FoldHeader id="ir-quick" label="当前设备命令 / 序列" open={open} onToggle={() => toggleFold('ir-quick')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px', display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="ir-tools-panel">
+              {!irDevice ? (
+                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>打开 IR 设备后可用</div>
+              ) : (
+                <>
+                  <div style={{ fontSize: 10.5, color: 'var(--text-secondary, #A6AAB3)' }}>当前设备：{irDevice.name}</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {irCommands.slice(0, 8).map(cmd => (
+                      <button
+                        key={cmd.id}
+                        type="button"
+                        data-ir-quick={cmd.id}
+                        disabled={irSending}
+                        onClick={() => void sendIrCommand(cmd, irDevice)}
+                        title={cmd.description || cmd.pattern || ''}
+                        style={chipStyle}
+                      >
+                        {cmd.name}
+                      </button>
+                    ))}
+                    {irSequences.slice(0, 4).map(seq => (
+                      <button
+                        key={seq.id}
+                        type="button"
+                        data-ir-seq={seq.id}
+                        disabled={irSending}
+                        onClick={() => void sendIrSequence(seq, irDevice)}
+                        title={`序列 · ${seq.steps.length} 步`}
+                        style={{ ...chipStyle, borderStyle: 'dashed' }}
+                      >
+                        ▶ {seq.name}
+                      </button>
+                    ))}
+                    {irCommands.length === 0 && irSequences.length === 0 && (
+                      <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>该设备暂无命令</span>
+                    )}
+                  </div>
+                  {irStatus && <div style={{ fontSize: 10, color: 'var(--text-tertiary, #7C818C)' }}>{irStatus}</div>}
+                  <div style={{ display: 'flex', gap: 4 }}>
+                    <button type="button" onClick={onOpenIrPage} style={miniBtnStyle}>遥控器…</button>
+                    <button type="button" onClick={onOpenIrLibrary} style={miniBtnStyle}>指令库…</button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </>
+      );
+    }
+    if (selectedDomain === 'ftp') {
+      const open = !!foldOpen['ftp-transfer'];
+      return (
+        <>
+          <FoldHeader id="ftp-transfer" label="传输队列" open={open} onToggle={() => toggleFold('ftp-transfer')} />
+          {open && (
+            <div style={{ padding: '4px 12px 8px', display: 'flex', flexDirection: 'column', gap: 6 }} data-testid="ftp-tools-panel">
+              <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>
+                {activeTransfers.length > 0 ? `进行中 ${activeTransfers.length} 个传输` : '暂无进行中的传输'}
+              </div>
+              <button type="button" onClick={onOpenFtpPage} style={miniBtnStyle}>打开传输队列…</button>
+            </div>
+          )}
+        </>
+      );
+    }
+    return null;
+  };
 
-      {/* Bottom tools */}
-      <div style={{
+  const fold = renderPrivateTools();
+  const hasFold = fold !== null && fold !== undefined && selectedDomain !== 'terminal';
+
+  // ── Rail (level 1) ───────────────────────────────────────────────────────
+  const rail = (
+    <div
+      data-testid="domain-rail"
+      role="navigation"
+      aria-label="功能域"
+      style={{
+        width: expanded ? 176 : 48,
+        minWidth: expanded ? 176 : 48,
+        maxWidth: expanded ? 176 : 48,
         flexShrink: 0,
-        borderTop: '1px solid var(--border, #262A33)',
-        padding: '6px 8px',
-        display: 'grid',
-        gridTemplateColumns: '1fr 1fr',
-        gap: 4,
-      }}>
-        {([
-          { id: 'presets', label: '预设', icon: <Play size={12} /> },
-          { id: 'logs', label: '日志会话', icon: <FileText size={12} /> },
-          { id: 'adb-bridge', label: 'ADB Bridge', icon: <Server size={12} /> },
-          { id: 'ir-library', label: 'IR 指令库', icon: <Tv size={12} /> },
-        ] as const).map(tool => (
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: expanded ? 'stretch' : 'center',
+        padding: expanded ? '8px 6px' : '8px 0',
+        gap: expanded ? 2 : 4,
+        backgroundColor: 'var(--bg-secondary, #131418)',
+        borderRight: expanded ? 'none' : '1px solid var(--border, #262A33)',
+        boxSizing: 'border-box',
+        minHeight: 0,
+        overflowY: 'auto',
+      }}
+    >
+      {DOMAINS.map((d) => {
+        const Icon = RAIL_ICONS[d.icon] || Terminal;
+        const active = d.id === selectedDomain;
+        if (!expanded) {
+          return (
+            <button
+              key={d.id}
+              type="button"
+              data-testid={`domain-rail-${d.id}`}
+              data-domain-id={d.id}
+              data-active={active ? 'true' : 'false'}
+              aria-label={d.label}
+              aria-pressed={active ? 'true' : 'false'}
+              title={d.label}
+              onClick={() => onSelectDomain(d.id)}
+              onMouseEnter={() => setHoveredDomain(d.id)}
+              onMouseLeave={() => setHoveredDomain(cur => (cur === d.id ? null : cur))}
+              style={{
+                position: 'relative',
+                width: 36,
+                height: 36,
+                padding: 0,
+                borderRadius: 8,
+                border: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                backgroundColor: active ? 'var(--primary-subtle, #7FA8FF1F)' : 'transparent',
+                color: active ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
+                boxShadow: active ? 'inset 2px 0 0 var(--primary, #7FA8FF)' : 'none',
+              }}
+            >
+              <Icon size={18} />
+              {hoveredDomain === d.id && (
+                <span
+                  role="tooltip"
+                  data-testid="domain-rail-tip"
+                  style={{
+                    position: 'absolute',
+                    left: 44,
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    padding: '4px 8px',
+                    borderRadius: 6,
+                    border: '1px solid var(--border-strong, #333843)',
+                    backgroundColor: 'var(--bg-elevated, #1D2026)',
+                    color: 'var(--text, #ECEDEF)',
+                    fontSize: 11.5,
+                    whiteSpace: 'nowrap',
+                    boxShadow: 'var(--shadow-md)',
+                    zIndex: 20,
+                    pointerEvents: 'none',
+                  }}
+                >
+                  {d.label}
+                </span>
+              )}
+            </button>
+          );
+        }
+        return (
           <button
-            key={tool.id}
+            key={d.id}
             type="button"
-            data-testid={`library-tool-${tool.id}`}
-            aria-pressed={activeTool === tool.id ? 'true' : 'false'}
-            onClick={() => onOpenTool(tool.id)}
+            data-testid={`domain-rail-${d.id}`}
+            data-domain-id={d.id}
+            data-active={active ? 'true' : 'false'}
+            aria-current={active ? 'page' : undefined}
+            title={d.label}
+            onClick={() => onSelectDomain(d.id)}
             style={{
-              height: 28,
-              display: 'inline-flex',
+              height: 36,
+              padding: '0 9px',
+              borderRadius: 7,
+              border: 'none',
+              display: 'flex',
               alignItems: 'center',
-              gap: 6,
-              padding: '0 8px',
-              borderRadius: 6,
-              border: '1px solid ' + (activeTool === tool.id ? 'var(--primary-border, #7FA8FF55)' : 'transparent'),
-              backgroundColor: activeTool === tool.id ? 'var(--primary-subtle, #7FA8FF1F)' : 'transparent',
-              color: activeTool === tool.id ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
-              fontSize: 11,
+              gap: 10,
               cursor: 'pointer',
+              flexShrink: 0,
+              backgroundColor: active ? 'var(--primary-subtle, #7FA8FF1F)' : 'transparent',
+              color: active ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
+              boxShadow: active ? 'inset 2px 0 0 var(--primary, #7FA8FF)' : 'none',
+              fontSize: 12.5,
+              fontWeight: active ? 500 : 400,
+              textAlign: 'left',
+              boxSizing: 'border-box',
             }}
           >
-            {tool.icon} {tool.label}
+            <Icon size={17} style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.label}</span>
           </button>
-        ))}
-        <button
-          type="button"
-          data-testid="library-tool-settings"
-          onClick={() => onOpenTool('settings')}
-          style={{
-            gridColumn: '1 / -1',
-            height: 28,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '0 8px',
-            borderRadius: 6,
-            border: 'none',
-            background: 'transparent',
-            color: 'var(--text-secondary, #A6AAB3)',
-            fontSize: 11,
-            cursor: 'pointer',
-          }}
-        >
-          <Settings size={12} /> 设置
-        </button>
+        );
+      })}
+    </div>
+  );
+
+  // ── Detail panel (level 2) ────────────────────────────────────────────────
+  const DomainIcon = RAIL_ICONS[domainDef.icon] || Terminal;
+  const showRefresh = domainDef.hasDiscovery;
+  const headerAction = showRefresh ? (
+    <button
+      type="button"
+      data-testid={`discovery-refresh-${selectedDomain}`}
+      aria-label={domainDef.refreshLabel}
+      title={domainDef.refreshLabel}
+      onClick={() => {
+        if (selectedDomain === 'serial') onRefreshSerial();
+        else if (selectedDomain === 'tailnet') void netRunDiscover();
+        else if (selectedDomain === 'android') void androidScan();
+        else if (selectedDomain === 'ir') { onRefreshIr(); void loadIrBoards(); }
+        else if (selectedDomain === 'device') void deviceCtx.refreshDiscovery();
+      }}
+      disabled={(selectedDomain === 'tailnet' && netDiscovering) || (selectedDomain === 'android' && androidScanning)}
+      style={refreshBtnStyle}
+    >
+      {(selectedDomain === 'tailnet' && netDiscovering) || (selectedDomain === 'android' && androidScanning)
+        ? <Loader size={12} />
+        : <RefreshCw size={12} />}
+    </button>
+  ) : (
+    <button
+      type="button"
+      data-testid={selectedDomain === 'ftp' ? 'domain-new-ftp' : 'domain-new-connection'}
+      aria-label={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
+      title={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
+      onClick={() => { if (selectedDomain === 'ftp') onNewFtp?.(); else onNewConnection(); }}
+      style={headerAddBtnStyle}
+    >
+      <Plus size={14} />
+    </button>
+  );
+
+  const panel = expanded ? (
+    <div
+      data-testid="domain-panel"
+      data-domain-panel={selectedDomain}
+      style={{
+        width: 240,
+        minWidth: 240,
+        maxWidth: 240,
+        flexShrink: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        backgroundColor: 'var(--bg-secondary, #131418)',
+        borderRight: '1px solid var(--border, #262A33)',
+        boxSizing: 'border-box',
+        minHeight: 0,
+        overflow: 'hidden',
+      }}
+    >
+      {/* Domain header */}
+      <div
+        data-testid="domain-panel-header"
+        style={{
+          height: 44,
+          minHeight: 44,
+          padding: '0 12px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          borderBottom: '1px solid var(--border, #262A33)',
+          flexShrink: 0,
+          fontSize: 13,
+          fontWeight: 600,
+          color: 'var(--text, #ECEDEF)',
+        }}
+      >
+        <DomainIcon size={16} style={{ flexShrink: 0 }} />
+        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{domainDef.label}</span>
+        <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 2 }}>{headerAction}</span>
       </div>
+
+      {/* Sections (max 3) */}
+      <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingBottom: 8 }}>
+        {domainDef.hasDiscovery && (
+          <PanelSection
+            id="discovery"
+            title="自动发现"
+            count={
+              selectedDomain === 'serial' ? serialItems.length
+                : selectedDomain === 'tailnet' ? pairedPeers.length + discoveredPeers.length
+                  : selectedDomain === 'android' ? androidDevices.length
+                    : selectedDomain === 'ir' ? irItems.length + irBoardItems.length
+                      : lanDevices.length
+            }
+          >
+            {renderDiscovery()}
+          </PanelSection>
+        )}
+
+        <PanelSection id="saved" title="已保存 / 最近" count={savedRows.length + extraSessions.length}>
+          {savedRows.length === 0 && extraSessions.length === 0 ? (
+            <div style={emptyLineStyle}>暂无已保存</div>
+          ) : (
+            <>
+              {savedRows.map(row => renderConnectionRow(row, 'saved'))}
+              {extraSessions.map(renderSessionRow)}
+            </>
+          )}
+        </PanelSection>
+
+        {selectedDomain === 'terminal' && (
+          <PanelSection id="local-shell" title="本地 Shell">
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: '4px 12px 8px' }}>
+              {shellOptions.map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`local-shell-${opt.id}`}
+                  onClick={() => onOpenLocalShell?.(opt)}
+                  style={miniBtnStyle}
+                  title={`一键打开 ${opt.label}`}
+                >
+                  <Terminal size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </PanelSection>
+        )}
+
+        {hasFold && (
+          <div data-domain-section="tools" style={{ borderTop: '1px solid var(--border-light, #1C1F26)', marginTop: 6, paddingTop: 2 }}>
+            {fold}
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  return (
+    <aside
+      data-testid="library-sidebar"
+      data-sidebar-mode={mode}
+      data-domain={selectedDomain}
+      style={{
+        display: 'flex',
+        flexDirection: 'row',
+        flexShrink: 0,
+        minHeight: 0,
+        height: '100%',
+        ...(overlay ? {
+          position: 'absolute' as const,
+          top: 0,
+          bottom: 0,
+          left: 0,
+          zIndex: 30,
+          boxShadow: 'var(--shadow-md)',
+        } : null),
+      }}
+    >
+      {rail}
+      {panel}
     </aside>
   );
 }
 
-// Small helpers to keep styles consistent across rows/buttons.
-const railBtnStyle: React.CSSProperties = {
-  width: 36, height: 36, padding: 0, borderRadius: 8, border: 'none', background: 'transparent',
-  color: 'var(--text-secondary, #A6AAB3)', display: 'inline-flex', alignItems: 'center',
-  justifyContent: 'center', cursor: 'pointer',
-};
+function FoldHeader({ id, label, open, onToggle }: { id: string; label: string; open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid={`domain-fold-${id}`}
+      aria-expanded={open ? 'true' : 'false'}
+      onClick={onToggle}
+      style={{
+        width: '100%',
+        minHeight: 28,
+        padding: '8px 12px 4px',
+        border: 'none',
+        background: 'transparent',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 5,
+        fontSize: 11,
+        color: 'var(--text-tertiary, #7C818C)',
+        cursor: 'pointer',
+        textAlign: 'left',
+      }}
+    >
+      {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
+    </button>
+  );
+}
+
+const headerAddBtnStyle: React.CSSProperties = { width: 28, height: 28, padding: 0, borderRadius: 6, border: '1px solid var(--border, #262A33)', background: 'var(--surface, #17191E)', color: 'var(--text-secondary, #A6AAB3)', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' };
 
 const refreshBtnStyle: React.CSSProperties = {
   width: 28, height: 28, padding: 0, border: 'none', borderRadius: 6, background: 'transparent',
@@ -1069,37 +1381,19 @@ const refreshBtnStyle: React.CSSProperties = {
   justifyContent: 'center', cursor: 'pointer', flexShrink: 0,
 };
 
-const discoveryRowStyle: React.CSSProperties = {
-  width: 'calc(100% - 12px)',
-  minHeight: 30,
-  margin: '1px 6px',
-  padding: '4px 8px',
-  display: 'flex',
-  alignItems: 'center',
-  gap: 8,
+const inlineRefreshStyle: React.CSSProperties = {
+  width: 28,
+  height: 28,
+  padding: 0,
+  border: 'none',
   borderRadius: 6,
-  border: 'none',
   background: 'transparent',
-  color: 'var(--text, #ECEDEF)',
-  fontSize: 11.5,
-  textAlign: 'left',
-  cursor: 'pointer',
-  boxSizing: 'border-box',
-};
-
-const linkRowStyle: React.CSSProperties = {
-  width: 'calc(100% - 16px)',
-  minHeight: 28,
-  margin: '2px 8px 4px',
-  padding: '4px 6px',
-  display: 'flex',
+  color: 'var(--text-tertiary, #7C818C)',
+  display: 'inline-flex',
   alignItems: 'center',
-  border: 'none',
-  background: 'transparent',
-  color: 'var(--primary, #7FA8FF)',
-  fontSize: 11,
-  textAlign: 'left',
+  justifyContent: 'center',
   cursor: 'pointer',
+  flexShrink: 0,
 };
 
 const miniBtnStyle: React.CSSProperties = {
@@ -1112,6 +1406,58 @@ const miniBtnStyle: React.CSSProperties = {
   fontSize: 10.5,
   cursor: 'pointer',
   flexShrink: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 4,
+};
+
+const chipStyle: React.CSSProperties = {
+  height: 24,
+  padding: '0 8px',
+  borderRadius: 6,
+  border: '1px solid var(--border, #262A33)',
+  backgroundColor: 'var(--surface, #17191E)',
+  color: 'var(--text, #ECEDEF)',
+  fontSize: 11,
+  cursor: 'pointer',
+  fontFamily: 'var(--font-mono, monospace)',
+};
+
+const emptyLineStyle: React.CSSProperties = {
+  padding: '4px 14px 8px',
+  fontSize: 11,
+  color: 'var(--text-tertiary, #7C818C)',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 6,
+  minHeight: 28,
+};
+
+const linkRowStyle: React.CSSProperties = {
+  width: 'calc(100% - 16px)',
+  minHeight: 24,
+  margin: '2px 8px 4px',
+  padding: '4px 6px',
+  display: 'flex',
+  alignItems: 'center',
+  border: 'none',
+  background: 'transparent',
+  color: 'var(--primary, #7FA8FF)',
+  fontSize: 11,
+  textAlign: 'left',
+  cursor: 'pointer',
+};
+
+const panelInputStyle: React.CSSProperties = {
+  flex: 1,
+  minWidth: 0,
+  height: 28,
+  padding: '0 6px',
+  fontSize: 11,
+  borderRadius: 6,
+  border: '1px solid var(--input-border, #2A2F39)',
+  backgroundColor: 'var(--input, #121418)',
+  color: 'var(--text, #ECEDEF)',
 };
 
 const menuItemStyle: React.CSSProperties = {

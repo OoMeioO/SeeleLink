@@ -25,11 +25,13 @@ interface QuickKeysProps {
   execAdb: (args: string[]) => Promise<string>;
   /** Called after any key event so the parent can refresh the screenshot. */
   onKey?: () => void;
+  /** v4.3: stack sections vertically for the 240px Android domain panel. */
+  compact?: boolean;
 }
 
 interface FwdRule { kind: 'forward' | 'reverse'; local: string; remote: string }
 
-export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey }) => {
+export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey, compact = false }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
 
@@ -141,16 +143,16 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey }
       onChange={(e) => setV(e.target.value.replace(/\D/g, ''))}
       placeholder="port"
       style={{
-        width: 56, padding: '4px 6px', background: colors.surface,
+        width: compact ? 48 : 56, padding: '4px 6px', background: colors.surface,
         border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text, fontSize: 11,
       }}
     />
   );
 
   return (
-    <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+    <div style={{ display: 'flex', flexDirection: compact ? 'column' : 'row', gap: compact ? 12 : 20, alignItems: 'flex-start', flexWrap: 'wrap' }}>
       {/* ── Port Forward ── */}
-      <div style={{ minWidth: 260 }}>
+      <div style={{ minWidth: compact ? 0 : 260, width: compact ? '100%' : undefined }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: colors.textSecondary, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
           <ArrowLeftRight size={12} style={{ verticalAlign: 'middle' }} /> 端口转发
         </div>
@@ -213,7 +215,7 @@ export const QuickKeys: React.FC<QuickKeysProps> = ({ deviceId, execAdb, onKey }
       </div>
 
       {/* ── Remote Keys ── */}
-      <div style={{ flex: 1, minWidth: 300 }}>
+      <div style={{ flex: 1, minWidth: compact ? 0 : 300, width: compact ? '100%' : undefined }}>
         <div style={{ fontSize: 11, fontWeight: 600, color: colors.textSecondary, marginBottom: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
           <TerminalIcon size={12} style={{ verticalAlign: 'middle' }} /> HDMI 遥控按键
         </div>

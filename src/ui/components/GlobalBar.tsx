@@ -1,212 +1,65 @@
 /**
- * GlobalBar — Omni global bar (N1)
+ * GlobalBar — Omni global bar (v4.3)
  *
- * [≡ 侧栏] [视图名] [Omnibar 520px] [布局切换] [服务胶囊 D14] [ADB 胶囊]
- * [+ 新建连接] [主题] [设置]
+ * Only 5 controls remain: [≡ sidebar toggle] [view name → home]
+ * [Omnibar ⌘K] [+ 新建] [设置齿轮]. Layout switch, theme button, service
+ * capsule and ADB capsule moved out of the top bar (Settings → 外观 / 集成,
+ * Android domain).
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  PanelLeft, Search, Plus, Settings, Palette, Wifi, Server,
-} from 'lucide-react';
-import { useTheme } from '../themes';
+import React from 'react';
+import { PanelLeft, Search, Plus, Settings } from 'lucide-react';
 import { getUiMetrics } from '../platform';
-import type { LayoutPreset, AdbDeviceStatus } from '../types';
-import { useAndroidStore } from '../store/androidStore';
-import {
-  formatAdbCapsule,
-  formatServiceCapsule,
-  omnibarShortcutLabel,
-  visibleServiceCapsules,
-  type ServiceCapsuleItem,
-} from './globalBarModel';
+import type { SidebarMode } from '../store/uiStore';
+import { omnibarShortcutLabel } from './globalBarModel';
 
 export interface GlobalBarProps {
   viewName: string;
-  sidebarCollapsed: boolean;
+  onGoHome: () => void;
+  sidebarMode: SidebarMode;
   onToggleSidebar: () => void;
   onOpenPalette: () => void;
   onNewConnection: () => void;
+  /** Hidden on the Settings view (avoid an unrelated primary button there). */
+  showNewConnection?: boolean;
   onOpenSettings: () => void;
-  layoutPreset: LayoutPreset;
-  onSwitchLayout: (preset: LayoutPreset) => void;
-  themeName?: string;
-  onOpenThemeGallery?: () => void;
   platform?: string;
-  /** D14 service capsule placeholder data (hidden when none enabled). */
-  services?: ServiceCapsuleItem[];
-  onOpenIntegrations?: () => void;
-  onOpenAndroid?: () => void;
+  /** Narrow window (<960px): Omnibar shrinks to a search icon but stays visible. */
+  compact?: boolean;
 }
 
-function AdbCapsule({ onOpenAndroid }: { onOpenAndroid?: () => void }) {
-  const [devices, setDevices] = useState<AdbDeviceStatus[]>([]);
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement>(null);
+const SIDEBAR_TITLE: Record<SidebarMode, string> = {
+  expanded: '折叠侧栏（⌘B）',
+  icons: '隐藏侧栏（⌘B）',
+  hidden: '展开侧栏（⌘B）',
+};
 
-  useEffect(() => {
-    let mounted = true;
-    const apply = (d: AdbDeviceStatus[]) => {
-      if (!mounted) return;
-      setDevices(Array.isArray(d) ? d : []);
-      try { useAndroidStore.getState().syncAdbDevices(d || []); } catch { /* ignore */ }
-    };
-    (window.electronAPI as any)?.adbGetStatus?.().then(apply).catch(() => {});
-    const unsub = (window.electronAPI as any)?.onAdbStatusChanged?.(apply);
-    return () => {
-      mounted = false;
-      if (typeof unsub === 'function') unsub();
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [open]);
-
-  const summary = formatAdbCapsule(devices);
-  const dotClass = summary.tone === 'ok' ? 'status-dot status-dot--ok' : summary.tone === 'warn' ? 'status-dot status-dot--warn' : 'status-dot status-dot--idle';
-
-  return (
-    <div ref={wrapRef} style={{ position: 'relative' }}>
-      <button
-        type="button"
-        data-testid="adb-capsule"
-        aria-haspopup="true"
-        aria-expanded={open ? 'true' : 'false'}
-        onClick={() => setOpen((v) => !v)}
-        title="ADB 设备状态"
-        style={{
-          height: 28,
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '0 10px',
-          borderRadius: 999,
-          border: '1px solid var(--border, #262A33)',
-          backgroundColor: 'var(--surface, #17191E)',
-          color: summary.tone === 'ok' ? 'var(--success, #5BC98B)' : 'var(--text-secondary, #A6AAB3)',
-          fontSize: 11,
-          cursor: 'pointer',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <Wifi size={12} />
-        <span className={dotClass} />
-        <span>{summary.label}</span>
-      </button>
-      {open && (
-        <div
-          data-testid="adb-popover"
-          role="dialog"
-          aria-label="ADB 设备列表"
-          style={{
-            position: 'absolute',
-            top: 'calc(100% + 6px)',
-            right: 0,
-            minWidth: 240,
-            maxHeight: 280,
-            overflowY: 'auto',
-            padding: 8,
-            borderRadius: 'var(--radius-md, 8px)',
-            border: '1px solid var(--border-strong, #333843)',
-            backgroundColor: 'var(--bg-elevated, #1D2026)',
-            boxShadow: 'var(--shadow-md)',
-            zIndex: 50,
-          }}
-        >
-          <div style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--text-tertiary, #7C818C)', padding: '2px 6px 6px' }}>
-            ADB 设备（{summary.total}）
-          </div>
-          {devices.length === 0 ? (
-            <div style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', padding: '4px 6px' }}>未发现 ADB 设备</div>
-          ) : devices.map((d) => (
-            <div key={d.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 6px', fontSize: 11, color: 'var(--text, #ECEDEF)' }}>
-              <span className={d.state === 'device' ? 'status-dot status-dot--ok' : 'status-dot status-dot--warn'} />
-              <span className="mono" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.id}</span>
-              <span style={{ color: 'var(--text-tertiary, #7C818C)' }}>{d.state === 'device' ? '在线' : d.state}</span>
-            </div>
-          ))}
-          {onOpenAndroid && (
-            <button
-              type="button"
-              onClick={() => { setOpen(false); onOpenAndroid(); }}
-              style={{
-                marginTop: 6,
-                width: '100%',
-                height: 28,
-                borderRadius: 6,
-                border: '1px solid var(--border, #262A33)',
-                backgroundColor: 'var(--surface, #17191E)',
-                color: 'var(--text, #ECEDEF)',
-                fontSize: 11,
-                cursor: 'pointer',
-              }}
-            >
-              打开 Android 设备页
-            </button>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
+const SIDEBAR_LABEL: Record<SidebarMode, string> = {
+  expanded: '折叠侧栏',
+  icons: '隐藏侧栏',
+  hidden: '展开侧栏',
+};
 
 export function GlobalBar({
   viewName,
-  sidebarCollapsed,
+  onGoHome,
+  sidebarMode,
   onToggleSidebar,
   onOpenPalette,
   onNewConnection,
+  showNewConnection = true,
   onOpenSettings,
-  layoutPreset,
-  onSwitchLayout,
-  themeName,
-  onOpenThemeGallery,
   platform,
-  services,
-  onOpenIntegrations,
-  onOpenAndroid,
+  compact = false,
 }: GlobalBarProps) {
-  const { theme } = useTheme();
-  const colors = theme.colors;
   const ui = getUiMetrics(platform);
-  const servicesText = formatServiceCapsule(services);
-  const showServices = visibleServiceCapsules(services).length > 0;
-
-  const layoutBtn = (preset: LayoutPreset, label: string) => {
-    const active = layoutPreset === preset;
-    return (
-      <button
-        type="button"
-        key={preset}
-        data-testid={`layout-switch-${preset}`}
-        aria-pressed={active ? 'true' : 'false'}
-        onClick={() => onSwitchLayout(preset)}
-        style={{
-          height: 24,
-          padding: '0 8px',
-          borderRadius: 6,
-          border: '1px solid ' + (active ? 'var(--primary-border, #7FA8FF55)' : 'transparent'),
-          backgroundColor: active ? 'var(--primary-subtle, #7FA8FF1F)' : 'transparent',
-          color: active ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
-          fontSize: 11,
-          fontWeight: active ? 600 : 400,
-          cursor: 'pointer',
-        }}
-      >
-        {label}
-      </button>
-    );
-  };
+  const sidebarTitle = SIDEBAR_TITLE[sidebarMode] || SIDEBAR_TITLE.expanded;
+  const sidebarLabel = SIDEBAR_LABEL[sidebarMode] || SIDEBAR_LABEL.expanded;
 
   return (
     <div
       data-testid="global-bar"
       data-omni-global-bar="1"
+      data-sidebar-mode={sidebarMode}
       style={{
         height: ui.globalBarHeight,
         minHeight: ui.globalBarHeight,
@@ -220,11 +73,13 @@ export function GlobalBar({
         flexShrink: 0,
       }}
     >
+      {/* 1. Sidebar toggle (the only visible sidebar toggle, + ⌘B) */}
       <button
         type="button"
         data-testid="global-sidebar-toggle"
-        aria-label={sidebarCollapsed ? '展开侧栏' : '折叠侧栏'}
-        title={sidebarCollapsed ? '展开侧栏（⌘B）' : '折叠侧栏（⌘B）'}
+        aria-label={sidebarLabel}
+        aria-pressed={sidebarMode === 'hidden' ? 'true' : 'false'}
+        title={sidebarTitle}
         onClick={onToggleSidebar}
         style={{
           width: 28,
@@ -235,7 +90,7 @@ export function GlobalBar({
           borderRadius: 6,
           border: 'none',
           background: 'transparent',
-          color: sidebarCollapsed ? 'var(--text, #ECEDEF)' : 'var(--text-secondary, #A6AAB3)',
+          color: sidebarMode === 'hidden' ? 'var(--text-secondary, #A6AAB3)' : 'var(--text, #ECEDEF)',
           cursor: 'pointer',
           flexShrink: 0,
         }}
@@ -243,19 +98,59 @@ export function GlobalBar({
         <PanelLeft size={16} />
       </button>
 
-      <span style={{
-        fontSize: 12.5,
-        fontWeight: 600,
-        color: 'var(--text, #ECEDEF)',
-        maxWidth: 140,
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-        flexShrink: 0,
-      }}>
+      {/* 2. Current view name — clicking returns to Home */}
+      <button
+        type="button"
+        data-testid="global-view-name"
+        onClick={onGoHome}
+        title="返回首页"
+        style={{
+          height: 28,
+          maxWidth: 180,
+          padding: '0 6px',
+          display: 'inline-flex',
+          alignItems: 'center',
+          borderRadius: 6,
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--text, #ECEDEF)',
+          fontSize: 12.5,
+          fontWeight: 600,
+          cursor: 'pointer',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          flexShrink: 0,
+        }}
+      >
         {viewName}
-      </span>
+      </button>
 
+      {/* 3. Omnibar (⌘K) — narrow windows shrink it to a search icon (still visible) */}
+      {compact ? (
+        <button
+          type="button"
+          data-testid="omnibar"
+          onClick={onOpenPalette}
+          aria-label="搜索连接、主机、串口或输入命令"
+          title={`搜索或输入命令（${omnibarShortcutLabel(platform)}）`}
+          style={{
+            width: 28,
+            height: 28,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: 6,
+            border: '1px solid var(--border, #262A33)',
+            background: 'var(--input, #121418)',
+            color: 'var(--text-tertiary, #7C818C)',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+        >
+          <Search size={15} />
+        </button>
+      ) : (
       <div style={{
         flex: '1 1 520px',
         maxWidth: 520,
@@ -308,108 +203,39 @@ export function GlobalBar({
           {omnibarShortcutLabel(platform)}
         </kbd>
       </div>
+      )}
 
       <div style={{ flex: 1 }} />
 
-      <div
-        role="group"
-        aria-label="布局预设"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 2,
-          padding: 2,
-          borderRadius: 8,
-          border: '1px solid var(--border, #262A33)',
-          backgroundColor: 'var(--bg, #0E0F12)',
-          flexShrink: 0,
-        }}
-      >
-        {layoutBtn('omni', 'Omni')}
-        {layoutBtn('classic', '经典')}
-      </div>
-
-      {showServices && (
+      {/* 4. New connection (the only visible new-connection entry, + ⌘N) */}
+      {showNewConnection && (
         <button
           type="button"
-          data-testid="service-capsule"
-          onClick={onOpenIntegrations || onOpenSettings}
-          title="集成服务（Control API / MCP / WebBridge）"
-          style={{
-            height: 28,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '0 10px',
-            borderRadius: 999,
-            border: '1px solid var(--border, #262A33)',
-            backgroundColor: 'var(--surface, #17191E)',
-            color: 'var(--text-secondary, #A6AAB3)',
-            fontSize: 11,
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-        >
-          <Server size={12} />
-          {servicesText}
-        </button>
-      )}
-
-      <AdbCapsule onOpenAndroid={onOpenAndroid} />
-
-      <button
-        type="button"
-        data-testid="global-new-connection"
-        onClick={onNewConnection}
-        style={{
-          height: ui.controlHeight,
-          padding: '0 12px',
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 6,
-          borderRadius: 'var(--radius-sm, 6px)',
-          border: '1px solid transparent',
-          backgroundColor: 'var(--primary, #7FA8FF)',
-          color: 'var(--on-primary, #0B1020)',
-          fontSize: 12,
-          fontWeight: 500,
-          cursor: 'pointer',
-          flexShrink: 0,
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <Plus size={14} /> 新建连接
-      </button>
-
-      {onOpenThemeGallery && (
-        <button
-          type="button"
-          data-testid="global-theme-button"
-          onClick={onOpenThemeGallery}
-          title={`主题：${themeName || '默认'}`}
+          data-testid="global-new-connection"
+          onClick={onNewConnection}
+          title="新建连接（⌘N）"
           style={{
             height: ui.controlHeight,
-            maxWidth: 140,
-            padding: '0 10px',
+            padding: '0 12px',
             display: 'inline-flex',
             alignItems: 'center',
             gap: 6,
             borderRadius: 'var(--radius-sm, 6px)',
-            border: '1px solid var(--border, #262A33)',
-            backgroundColor: 'var(--surface, #17191E)',
-            color: 'var(--text-secondary, #A6AAB3)',
-            fontSize: 11,
+            border: '1px solid transparent',
+            backgroundColor: 'var(--primary, #7FA8FF)',
+            color: 'var(--on-primary, #0B1020)',
+            fontSize: 12,
+            fontWeight: 500,
             cursor: 'pointer',
             flexShrink: 0,
+            whiteSpace: 'nowrap',
           }}
         >
-          <Palette size={13} />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {themeName || '默认'}
-          </span>
+          <Plus size={14} /> 新建
         </button>
       )}
 
+      {/* 5. Settings gear (the only visible settings entry, + ⌘,) */}
       <button
         type="button"
         data-testid="global-settings-button"
@@ -425,7 +251,7 @@ export function GlobalBar({
           borderRadius: 6,
           border: 'none',
           background: 'transparent',
-          color: colors.textSecondary || 'var(--text-secondary, #A6AAB3)',
+          color: 'var(--text-secondary, #A6AAB3)',
           cursor: 'pointer',
           flexShrink: 0,
         }}

@@ -31,6 +31,7 @@ export interface SessionAreaProps {
   onToggleFollow?: () => void;
   onDisconnectPane?: (key: string) => void;
   onReconnectPane?: (key: string) => void;
+  onOpenIrLibrary?: () => void;
   style?: React.CSSProperties;
   children?: React.ReactNode;
 }
@@ -49,6 +50,7 @@ export function SessionArea({
   onToggleFollow,
   onDisconnectPane,
   onReconnectPane,
+  onOpenIrLibrary,
   style,
   children,
 }: SessionAreaProps) {
@@ -104,6 +106,7 @@ export function SessionArea({
               onToggleFollow={pane.kind === 'ssh' ? onToggleFollow : undefined}
               onDisconnect={() => onDisconnectPane?.(pane.key)}
               onReconnect={() => onReconnectPane?.(pane.key)}
+              onOpenIrLibrary={pane.kind === 'ir' ? onOpenIrLibrary : undefined}
             />
           </div>
         ))}

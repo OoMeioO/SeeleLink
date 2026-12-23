@@ -22,6 +22,9 @@ import {
 } from './uiPrefs';
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'seelelink-sidebar-collapsed';
+export const SIDEBAR_MODE_STORAGE_KEY = 'seelelink-sidebar-mode';
+/** v4.3 three-state left sidebar: expanded (names + panel) / icons (48px rail) / hidden. */
+export type SidebarMode = 'expanded' | 'icons' | 'hidden';
 export const INSPECTOR_OPEN_STORAGE_KEY = 'seelelink-inspector-open';
 export const RECENT_CONNECTIONS_STORAGE_KEY = 'seelelink-recent-connections';
 export const SPLIT_LAYOUT_STORAGE_KEY = 'seelelink-split-layout';
@@ -71,6 +74,26 @@ function writeRecentConnections(ids: string[]): void {
   }
 }
 
+function readSidebarMode(): SidebarMode {
+  try {
+    if (typeof localStorage === 'undefined') return 'expanded';
+    const raw = localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
+    if (raw === 'expanded' || raw === 'icons' || raw === 'hidden') return raw;
+    // Migrate the legacy boolean collapse preference.
+    return readStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, false) ? 'hidden' : 'expanded';
+  } catch {
+    return 'expanded';
+  }
+}
+
+function writeSidebarMode(mode: SidebarMode): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, mode);
+  } catch { /* ignore */ }
+  writeStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, mode === 'hidden');
+}
+
 function readSplitLayout(): string[] | null {
   try {
     if (typeof localStorage === 'undefined') return null;
@@ -105,8 +128,10 @@ export interface UiState {
   shortcutsOpen: boolean;
   /** Inspector panel state (placeholder in N0; consumed in N1/N2). */
   inspectorOpen: boolean;
-  /** Sidebar collapse state (placeholder in N0; consumed in N1). */
+  /** Sidebar collapse state (legacy boolean; true when sidebarMode === 'hidden'). */
   sidebarCollapsed: boolean;
+  /** v4.3 three-state sidebar mode (expanded / icons / hidden). */
+  sidebarMode: SidebarMode;
   /** Layout preset (omni default / classic fallback). */
   layoutPreset: LayoutPreset;
   /** Recently opened connection ids, most recent first. */
@@ -130,6 +155,9 @@ export interface UiState {
   toggleInspector: () => boolean;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
+  setSidebarMode: (mode: SidebarMode) => void;
+  /** Cycle expanded → icons → hidden → expanded (global bar [≡] / ⌘B). */
+  cycleSidebarMode: () => SidebarMode;
   /** Update layout preset state + localStorage (config.yaml sync is done by App). */
   setLayoutPreset: (preset: LayoutPreset | string) => LayoutPreset;
   /** Update layout preset state without writing localStorage (e.g. hydration). */
@@ -142,7 +170,8 @@ export const useUiStore = create<UiState>((set, get) => ({
   paletteOpen: false,
   shortcutsOpen: false,
   inspectorOpen: readStoredBool(INSPECTOR_OPEN_STORAGE_KEY, true),
-  sidebarCollapsed: readStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, false),
+  sidebarCollapsed: readSidebarMode() === 'hidden',
+  sidebarMode: readSidebarMode(),
   layoutPreset: getLayoutPreset(),
   recentConnectionIds: readRecentConnections(),
   activeView: 'home',
@@ -190,13 +219,26 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   setSidebarCollapsed: (collapsed) => {
-    writeStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed);
-    set({ sidebarCollapsed: collapsed });
+    const mode: SidebarMode = collapsed ? 'hidden' : 'expanded';
+    writeSidebarMode(mode);
+    set({ sidebarCollapsed: collapsed, sidebarMode: mode });
   },
   toggleSidebar: () => {
     const next = !get().sidebarCollapsed;
-    writeStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, next);
-    set({ sidebarCollapsed: next });
+    const mode: SidebarMode = next ? 'hidden' : 'expanded';
+    writeSidebarMode(mode);
+    set({ sidebarCollapsed: next, sidebarMode: mode });
+  },
+  setSidebarMode: (mode) => {
+    writeSidebarMode(mode);
+    set({ sidebarMode: mode, sidebarCollapsed: mode === 'hidden' });
+  },
+  cycleSidebarMode: () => {
+    const cur = get().sidebarMode;
+    const next: SidebarMode = cur === 'expanded' ? 'icons' : cur === 'icons' ? 'hidden' : 'expanded';
+    writeSidebarMode(next);
+    set({ sidebarMode: next, sidebarCollapsed: next === 'hidden' });
+    return next;
   },
 
   setLayoutPreset: (preset) => {
@@ -229,6 +271,7 @@ export function resetUiStoreForTests(): void {
     shortcutsOpen: false,
     inspectorOpen: true,
     sidebarCollapsed: false,
+    sidebarMode: 'expanded',
     layoutPreset: 'omni',
     recentConnectionIds: [],
     activeView: 'home',

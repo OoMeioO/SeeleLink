@@ -43,6 +43,7 @@ function makeContext(overrides: Partial<CommandActionContext> = {}): CommandActi
     currentThemeName: 'Atelier 曜石',
     nextThemeName: 'Atelier 月白',
     currentLayout: 'omni',
+    goHome: vi.fn(),
     openSettings: vi.fn(),
     openShortcuts: vi.fn(),
     switchTheme: vi.fn(),
@@ -168,6 +169,7 @@ describe('command action registry', () => {
   it('executes each action against the supplied context', async () => {
     const cases: Array<[CommandActionId, keyof CommandActionContext, unknown[]?]> = [
       ['ui:openSettings', 'openSettings'],
+      ['ui:goHome', 'goHome'],
       ['ui:switchTheme', 'switchTheme'],
       ['ui:openShortcuts', 'openShortcuts'],
       ['ui:toggleInspector', 'toggleInspector'],

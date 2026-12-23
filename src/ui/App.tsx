@@ -53,7 +53,6 @@ import { LibrarySidebar } from './components/LibrarySidebar';
 import { SessionTabs } from './components/SessionTabs';
 import { HomePage } from './components/HomePage';
 import { ProtocolPicker } from './components/ProtocolPicker';
-import { AdbBridgeToolView } from './components/AdbBridgeToolView';
 import { SessionArea } from './components/SessionArea';
 import { Inspector } from './components/Inspector';
 import type { InspectorTabId } from './components/inspectorModel';
@@ -65,9 +64,9 @@ import {
   type SessionPaneModel,
 } from './components/sessionAreaModel';
 import type { PaletteRow } from './components/commandPaletteModel';
-import type { HomeQuickActionId } from './components/homeModel';
 import {
   SETTINGS_SECTIONS,
+  SETTINGS_TOOLS,
   ZOOM_PRESETS,
   LANGUAGE_OPTIONS,
   buildThemeCards,
@@ -75,10 +74,18 @@ import {
   motionPreferenceFromStorage,
   languageFromStorage,
   type SettingsSectionId,
+  type SettingsToolId,
 } from './components/settingsModel';
 import {
+  getDomain,
+  domainForSessionKind,
+  domainForToolId,
+  localShellOptions,
+  type DomainId,
+  type LocalShellOption,
+} from './components/domainModel';
+import {
   buildServiceCards,
-  buildServiceCapsules,
   snapshotFromAppConfigs,
 } from './components/servicesModel';
 import { recentProtocolsFromConnections, type ProtocolOptionId } from './components/protocolPickerModel';
@@ -450,7 +457,9 @@ export default function App() {
   const activeView = useUiStore(s => s.activeView);
   const setActiveView = useUiStore(s => s.setActiveView);
   const sidebarCollapsed = useUiStore(s => s.sidebarCollapsed);
-  const toggleSidebar = useUiStore(s => s.toggleSidebar);
+  const sidebarMode = useUiStore(s => s.sidebarMode);
+  const cycleSidebarMode = useUiStore(s => s.cycleSidebarMode);
+  const setSidebarMode = useUiStore(s => s.setSidebarMode);
   const [isNarrow, setIsNarrow] = useState(() => typeof window !== 'undefined' && window.innerWidth < 960);
   const [narrowDrawerOpen, setNarrowDrawerOpen] = useState(false);
   const inspectorOpen = useUiStore(s => s.inspectorOpen);
@@ -458,12 +467,22 @@ export default function App() {
   const splitLayout = useUiStore(s => s.splitLayout);
   const setSplitLayout = useUiStore(s => s.setSplitLayout);
   const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('details');
+  // v4.3: selected functional domain + settings tool subview.
+  const [selectedDomain, setSelectedDomain] = useState<DomainId>('terminal');
+  const [settingsTool, setSettingsTool] = useState<SettingsToolId>('presets');
+  const [irLibraryTab, setIrLibraryTab] = useState<'commands' | 'sequences' | 'types'>('commands');
   const isOmni = layoutPreset === 'omni';
   const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : sidebarCollapsed;
+  const omniSettingsView = isOmni && activeView !== 'home' && activeView.kind === 'tool'
+    && ['settings', 'presets', 'logs', 'ir-library', 'adb-bridge'].includes(activeView.id);
+  const settingsToolView: SettingsToolId | null = isOmni && activeView !== 'home' && activeView.kind === 'tool'
+    && (activeView.id === 'presets' || activeView.id === 'logs' || activeView.id === 'ir-library')
+    ? activeView.id
+    : null;
   const handleToggleSidebar = useCallback(() => {
     if (isNarrow) setNarrowDrawerOpen(v => !v);
-    else toggleSidebar();
-  }, [isNarrow, toggleSidebar]);
+    else cycleSidebarMode();
+  }, [isNarrow, cycleSidebarMode]);
   useEffect(() => {
     const onResize = () => setIsNarrow(typeof window !== 'undefined' && window.innerWidth < 960);
     window.addEventListener('resize', onResize);
@@ -555,6 +574,14 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toastMsg]);
   const showToast = (msg: string) => setToastMsg(msg);
+  // v4.3 P2: first-run Omni hint becomes a one-time toast (no blue banner).
+  useEffect(() => {
+    if (!isOmni || omniHintDismissed) return;
+    setOmniHintDismissed(true);
+    try { localStorage.setItem('seelelink-omni-hint-dismissed', '1'); } catch { /* ignore */ }
+    showToast('已启用新布局 Omni，可在 设置 → 外观 切回经典布局');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOmni, omniHintDismissed]);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -772,6 +799,24 @@ export default function App() {
     ? (activeViewSession || activeSession)
     : null;
   const inspectorVisible = !!inspectorSession && inspectorOpen;
+  const currentViewName = activeView === 'home'
+    ? '连接库'
+    : activeView.kind === 'session'
+      ? (sessions.find(s => s.key === activeView.key)?.title
+        || connectionKindLabel(sessions.find(s => s.key === activeView.key)?.kind || '')
+        || '会话')
+      : (() => {
+          const d = domainForToolId(activeView.id);
+          return d ? getDomain(d).label : toolViewLabel(activeView.id);
+        })();
+  const activeStatusPane = sessionPanes.find(p => p.key === activeKey) || sessionPanes[0] || null;
+  const activeStatusDotClass = activeStatusPane?.status === 'connected'
+    ? 'status-dot status-dot--ok'
+    : activeStatusPane?.status === 'reconnecting'
+      ? 'status-dot status-dot--warn'
+      : activeStatusPane?.status === 'error'
+        ? 'status-dot status-dot--err'
+        : 'status-dot status-dot--idle';
   const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
   const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
 
@@ -944,6 +989,17 @@ export default function App() {
     useUiStore.getState().setActiveView({ kind: 'session', key });
   }, [wsOpen]);
 
+  // v4.3: terminal domain panel local-shell one-click (Bash / Zsh / PowerShell / CMD per platform)
+  const openLocalShell = useCallback((opt: LocalShellOption) => {
+    clearActiveSplit();
+    const type = opt.id === 'powershell' ? 'powershell' : 'cmd';
+    setActiveTab(type);
+    const connId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const conn: SavedConn = { id: `local-${type}`, name: opt.label, type };
+    const key = wsOpen({ kind: type, connId, title: opt.label, conn });
+    useUiStore.getState().setActiveView({ kind: 'session', key });
+  }, [clearActiveSplit, wsOpen]);
+
   // Close tab(统一关闭并断开后端)
   const closeTab = useCallback((tabId: string) => {
     wsClose(tabId);
@@ -956,6 +1012,37 @@ export default function App() {
     wsSyncAndroid(androidTabs.map(t => ({ key: 'android-' + t.id, connId: t.id, deviceId: t.deviceId || t.id })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [androidTabs, wsSyncAndroid]);
+
+  // ADB 状态推送（主进程轮询 adb 变化才推）：同步 Android 会话在线状态，
+  // 设备集合变化时只读刷新 adb 设备列表（替代旧顶栏 ADB 胶囊的订阅）。
+  useEffect(() => {
+    const api = window.electronAPI as any;
+    if (!api?.adbGetStatus) return;
+    let mounted = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastKey: string | null = null;
+    const apply = (devices: AdbDeviceStatus[]) => {
+      if (!mounted) return;
+      const list = Array.isArray(devices) ? devices : [];
+      try { useAndroidStore.getState().syncAdbDevices(list); } catch { /* ignore */ }
+      const key = list.map(d => `${d.id}/${d.state}`).join('|');
+      if (lastKey === null) { lastKey = key; return; }
+      if (key !== lastKey) {
+        lastKey = key;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => {
+          void useAndroidStore.getState().scanDevices(true).catch(() => { /* ignore */ });
+        }, 150);
+      }
+    };
+    api.adbGetStatus().then(apply).catch(() => { /* ignore */ });
+    const unsub = api.onAdbStatusChanged?.(apply);
+    return () => {
+      mounted = false;
+      if (timer) clearTimeout(timer);
+      if (typeof unsub === 'function') unsub();
+    };
+  }, [apiReady]);
 
   // Android 激活会话 → 全局标签同步聚焦(新连接设备会自动聚焦)
   useEffect(() => {
@@ -1054,6 +1141,29 @@ export default function App() {
 
   // ── N1 Omni 外壳导航 / 工具 / 新建连接 ───────────────────────────────
   const goTool = useCallback((id: OmniToolId) => {
+    // v4.3: presets / logs / IR library live in Settings → 工具; ADB Bridge in
+    // Settings → 集成. Omni routes there; Classic keeps its legacy pages.
+    if (isOmni) {
+      if (id === 'presets' || id === 'logs' || id === 'ir-library') {
+        setActiveTab('settings');
+        setSettingsSection('tools');
+        setSettingsTool(id);
+        if (id === 'ir-library') setIrLibraryTab('commands');
+        setActiveView({ kind: 'tool', id });
+        return;
+      }
+      if (id === 'adb-bridge') {
+        setActiveTab('settings');
+        setSettingsSection('integrations');
+        setActiveView({ kind: 'tool', id });
+        return;
+      }
+      if (id === 'settings') {
+        setActiveTab('settings');
+        setActiveView({ kind: 'tool', id: 'settings' });
+        return;
+      }
+    }
     if (id === 'ir-library') {
       setActiveTab('ir');
       setIrView('commands');
@@ -1137,7 +1247,18 @@ export default function App() {
         sessionKey: target?.key,
       });
       setLibraryFilter(plan.libraryFilter);
-      setActiveTab(plan.activeTab);
+      const toolId = plan.activeView && typeof plan.activeView === 'object' && plan.activeView.kind === 'tool' ? plan.activeView.id : null;
+      if (toolId === 'presets' || toolId === 'logs' || toolId === 'ir-library') {
+        setActiveTab('settings');
+        setSettingsSection('tools');
+        setSettingsTool(toolId);
+        if (toolId === 'ir-library') setIrLibraryTab('commands');
+      } else if (toolId === 'adb-bridge') {
+        setActiveTab('settings');
+        setSettingsSection('integrations');
+      } else {
+        setActiveTab(plan.activeTab);
+      }
       if (plan.sessionKey) wsActivate(plan.sessionKey);
       if (plan.activeView) setActiveView(plan.activeView);
       return;
@@ -1162,13 +1283,58 @@ export default function App() {
     }
   }, [isOmni, activeView, sessions, setActiveView]);
 
+  // v4.3: domain rail selection follows the active session / domain view.
+  useEffect(() => {
+    if (!isOmni || activeView === 'home') return;
+    if (activeView.kind === 'session') {
+      const sess = sessions.find(s => s.key === activeView.key);
+      if (sess) setSelectedDomain(domainForSessionKind(sess.kind));
+    } else {
+      const d = domainForToolId(activeView.id);
+      if (d) setSelectedDomain(d);
+    }
+  }, [isOmni, activeView, sessions]);
+
+  const navigateToDomain = useCallback((id: DomainId) => {
+    const def = getDomain(id);
+    setActiveTab(def.tab);
+    setLibraryFilter(def.libraryFilter);
+    if (isOmni) setActiveView({ kind: 'tool', id: def.toolId });
+  }, [isOmni, setActiveView]);
+
+  const handleSelectDomain = useCallback((id: DomainId) => {
+    if (isNarrow) {
+      setSelectedDomain(id);
+      // Home → domain navigation closes the drawer via the activeView effect;
+      // session views keep the drawer open so the switched panel is visible.
+      if (isOmni && activeView === 'home') navigateToDomain(id);
+      return;
+    }
+    if (sidebarMode === 'expanded' && id === selectedDomain) {
+      // Clicking the active domain again collapses the panel to the icon rail.
+      setSidebarMode('icons');
+      return;
+    }
+    setSelectedDomain(id);
+    if (sidebarMode === 'icons') setSidebarMode('expanded');
+    // Main area keeps the current session; from Home show the domain overview/empty state.
+    if (isOmni && activeView === 'home') navigateToDomain(id);
+  }, [isNarrow, sidebarMode, selectedDomain, setSidebarMode, isOmni, activeView, navigateToDomain]);
+
   const handleLayoutSwitch = useCallback((preset: LayoutPreset) => {
     updateLayoutPreset(preset);
     if (preset === 'omni') {
       if (activeTab === 'settings') setActiveView({ kind: 'tool', id: 'settings' });
-      else if (activeTab === 'presets' || activeTab === 'logs') setActiveView({ kind: 'tool', id: activeTab });
-      else if (activeTab === 'adb-bridge') setActiveView({ kind: 'tool', id: 'adb-bridge' });
-      else if (SESSION_PAGES.includes(activeTab)) {
+      else if (activeTab === 'presets' || activeTab === 'logs') {
+        setSettingsSection('tools');
+        setSettingsTool(activeTab);
+        setActiveTab('settings');
+        setActiveView({ kind: 'tool', id: activeTab });
+      } else if (activeTab === 'adb-bridge') {
+        setSettingsSection('integrations');
+        setActiveTab('settings');
+        setActiveView({ kind: 'tool', id: 'adb-bridge' });
+      } else if (SESSION_PAGES.includes(activeTab)) {
         const activeSess = sessions.find(s => s.key === activeKey && SESSION_KIND_TO_TAB[s.kind] === activeTab);
         if (activeSess) setActiveView({ kind: 'session', key: activeSess.key });
         else setActiveView({ kind: 'tool', id: activeTab as OmniToolId });
@@ -1212,42 +1378,6 @@ export default function App() {
       return;
     }
   }, [goTool, openConnectionForm, showToast]);
-
-  const handleHomeQuickAction = useCallback((id: HomeQuickActionId) => {
-    if (id === 'ssh') { openConnectionForm('ssh'); return; }
-    if (id === 'ftp') { openConnectionForm('ftp'); return; }
-    if (id === 'serial') {
-      goTool('serial');
-      setLibraryFilter('serial');
-      refreshSerialPorts();
-      showToast('已打开串口页，可扫描本机串口');
-      return;
-    }
-    if (id === 'netserial') {
-      goTool('netserial');
-      setLibraryFilter('netserial');
-      void useNetSerialStore.getState().runDiscover();
-      showToast('已打开 Tailnet 串口配对页');
-      return;
-    }
-    if (id === 'android') {
-      goTool('android');
-      setLibraryFilter('android');
-      void useAndroidStore.getState().scanDevices();
-      showToast('正在扫描 Android 设备…');
-      return;
-    }
-    if (id === 'ir') {
-      goTool('ir');
-      setLibraryFilter('ir');
-      showToast('已打开 IR 设备页');
-    }
-  }, [goTool, openConnectionForm, refreshSerialPorts, showToast]);
-
-  const dismissOmniHint = useCallback(() => {
-    setOmniHintDismissed(true);
-    try { localStorage.setItem('seelelink-omni-hint-dismissed', '1'); } catch { /* ignore */ }
-  }, []);
 
   const connectAndroidFromLibrary = useCallback((device: AndroidDevice) => {
     goTool('android');
@@ -1527,6 +1657,10 @@ export default function App() {
     currentThemeName: designTheme?.name || '默认',
     nextThemeName: nextDesignTheme?.name,
     currentLayout: layoutPreset,
+    goHome: () => {
+      setActiveView('home');
+      if (isNarrow) setNarrowDrawerOpen(false);
+    },
     openSettings: () => goTool('settings'),
     openShortcuts: () => {
       useUiStore.getState().setPaletteOpen(false);
@@ -1679,7 +1813,6 @@ export default function App() {
     webBridge: wbCfgLite,
   }), [controlCfg, mcpCfg, wbCfgLite]);
   const serviceCards = useMemo(() => buildServiceCards(serviceSnapshot), [serviceSnapshot]);
-  const serviceCapsules = useMemo(() => buildServiceCapsules(serviceSnapshot), [serviceSnapshot]);
 
   const saveControlCfg = async () => {
     if (!controlCfg) return;
@@ -2025,7 +2158,7 @@ export default function App() {
     }}>
       <Activity size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
       <div style={{ fontSize: 14, marginBottom: 4 }}>选择左侧连接，或新建一个</div>
-      <div style={{ fontSize: 12, opacity: 0.7 }}>点击 + 新建连接</div>
+      <div style={{ fontSize: 12, opacity: 0.7 }}>点击右上角「新建」</div>
     </div>
   );
 
@@ -2084,11 +2217,15 @@ export default function App() {
               data-testid={`settings-nav-${section.id}`}
               data-settings-section={section.id}
               aria-current={settingsSection === section.id ? 'page' : undefined}
-              onClick={() => setSettingsSection(section.id)}
+              onClick={() => {
+                setSettingsSection(section.id);
+                if (isOmni) setActiveView({ kind: 'tool', id: 'settings' });
+              }}
             >
               {section.id === 'general' && <Settings size={14} />}
               {section.id === 'appearance' && <Palette size={14} />}
               {section.id === 'integrations' && <Server size={14} />}
+              {section.id === 'tools' && <Wrench size={14} />}
               {section.id === 'workspace' && <Folder size={14} />}
               {section.id === 'about' && <Info size={14} />}
               {section.label}
@@ -2415,6 +2552,100 @@ export default function App() {
               </div>
             )}
 
+            {/* ── 工具（预设 / 日志会话 / IR 指令库）──────────────────── */}
+            {settingsSection === 'tools' && (() => {
+              const currentTool: SettingsToolId = settingsToolView || settingsTool;
+              const toolMeta = SETTINGS_TOOLS.find(t => t.id === currentTool);
+              const toolTabStyle = (active: boolean): React.CSSProperties => ({
+                ...settingsBtnStyle,
+                borderColor: active ? 'var(--primary, #7FA8FF)' : 'var(--border, #262A33)',
+                backgroundColor: active ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--surface, #17191E)',
+                color: active ? 'var(--primary, #7FA8FF)' : 'var(--text, #ECEDEF)',
+              });
+              return (
+                <div data-settings-panel="tools">
+                  <div data-testid="settings-tool-tabs" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}>
+                    {SETTINGS_TOOLS.map(t => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        data-testid={`settings-tool-tab-${t.id}`}
+                        data-active={currentTool === t.id ? 'true' : 'false'}
+                        onClick={() => {
+                          setSettingsTool(t.id);
+                          if (t.id === 'ir-library') setIrLibraryTab('commands');
+                          if (isOmni) setActiveView({ kind: 'tool', id: t.id });
+                        }}
+                        style={toolTabStyle(currentTool === t.id)}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-secondary, #A6AAB3)', marginBottom: 12, lineHeight: 1.5 }}>
+                    {toolMeta?.hint} · 可从 ⌘K 直达；预设也可从连接右键「用预设运行」进入。
+                  </div>
+
+                  {currentTool === 'presets' && (
+                    <div
+                      data-testid="settings-tool-panel-presets"
+                      style={{ height: 540, display: 'flex', flexDirection: 'column', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', overflow: 'hidden', background: 'var(--surface, #17191E)' }}
+                    >
+                      <PresetPage onOpenLogs={() => {
+                        setSettingsTool('logs');
+                        if (isOmni) setActiveView({ kind: 'tool', id: 'logs' });
+                      }} />
+                    </div>
+                  )}
+
+                  {currentTool === 'logs' && (
+                    <div
+                      data-testid="settings-tool-panel-logs"
+                      style={{ height: 540, display: 'flex', flexDirection: 'column', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', overflow: 'hidden', background: 'var(--surface, #17191E)' }}
+                    >
+                      <LogSessionsPage key="settings-logs-page" />
+                    </div>
+                  )}
+
+                  {currentTool === 'ir-library' && (
+                    <div
+                      data-testid="settings-tool-panel-ir-library"
+                      style={{ display: 'flex', flexDirection: 'column', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', overflow: 'hidden', background: 'var(--surface, #17191E)' }}
+                    >
+                      <div style={{ display: 'flex', gap: 6, padding: '10px 12px 0', flexWrap: 'wrap' }}>
+                        {([
+                          { id: 'commands' as const, label: '指令库' },
+                          { id: 'sequences' as const, label: '序列' },
+                          { id: 'types' as const, label: '类型配置' },
+                        ]).map(v => (
+                          <button
+                            key={v.id}
+                            type="button"
+                            data-testid={`settings-ir-tab-${v.id}`}
+                            data-active={irLibraryTab === v.id ? 'true' : 'false'}
+                            onClick={() => setIrLibraryTab(v.id)}
+                            style={toolTabStyle(irLibraryTab === v.id)}
+                          >
+                            {v.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div style={{ height: 500, display: 'flex', flexDirection: 'column' }}>
+                        <IRPage
+                          irData={irData}
+                          onIrDataChange={(data) => {
+                            setIrData(data);
+                            window.electronAPI?.irSave(data);
+                          }}
+                          view={irLibraryTab}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* ── 工作区与路径 ─────────────────────────────────────── */}
             {settingsSection === 'workspace' && (
               <div data-settings-panel="workspace">
@@ -2633,8 +2864,8 @@ export default function App() {
         
         <div style={{ flex: 1 }} />
 
-        {/* Design Theme gallery trigger — macOS 移到底部状态栏，标题栏只留红绿灯 */}
-        {!isMac && (
+        {/* Design Theme gallery trigger — macOS 移到底部状态栏，标题栏只留红绿灯；Omni 移入设置 → 外观 */}
+        {!isMac && !isOmni && (
         <button
           onClick={() => setShowGallery(true)}
           title="主题画廊"
@@ -2658,7 +2889,7 @@ export default function App() {
         </button>
         )}
 
-        {!isMac && <AdbStatus />}
+        {!isMac && !isOmni && <AdbStatus />}
 
         {customWindowControls && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 4, ...({ WebkitAppRegion: 'no-drag' } as React.CSSProperties) }}>
@@ -2709,31 +2940,22 @@ export default function App() {
       <DeviceProvider>
       {isOmni && (
         <GlobalBar
-          viewName={activeView === 'home'
-            ? '连接库'
-            : activeView.kind === 'session'
-              ? (sessions.find(s => s.key === activeView.key)?.title
-                || connectionKindLabel(sessions.find(s => s.key === activeView.key)?.kind || '')
-                || '会话')
-              : toolViewLabel(activeView.id)}
-          sidebarCollapsed={effectiveSidebarCollapsed}
+          viewName={currentViewName}
+          onGoHome={() => setActiveView('home')}
+          sidebarMode={isNarrow ? (narrowDrawerOpen ? 'expanded' : 'hidden') : sidebarMode}
           onToggleSidebar={handleToggleSidebar}
           onOpenPalette={() => useUiStore.getState().setPaletteOpen(true)}
           onNewConnection={openProtocolPicker}
+          showNewConnection={!omniSettingsView}
           onOpenSettings={() => goTool('settings')}
-          layoutPreset={layoutPreset}
-          onSwitchLayout={handleLayoutSwitch}
-          themeName={designTheme?.name}
-          onOpenThemeGallery={() => setShowGallery(true)}
           platform={caps?.os || window.electronAPI?.platform || ''}
-          services={serviceCapsules}
-          onOpenIntegrations={() => { setSettingsSection('integrations'); goTool('settings'); }}
-          onOpenAndroid={() => { goTool('android'); setLibraryFilter('android'); }}
+          compact={isNarrow}
         />
       )}
       <div style={{ ...styles.content, ...(isOmni ? { position: 'relative' as const } : null) }}>
-        {/* Omni 统一连接库（唯一入口；经典布局下不渲染） */}
-        {isOmni && (
+        {/* Omni v4.3 left sidebar: 7 domain icons + domain detail panel.
+            Settings views do not render the app sidebar (settings nav owns the left column). */}
+        {isOmni && !omniSettingsView && (
           <>
           {isNarrow && narrowDrawerOpen && (
             <div
@@ -2747,32 +2969,17 @@ export default function App() {
               }}
             />
           )}
+          {!effectiveSidebarCollapsed && (
           <LibrarySidebar
+            mode={isNarrow ? 'expanded' : (sidebarMode === 'icons' ? 'icons' : 'expanded')}
+            selectedDomain={selectedDomain}
+            onSelectDomain={handleSelectDomain}
             connections={savedConns}
             sessions={sessions}
             activeKey={activeKey}
-            filter={libraryFilter}
-            onFilterChange={setLibraryFilter}
             onOpenConnection={openConnection}
+            onActivateSession={activateSession}
             onDeleteConnection={deleteConnection}
-            onOpenHome={() => setActiveView('home')}
-            onOpenTool={(tool) => {
-              goTool(tool);
-            }}
-            onNewConnection={openProtocolPicker}
-            serialPorts={availableComPorts}
-            onRefreshSerial={refreshSerialPorts}
-            onConnectSerial={openSerialPort}
-            irDevices={irData.devices}
-            onRefreshIr={refreshIrFromLibrary}
-            onOpenIrDevice={openIrSession}
-            onOpenIrLibrary={() => { setLibraryFilter('ir'); goTool('ir-library'); }}
-            onOpenIrPage={() => { setLibraryFilter('ir'); goTool('ir'); }}
-            onOpenNetSerialPage={() => { setLibraryFilter('netserial'); goTool('netserial'); }}
-            onConnectNetSerial={openNetSerialSession}
-            onOpenAndroidPage={() => { setLibraryFilter('android'); goTool('android'); }}
-            onConnectAndroid={connectAndroidFromLibrary}
-            onOpenDevicePage={() => { setLibraryFilter('device'); goTool('device'); }}
             onEditConnection={openEditConnection}
             onCloneConnection={(conn) => { void cloneConnection(conn); }}
             onCopyEndpoint={copyConnectionEndpoint}
@@ -2781,12 +2988,30 @@ export default function App() {
             onRunPresetWithConnection={runPresetWithConnection}
             onOpenInSplit={openConnectionInSplit}
             onExportLog={exportConnectionLog}
-            activeTool={activeView !== 'home' && activeView.kind === 'tool' ? activeView.id : null}
-            collapsed={effectiveSidebarCollapsed}
-            onExpand={() => { if (isNarrow) setNarrowDrawerOpen(true); else toggleSidebar(); }}
+            onNewConnection={openProtocolPicker}
+            onNewFtp={() => openConnectionForm('ftp')}
+            onOpenLocalShell={openLocalShell}
+            serialPorts={availableComPorts}
+            onRefreshSerial={refreshSerialPorts}
+            onConnectSerial={openSerialPort}
+            onConnectNetSerial={openNetSerialSession}
+            onOpenNetSerialPage={() => { setLibraryFilter('netserial'); goTool('netserial'); }}
+            onConnectAndroid={connectAndroidFromLibrary}
+            onOpenAndroidPage={() => { setLibraryFilter('android'); goTool('android'); }}
+            irData={irData}
+            onRefreshIr={refreshIrFromLibrary}
+            onOpenIrDevice={openIrSession}
+            onOpenIrBoard={openIrBoard}
+            onOpenIrPage={() => { setLibraryFilter('ir'); goTool('ir'); }}
+            onOpenIrLibrary={() => goTool('ir-library')}
+            onOpenDevicePage={() => { setLibraryFilter('device'); goTool('device'); }}
+            onOpenFtpPage={() => { setLibraryFilter('ftp'); setActiveTab('ftp'); }}
             overlay={isNarrow && narrowDrawerOpen}
             platform={caps?.os || window.electronAPI?.platform || ''}
+            caps={caps}
+            isMac={isMac}
           />
+          )}
           </>
         )}
 
@@ -2908,8 +3133,8 @@ export default function App() {
 
         {/* Main Area */}
         <div style={{ ...styles.mainArea, ...(isOmni ? { position: 'relative' as const } : {}) }}>
-          {/* Omni 跨协议会话标签栏（高 40/36；协议 tab 不再出现） */}
-          {isOmni && (
+          {/* Omni 跨协议会话标签栏（高 40/36；无会话时整条隐藏） */}
+          {isOmni && sessions.length > 0 && (
             <SessionTabs
               sessions={sessions}
               activeKey={activeKey}
@@ -2917,10 +3142,6 @@ export default function App() {
               unread={unreadMap}
               onActivate={activateSession}
               onClose={closeGlobalSession}
-              onNewConnection={openProtocolPicker}
-              onToggleSplit={toggleSplit}
-              onToggleInspector={toggleInspectorFromPalette}
-              inspectorOpen={inspectorOpen}
               platform={caps?.os || window.electronAPI?.platform || ''}
             />
           )}
@@ -2981,6 +3202,7 @@ export default function App() {
             onToggleSplit={toggleSplit}
             onToggleInspector={toggleInspectorFromPalette}
             onToggleFollow={() => { void toggleFollowPath(); }}
+            onOpenIrLibrary={() => goTool('ir-library')}
             style={inspectorVisible ? (isNarrow ? undefined : { marginRight: ui.inspectorWidth }) : undefined}
           >
           {/* Tailnet 串口：经典布局保留顶部状态栏；Omni 下状态/错误/重连/日志迁入窗格头 + Inspector */}
@@ -2998,6 +3220,7 @@ export default function App() {
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
               visibleTabIds={splitActive ? splitPaneKeys : undefined}
+              showSerialPresets={!isOmni}
               onTerminalReady={(tabId, connId, connType) => {
                 // Kept for external notification; IPC routing is internal to TerminalPanel
               }}
@@ -3043,7 +3266,7 @@ export default function App() {
               切页不卸载组件 → FTP 不会在切走时断开(下载继续跑、目录/历史/
               传输进度保留),Android/IR/预设/日志的页面状态也原样保留。 */}
           <div key="keep-alive-android" style={keepAliveStyle(activeTab === 'android')}>
-            <AndroidPage visible={activeTab === 'android'} />
+            <AndroidPage visible={activeTab === 'android'} showQuickKeys={!isOmni} />
           </div>
           <div key="keep-alive-ftp" style={keepAliveStyle(activeTab === 'ftp')}>
             {ftpSessions.length === 0 ? (
@@ -3084,23 +3307,14 @@ export default function App() {
               window.electronAPI?.irSave(data);
             }} view={irView} />
           </div>
-          <div key="keep-alive-presets" style={keepAliveStyle(activeTab === 'presets')}>
-            <PresetPage onOpenLogs={() => setActiveTab('logs')} />
-          </div>
-          <div key="keep-alive-logs" style={keepAliveStyle(activeTab === 'logs')}>
-            <LogSessionsPage key="logs-page" />
-          </div>
-          {isOmni && (
-            <div key="keep-alive-adb-bridge" style={keepAliveStyle(activeTab === 'adb-bridge')}>
-              <AdbBridgeToolView
-                tunnels={tunnels}
-                selectedTunnelId={selectedTunnelId}
-                onSelect={setSelectedTunnelId}
-                onAdd={addNewTunnel}
-                onDelete={deleteTunnel}
-                onTunnelChange={updateTunnel}
-                onTunnelSave={saveTunnel}
-              />
+          {!isOmni && (
+            <div key="keep-alive-presets" style={keepAliveStyle(activeTab === 'presets')}>
+              <PresetPage onOpenLogs={() => setActiveTab('logs')} />
+            </div>
+          )}
+          {!isOmni && (
+            <div key="keep-alive-logs" style={keepAliveStyle(activeTab === 'logs')}>
+              <LogSessionsPage key="logs-page" />
             </div>
           )}
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
@@ -3173,7 +3387,7 @@ export default function App() {
                 left: 0,
                 right: 0,
                 bottom: 0,
-                top: ui.sessionTabBarHeight,
+                top: sessions.length > 0 ? ui.sessionTabBarHeight : 0,
                 zIndex: 5,
                 display: 'flex',
                 flexDirection: 'column',
@@ -3186,12 +3400,9 @@ export default function App() {
                 sessions={sessions}
                 recentConnectionIds={recentConnectionIds}
                 meta={connectionMeta}
-                onQuickAction={handleHomeQuickAction}
                 onOpenConnection={openConnection}
                 onActivateSession={activateSession}
-                showOmniHint={!omniHintDismissed}
-                onDismissOmniHint={dismissOmniHint}
-                onSwitchClassic={() => handleLayoutSwitch('classic')}
+                onNewConnection={openProtocolPicker}
               />
             </div>
           )}
@@ -3199,7 +3410,41 @@ export default function App() {
       </div>
       </DeviceProvider>
 
-      {/* Status Bar */}
+      {/* Status Bar — Omni: 左 状态+端点+协议 / 右 N 个会话 · M 个连接（+ 日志记录中）；经典布局保持原样 */}
+      {isOmni ? (
+        <div data-testid="omni-status-bar" style={{ ...styles.statusBar, padding: '0 16px' }}>
+          <span style={{ ...styles.statusItem, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span className={activeStatusDotClass} />
+            {splitActive
+              ? `${sessionPanes.length} 个活动会话`
+              : (activeStatusPane ? activeStatusPane.statusLabel : '就绪')}
+          </span>
+          {!splitActive && activeStatusPane && (
+            <>
+              {activeStatusPane.endpoint && activeStatusPane.endpoint !== activeStatusPane.kindLabel && (
+                <>
+                  <span>•</span>
+                  <span className="mono" style={styles.statusItem}>{activeStatusPane.endpoint}</span>
+                </>
+              )}
+              <span>•</span>
+              <span style={styles.statusItem}>{activeStatusPane.kindLabel}</span>
+            </>
+          )}
+          <div style={{ flex: 1 }} />
+          <span data-testid="status-session-count" style={styles.statusItem}>
+            {sessions.length} 个会话 · {savedConns.length} 个连接
+          </span>
+          {logCfg?.enabled && sessions.length > 0 && (
+            <>
+              <span>•</span>
+              <span data-testid="status-log-recording" style={{ ...styles.statusItem, color: 'var(--success, #5BC98B)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span className="status-dot status-dot--ok" /> 日志记录中
+              </span>
+            </>
+          )}
+        </div>
+      ) : (
       <div style={{ ...styles.statusBar, padding: '0 16px' }}>
         <span style={styles.statusItem}>{currentTime}</span>
         <span>•</span>
@@ -3233,6 +3478,7 @@ export default function App() {
         <span>•</span>
         <span style={styles.statusItem}>{savedConns.length} connections</span>
       </div>
+      )}
 
       {/* Design Theme Gallery */}
       {showGallery && (

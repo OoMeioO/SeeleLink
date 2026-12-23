@@ -112,10 +112,10 @@ export const PALETTE_PAGES: PalettePageDef[] = [
   { tab: 'android', label: 'Android', hint: 'Android 设备投屏与控制', icon: 'smartphone', badge: 'android' },
   { tab: 'ftp', label: 'FTP', hint: 'FTP 文件传输', icon: 'folder', badge: 'ftp' },
   { tab: 'device', label: '设备（局域网 Device Agent）', hint: '局域网设备能力页', icon: 'monitor', badge: 'device' },
-  { tab: 'adb-bridge', label: 'ADB Bridge', hint: 'ADB 反向隧道（工具库 / 设置 → 集成）', icon: 'network', badge: 'device' },
+  { tab: 'adb-bridge', label: 'ADB Bridge', hint: 'ADB 反向隧道（设置 → 集成）', icon: 'network', badge: 'device' },
   { tab: 'ir', label: 'IR 红外', hint: 'IR 遥控器与指令库', icon: 'tv', badge: 'ir' },
-  { tab: 'presets', label: '预设', hint: '操作预设库', icon: 'play' },
-  { tab: 'logs', label: '日志会话', hint: '设备 logcat 托管日志', icon: 'file' },
+  { tab: 'presets', label: '预设', hint: '操作预设库（设置 → 工具）', icon: 'play' },
+  { tab: 'logs', label: '日志会话', hint: '设备 logcat 托管日志（设置 → 工具）', icon: 'file' },
   { tab: 'settings', label: '设置', hint: '外观、集成、工作区与关于', icon: 'settings' },
 ];
 

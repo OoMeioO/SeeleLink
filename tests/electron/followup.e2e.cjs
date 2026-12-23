@@ -178,7 +178,16 @@ function wsInvoke(port, token, action, data = {}) {
       // Isolate Chromium/Electron userData too: on macOS app.getPath('userData')
       // uses NSHomeDirectory (ignores HOME), which would collide with a running
       // SeeleLink instance's single-instance lock.
-      args: [`--user-data-dir=${path.join(home, 'electron-user-data')}`, '.'],
+      // Keep the window hidden (no visible Electron window on the desktop):
+      // main.cjs honors `--hidden` by skipping show()/focus() on ready-to-show.
+      args: [
+        `--user-data-dir=${path.join(home, 'electron-user-data')}`,
+        '--hidden',
+        '--disable-background-timer-throttling',
+        '--disable-renderer-backgrounding',
+        '--disable-backgrounding-occluded-windows',
+        '.',
+      ],
       cwd: REPO,
       env: { ...process.env, HOME: home, USERPROFILE: home },
       timeout: 30000,

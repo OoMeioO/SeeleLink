@@ -17,25 +17,6 @@ import {
   sessionEndpoint,
 } from '../connectionFormat';
 
-export type HomeQuickActionId = 'ssh' | 'serial' | 'netserial' | 'android' | 'ftp' | 'ir';
-
-export interface HomeQuickAction {
-  id: HomeQuickActionId;
-  title: string;
-  description: string;
-  icon: string;
-  badge: string;
-}
-
-export const HOME_QUICK_ACTIONS: HomeQuickAction[] = [
-  { id: 'ssh', title: '新建 SSH 连接', description: '主机、端口、用户名与认证', icon: 'terminal', badge: 'ssh' },
-  { id: 'serial', title: '扫描串口', description: '枚举本机串口并新建串口连接', icon: 'cable', badge: 'serial' },
-  { id: 'netserial', title: '配对 Tailnet 节点', description: '显式发现/配对，不自动连接', icon: 'network', badge: 'netserial' },
-  { id: 'android', title: '连接 Android 设备', description: 'USB / WiFi / 局域网发现', icon: 'smartphone', badge: 'android' },
-  { id: 'ftp', title: '新建 FTP 连接', description: '主机、端口、用户名与密码', icon: 'folder', badge: 'ftp' },
-  { id: 'ir', title: '打开 IR 设备', description: '遥控器、指令库与序列', icon: 'tv', badge: 'ir' },
-];
-
 export interface HomeRecentItem {
   id: string;
   kind: 'session' | 'connection';

@@ -22,6 +22,7 @@ export type NewConnectionTarget =
 
 export type CommandActionId =
   | 'ui:openSettings'
+  | 'ui:goHome'
   | 'ui:switchTheme'
   | 'ui:switchLayout'
   | 'ui:openShortcuts'
@@ -59,6 +60,8 @@ export interface CommandActionContext {
   currentThemeName?: string;
   nextThemeName?: string;
   currentLayout: LayoutPreset;
+  /** v4.3: return to the Home overview (same as clicking the global-bar view name). */
+  goHome?: () => void;
   openSettings: () => void;
   openShortcuts: () => void;
   switchTheme: (themeId?: string) => void;
@@ -117,6 +120,17 @@ export const COMMAND_ACTIONS: CommandActionDef[] = [
     shortcutAction: 'open-settings',
     contracts: UI_ONLY,
     run: (ctx) => ctx.openSettings(),
+  },
+  {
+    id: 'ui:goHome',
+    label: '返回首页',
+    hint: '回到开始连接总览（最近会话 + 新建连接）',
+    section: 'settings',
+    common: true,
+    keywords: ['首页', 'home', '连接库', '总览', '开始连接'],
+    icon: 'layout',
+    contracts: UI_ONLY,
+    run: (ctx) => { ctx.goHome?.(); },
   },
   {
     id: 'ui:switchTheme',

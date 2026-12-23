@@ -8,7 +8,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Monitor, Cable, Network, Smartphone, Folder, Tv, HardDrive, Globe,
-  Columns, PanelRight, X, RotateCcw, Power, Plug, Loader, AlertTriangle,
+  Columns, PanelRight, X, RotateCcw, Power, Plug, Loader, AlertTriangle, MoreHorizontal,
   type LucideIcon,
 } from 'lucide-react';
 import type { WorkSession } from '../store/workspaceStore';
@@ -46,6 +46,8 @@ export interface PaneHeaderProps {
   onToggleFollow?: () => void;
   onDisconnect?: () => void;
   onReconnect?: () => void;
+  /** v4.3 light entry: IR session "更多" → IR 指令库 (Settings → 工具). */
+  onOpenIrLibrary?: () => void;
 }
 
 const iconBtnStyle: React.CSSProperties = {
@@ -94,6 +96,7 @@ export function PaneHeader({
   onToggleFollow,
   onDisconnect,
   onReconnect,
+  onOpenIrLibrary,
 }: PaneHeaderProps) {
   const Icon = ICONS[pane.icon] || Monitor;
   const isNetSerial = pane.kind === 'netserial';
@@ -282,6 +285,19 @@ export function PaneHeader({
             <RotateCcw size={13} />
           </button>
         </>
+      )}
+
+      {pane.kind === 'ir' && onOpenIrLibrary && (
+        <button
+          type="button"
+          data-testid="pane-ir-library"
+          title="更多：IR 指令库"
+          aria-label="IR 指令库"
+          onClick={(e) => { e.stopPropagation(); onOpenIrLibrary(); }}
+          style={{ ...iconBtnStyle }}
+        >
+          <MoreHorizontal size={14} />
+        </button>
       )}
 
       {pane.kind === 'ssh' && onToggleFollow && (

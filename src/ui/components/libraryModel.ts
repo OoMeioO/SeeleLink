@@ -17,11 +17,11 @@ import {
 
 /** The 5 discovery sources each keep their own explicit refresh/action. */
 export const LIBRARY_DISCOVERY_SOURCES = [
-  { id: 'serial', label: '发现 · 本机串口', actionLabel: '刷新串口' },
-  { id: 'tailnet', label: '发现 · Tailnet 节点', actionLabel: '发现节点' },
-  { id: 'android', label: '发现 · Android 设备', actionLabel: '刷新设备' },
-  { id: 'ir', label: '发现 · IR 设备', actionLabel: '刷新 IR' },
-  { id: 'device', label: '发现 · 局域网设备（Device Agent）', actionLabel: '刷新发现' },
+  { id: 'serial', label: '串口', actionLabel: '刷新串口' },
+  { id: 'tailnet', label: 'Tailnet', actionLabel: '发现节点' },
+  { id: 'android', label: 'Android', actionLabel: '刷新设备' },
+  { id: 'ir', label: 'IR', actionLabel: '刷新 IR' },
+  { id: 'device', label: '设备', actionLabel: '刷新发现' },
 ] as const;
 
 export type LibraryDiscoverySourceId = typeof LIBRARY_DISCOVERY_SOURCES[number]['id'];

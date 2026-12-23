@@ -1,16 +1,17 @@
 /**
- * SessionTabs — cross-protocol session tab bar for the Omni shell (N1)
+ * SessionTabs — cross-protocol session tab bar for the Omni shell (v4.3)
  *
  * height 40/36; each tab: 20px protocol badge + title + status/unread dot +
  * 24px close button (`aria-label="关闭 <title>"`), `data-session-key` kept.
+ * The whole bar is hidden when there are no sessions (App does not render it
+ * and this component returns null). Split / inspector / new buttons moved to
+ * PaneHeader and the global bar (single visible entry each).
  */
 import React, { useMemo } from 'react';
 import {
-  X, Plus, Columns, PanelRight, Monitor, Cable, Network, Smartphone,
-  Folder, Tv, HardDrive, Globe,
+  X, Monitor, Cable, Network, Smartphone, Folder, Tv, HardDrive, Globe,
   type LucideIcon,
 } from 'lucide-react';
-import { useTheme } from '../themes';
 import { getUiMetrics } from '../platform';
 import type { WorkSession } from '../store/workspaceStore';
 import {
@@ -37,10 +38,6 @@ export interface SessionTabsProps {
   unread?: Record<string, boolean> | null;
   onActivate: (sess: WorkSession) => void;
   onClose: (sess: WorkSession) => void;
-  onNewConnection: () => void;
-  onToggleSplit?: () => void;
-  onToggleInspector?: () => void;
-  inspectorOpen?: boolean;
   platform?: string;
 }
 
@@ -60,14 +57,8 @@ export function SessionTabs({
   unread,
   onActivate,
   onClose,
-  onNewConnection,
-  onToggleSplit,
-  onToggleInspector,
-  inspectorOpen,
   platform,
 }: SessionTabsProps) {
-  const { theme } = useTheme();
-  const colors = theme.colors;
   const ui = getUiMetrics(platform);
 
   const tabs = useMemo(() => buildSessionTabs({
@@ -78,6 +69,9 @@ export function SessionTabs({
   }), [sessions, activeKey, netSerialStatuses, unread]);
 
   const byKey = useMemo(() => new Map(sessions.map(s => [s.key, s])), [sessions]);
+
+  // No sessions → hide the entire bar (no empty strip).
+  if (tabs.length === 0) return null;
 
   return (
     <div
@@ -105,14 +99,6 @@ export function SessionTabs({
         overflowX: 'auto',
         overflowY: 'hidden',
       }}>
-        {tabs.length === 0 && (
-          <span style={{
-            display: 'inline-flex', alignItems: 'center', padding: '0 8px',
-            fontSize: 11, color: 'var(--text-tertiary, #7C818C)',
-          }}>
-            暂无打开的会话
-          </span>
-        )}
         {tabs.map(tab => {
           const Icon = ICONS[tab.icon] || Monitor;
           const sess = byKey.get(tab.key);
@@ -198,67 +184,8 @@ export function SessionTabs({
           );
         })}
       </div>
-
-      {/* Right fixed tools */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 2,
-        padding: '0 8px',
-        borderLeft: '1px solid var(--border, #262A33)',
-        flexShrink: 0,
-      }}>
-        <button
-          type="button"
-          data-testid="session-tabs-split"
-          aria-label="切换分屏"
-          title="切换分屏（N2）"
-          onClick={onToggleSplit}
-          style={tabToolBtnStyle}
-        >
-          <Columns size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="session-tabs-inspector"
-          aria-label="切换检查器"
-          aria-pressed={inspectorOpen ? 'true' : 'false'}
-          title="切换检查器（⌘I）"
-          onClick={onToggleInspector}
-          style={{
-            ...tabToolBtnStyle,
-            color: inspectorOpen ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
-          }}
-        >
-          <PanelRight size={14} />
-        </button>
-        <button
-          type="button"
-          data-testid="session-tabs-new"
-          aria-label="新建连接"
-          title="新建连接（⌘N）"
-          onClick={onNewConnection}
-          style={{ ...tabToolBtnStyle, color: colors.textSecondary || 'var(--text-secondary, #A6AAB3)' }}
-        >
-          <Plus size={15} />
-        </button>
-      </div>
     </div>
   );
 }
-
-const tabToolBtnStyle: React.CSSProperties = {
-  width: 28,
-  height: 28,
-  padding: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  borderRadius: 6,
-  border: 'none',
-  background: 'transparent',
-  color: 'var(--text-secondary, #A6AAB3)',
-  cursor: 'pointer',
-};
 
 export default SessionTabs;

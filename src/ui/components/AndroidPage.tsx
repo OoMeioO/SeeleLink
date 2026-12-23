@@ -30,9 +30,11 @@ const PAD = 44;
 interface AndroidPageProps {
   /** 页面是否处于可见页签。false 时暂停截图轮询(组件仍挂载,状态保留) */
   visible?: boolean;
+  /** v4.3: Omni moves port-forward / HDMI keys into the Android domain panel fold. */
+  showQuickKeys?: boolean;
 }
 
-export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
+export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQuickKeys = true }) => {
   const { theme } = useTheme();
   const colors = theme.colors;
   const whiteTxt = (bg: string) => textColorForBg(bg);
@@ -527,7 +529,8 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
             </aside>
           </div>
 
-          {/* Port forward + HDMI remote keys(可折叠,省出画面高度) */}
+          {/* Port forward + HDMI remote keys(可折叠,省出画面高度; v4.3 Omni 下迁入 Android 域面板折叠区) */}
+          {showQuickKeys && (
           <div style={{ flexShrink: 0, background: colors.bgSecondary, borderTop: `1px solid ${colors.border}` }}>
             <button
               type="button"
@@ -551,6 +554,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
               </div>
             )}
           </div>
+          )}
         </>
       ) : (
         <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', color: colors.textTertiary }}>

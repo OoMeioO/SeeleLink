@@ -4,7 +4,7 @@
 import type { DesignTheme } from '../themes/types';
 import { ATELIER_THEME_ID, ATELIER_LIGHT_THEME_ID } from '../themes/tokens';
 
-export type SettingsSectionId = 'general' | 'appearance' | 'integrations' | 'workspace' | 'about';
+export type SettingsSectionId = 'general' | 'appearance' | 'integrations' | 'tools' | 'workspace' | 'about';
 
 export interface SettingsSectionDef {
   id: SettingsSectionId;
@@ -26,7 +26,7 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     id: 'appearance',
     label: '外观',
     title: '外观',
-    description: '主题、界面缩放、语言、动效与布局预设。',
+    description: '主题、界面缩放、语言、动效与布局（Omni / 经典）。',
     icon: 'palette',
   },
   {
@@ -35,6 +35,13 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     title: '集成',
     description: 'Control API、MCP Server、WebBridge 与 ADB Bridge 服务。',
     icon: 'plug',
+  },
+  {
+    id: 'tools',
+    label: '工具',
+    title: '工具',
+    description: '预设、日志会话与 IR 指令库；可从 ⌘K 直达。',
+    icon: 'wrench',
   },
   {
     id: 'workspace',
@@ -50,6 +57,15 @@ export const SETTINGS_SECTIONS: SettingsSectionDef[] = [
     description: '版本信息与软件更新。',
     icon: 'info',
   },
+];
+
+/** Tool pages embedded in Settings → 工具 (v4.3). */
+export type SettingsToolId = 'presets' | 'logs' | 'ir-library';
+
+export const SETTINGS_TOOLS: Array<{ id: SettingsToolId; label: string; hint: string }> = [
+  { id: 'presets', label: '预设', hint: '设备操作预设（内置 + 插件）' },
+  { id: 'logs', label: '日志会话', hint: '按设备浏览托管日志、配额与清理' },
+  { id: 'ir-library', label: 'IR 指令库', hint: 'IR 指令、序列与设备类型配置' },
 ];
 
 export function getSettingsSection(id: SettingsSectionId): SettingsSectionDef {

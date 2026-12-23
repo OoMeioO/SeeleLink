@@ -152,8 +152,8 @@ describe('MED-01 connection row action panel + edit modal', () => {
 
   it('row action menu is scoped to the clicked row and cloned connections are deduped', () => {
     expect(LIBRARY).toContain('const menuKey = `${scope}:${conn.id}`;');
-    expect(LIBRARY).toContain("renderConnectionRow(row, 'favorites')");
-    expect(LIBRARY).toContain("renderConnectionRow(row, 'recent')");
+    // v4.3: per-domain saved/recent list renders rows under the 'saved' scope.
+    expect(LIBRARY).toContain("renderConnectionRow(row, 'saved')");
     expect(APP).toContain('prev.some(c => c.id === clone.id) ? prev : [...prev, clone]');
   });
 
@@ -188,13 +188,13 @@ describe('MED-02 narrow window (<960px) rail/drawer + Inspector overlay', () => 
   });
 });
 
-describe('MED-03 library search focus ring', () => {
-  it('search input does not suppress focus box-shadow/outline inline', () => {
-    const idx = LIBRARY.indexOf('data-testid="library-search"');
-    expect(idx).toBeGreaterThan(-1);
-    const block = LIBRARY.slice(idx, idx + 520);
-    expect(block).not.toContain('boxShadow');
-    expect(block).not.toContain("outline: 'none'");
+describe('MED-03 input focus ring', () => {
+  it('domain panel inputs do not suppress focus box-shadow/outline inline', () => {
+    // v4.3: the old library search box is gone (Omnibar covers search); panel
+    // inputs (manual IP / trust host / token) must keep the shared focus ring.
+    expect(LIBRARY).not.toContain("outline: 'none'");
+    expect(LIBRARY).not.toContain("boxShadow: 'none'");
+    expect(LIBRARY).toContain('panelInputStyle');
   });
 
   it('input focus ring is immediate (no 150ms transition delay)', () => {
@@ -318,7 +318,6 @@ describe('MED-R1 TerminalPanel keep-alive across session/tool/home switches', ()
       'key="keep-alive-ir"',
       'key="keep-alive-presets"',
       'key="keep-alive-logs"',
-      'key="keep-alive-adb-bridge"',
     ]) {
       expect(area, key).toContain(key);
     }

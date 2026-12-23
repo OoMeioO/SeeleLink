@@ -41,10 +41,16 @@ import {
   libraryFilterLabel,
   matchesConnection,
 } from '../../src/ui/components/libraryModel';
+import { buildHomeRecentItems } from '../../src/ui/components/homeModel';
 import {
-  HOME_QUICK_ACTIONS,
-  buildHomeRecentItems,
-} from '../../src/ui/components/homeModel';
+  DOMAINS,
+  DOMAIN_IDS,
+  domainForSessionKind,
+  domainForConnType,
+  domainForToolId,
+  buildDomainSavedRows,
+  localShellOptions,
+} from '../../src/ui/components/domainModel';
 import {
   buildSessionTabs,
   sessionTabStatus,
@@ -373,10 +379,6 @@ describe('LibrarySidebar model', () => {
 // ── Home model ───────────────────────────────────────────────────────────────
 
 describe('HomePage model', () => {
-  it('exposes the 6 quick actions', () => {
-    expect(HOME_QUICK_ACTIONS.map(a => a.id)).toEqual(['ssh', 'serial', 'netserial', 'android', 'ftp', 'ir']);
-  });
-
   it('builds recent cards from open sessions first, then recently used connections', () => {
     const sessions: WorkSession[] = [
       { key: 's-ssh', kind: 'ssh', connId: 'tab-1', title: 'prod-web', conn: CONNS[0] },
@@ -568,57 +570,120 @@ describe('uiStore N1 fields', () => {
 
 // ── Component / App surface checks (static) ──────────────────────────────────
 
-describe('N1 component surfaces (static)', () => {
+describe('v4.3 domain model', () => {
+  it('lists the 7 functional domains in order', () => {
+    expect(DOMAIN_IDS).toEqual(['terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']);
+    expect(DOMAINS.map(d => d.label)).toEqual(['终端', '串口', 'Tailnet', 'Android', 'IR', '设备', 'FTP']);
+    expect(DOMAINS.filter(d => d.hasDiscovery).map(d => d.id)).toEqual(['serial', 'tailnet', 'android', 'ir', 'device']);
+  });
+
+  it('maps session kinds / connection types / tool ids to domains', () => {
+    expect(domainForSessionKind('ssh')).toBe('terminal');
+    expect(domainForSessionKind('cmd')).toBe('terminal');
+    expect(domainForSessionKind('websocket')).toBe('terminal');
+    expect(domainForSessionKind('serial')).toBe('serial');
+    expect(domainForSessionKind('netserial')).toBe('tailnet');
+    expect(domainForSessionKind('android')).toBe('android');
+    expect(domainForSessionKind('ir')).toBe('ir');
+    expect(domainForSessionKind('device')).toBe('device');
+    expect(domainForSessionKind('ftp')).toBe('ftp');
+    expect(domainForConnType('powershell')).toBe('terminal');
+    expect(domainForConnType('netserial')).toBe('tailnet');
+    expect(domainForToolId('serial')).toBe('serial');
+    expect(domainForToolId('presets')).toBeNull();
+    expect(domainForToolId('settings')).toBeNull();
+  });
+
+  it('builds saved rows per domain with favorites and recent first', () => {
+    const meta: Record<string, ConnectionMeta> = {
+      'c-ssh': { favorite: false, groupId: null, lastUsedAt: 10 },
+      'c-serial': { favorite: true, groupId: null, lastUsedAt: 5 },
+      'c-ftp': { favorite: false, groupId: null, lastUsedAt: 20 },
+    };
+    const serial = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: [], domain: 'serial' });
+    expect(serial.map(r => r.conn.id)).toEqual(['c-serial']);
+    const ftp = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: [], domain: 'ftp' });
+    expect(ftp.map(r => r.conn.id)).toEqual(['c-ftp']);
+    const terminal = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: ['c-shell'], domain: 'terminal' });
+    expect(terminal.map(r => r.conn.id)).toEqual(['c-shell', 'c-ssh']);
+  });
+
+  it('derives platform-aware local shell options', () => {
+    expect(localShellOptions({ os: 'darwin', shells: [{ id: 'cmd', label: 'Zsh' }] } as any, true))
+      .toEqual([{ id: 'cmd', label: 'Zsh' }]);
+    expect(localShellOptions({ os: 'win32', shells: [{ id: 'powershell', label: 'PowerShell' }, { id: 'cmd', label: 'Bash' }] } as any, false))
+      .toEqual([{ id: 'powershell', label: 'PowerShell' }, { id: 'cmd', label: 'Bash' }]);
+    expect(localShellOptions(null, true)).toEqual([{ id: 'cmd', label: 'Zsh' }]);
+  });
+});
+
+// ── Component / App surface checks (static) ──────────────────────────────────
+
+describe('v4.3 component surfaces (static)', () => {
   const read = (rel: string) => readFileSync(resolve(__dirname, '../..', rel), 'utf-8');
 
-  it('GlobalBar has the §5.2 structure and test hooks', () => {
+  it('GlobalBar has exactly the 5 v4.3 controls and test hooks', () => {
     const src = read('src/ui/components/GlobalBar.tsx');
     for (const token of [
-      'data-testid="global-bar"', 'global-sidebar-toggle', 'omnibar',
-      '搜索连接、主机、串口，或输入命令…', 'layout-switch-', 'service-capsule',
-      'adb-capsule', 'global-new-connection', 'global-settings-button',
-      'global-theme-button', 'ui.globalBarHeight',
+      'data-testid="global-bar"', 'global-sidebar-toggle', 'global-view-name',
+      'omnibar', '搜索连接、主机、串口，或输入命令…', 'global-new-connection',
+      'showNewConnection', 'global-settings-button', 'ui.globalBarHeight',
+      'omnibarShortcutLabel',
     ]) {
       expect(src, token).toContain(token);
     }
+    for (const removed of ['layout-switch-', 'service-capsule', 'adb-capsule', 'global-theme-button']) {
+      expect(src, removed).not.toContain(removed);
+    }
   });
 
-  it('LibrarySidebar has all 5 discovery sources with distinct refresh/actions', () => {
+  it('LibrarySidebar is the 7-domain rail + detail panel (no bottom tools, no long discovery titles)', () => {
     const src = read('src/ui/components/LibrarySidebar.tsx');
     for (const token of [
-      'data-testid="library-sidebar"', 'data-lib-item', 'data-lib-section="favorites"',
-      'data-lib-section="recent"', 'data-lib-section="groups"',
-      '发现 · 本机串口', '发现 · Tailnet 节点', '发现 · Android 设备',
-      '发现 · IR 设备', '发现 · 局域网设备（Device Agent）',
-      'discovery-refresh-serial', 'discovery-refresh-tailnet',
-      'discovery-refresh-android', 'discovery-refresh-ir', 'discovery-refresh-device',
-      'netPairTarget', 'deviceCtx.pairDevice', 'data-testid={`library-tool-${tool.id}`}',
-      'library-tool-settings', 'library-add-group', 'data-testid="library-search"',
-      'data-testid="library-no-matches"',
+      'data-testid="library-sidebar"', 'data-testid="domain-rail"', 'data-testid="domain-panel"',
+      'data-testid="domain-panel-header"', 'data-testid={`domain-rail-${d.id}`}',
+      'DOMAINS', 'data-domain-section={id}', 'title="自动发现"', 'title="已保存 / 最近"',
+      '自动发现', '已保存 / 最近', '本地 Shell', 'domain-rail-tip',
+      'discovery-refresh-${selectedDomain}', 'data-lib-item', 'data-lib-menu',
+      'aria-label="设备 Token"', 'device-trust-button', 'data-testid="tailnet-manual-add"',
+      'data-testid="android-lan-scan"', 'SerialPresetBar', 'QuickKeys', 'netPairTarget',
+      'deviceCtx.pairDevice', 'domain-fold-', 'overlay?: boolean;', '...(overlay ? {',
     ]) {
       expect(src, token).toContain(token);
     }
+    for (const removed of [
+      'library-tool-', 'library-new-connection', 'library-search',
+      '发现 · 本机串口', '发现 · Tailnet 节点', '发现 · Android 设备',
+      '发现 · IR 设备', '发现 · 局域网设备（Device Agent）',
+    ]) {
+      expect(src, removed).not.toContain(removed);
+    }
   });
 
-  it('SessionTabs keeps data-session-key, close aria-label and right tools', () => {
+  it('SessionTabs hides when empty and keeps data-session-key + close aria-label (no right tools)', () => {
     const src = read('src/ui/components/SessionTabs.tsx');
     for (const token of [
       'data-testid="session-tabs"', 'data-session-key', 'data-session-tab',
-      'aria-label={`关闭 ${tab.title}`}', 'session-tabs-split',
-      'session-tabs-inspector', 'session-tabs-new', 'ui.sessionTabBarHeight',
-      'data-unread',
+      'aria-label={`关闭 ${tab.title}`', 'ui.sessionTabBarHeight', 'data-unread',
+      'if (tabs.length === 0) return null;',
     ]) {
       expect(src, token).toContain(token);
     }
+    for (const removed of ['session-tabs-split', 'session-tabs-inspector', 'session-tabs-new', '暂无打开的会话']) {
+      expect(src, removed).not.toContain(removed);
+    }
   });
 
-  it('HomePage implements 开始连接 / 快速开始 / 最近会话 cards', () => {
+  it('HomePage implements the simplified 开始连接 / 最近会话 home', () => {
     const src = read('src/ui/components/HomePage.tsx');
     for (const token of [
-      'data-testid="home-page"', '开始连接', '快速开始', '最近会话',
-      'home-quick-', 'home-recent-', 'home-quick-actions', 'omni-first-run-hint',
+      'data-testid="home-page"', '开始连接', '从左侧选择功能，或新建连接。', '最近会话',
+      'home-recent-', 'home-recent-empty', 'home-new-connection',
     ]) {
       expect(src, token).toContain(token);
+    }
+    for (const removed of ['home-quick-', 'omni-first-run-hint', '快速开始', '协议只是连接的属性']) {
+      expect(src, removed).not.toContain(removed);
     }
   });
 
@@ -637,10 +702,13 @@ describe('N1 component surfaces (static)', () => {
     expect(src).toMatch(/!isOmni && \([\s\S]*data-nav-tab/);
     for (const token of [
       '<GlobalBar', '<LibrarySidebar', '<SessionTabs', '<HomePage',
-      '<ProtocolPicker', '<AdbBridgeToolView', 'planSwitchTab',
+      '<ProtocolPicker', '<AdbBridgeSettings', 'planSwitchTab',
       'applySwitchTabRef', 'hydrateConnectionMeta', 'setActiveView',
+      'data-testid="settings-tool-panel-presets"', 'data-testid="settings-tool-panel-logs"',
+      'data-testid="settings-tool-panel-ir-library"', 'data-testid="omni-status-bar"',
     ]) {
       expect(src, token).toContain(token);
     }
+    expect(src).not.toContain('<AdbBridgeToolView');
   });
 });
