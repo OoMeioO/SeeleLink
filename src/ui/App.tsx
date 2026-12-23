@@ -1297,10 +1297,17 @@ export default function App() {
 
   const navigateToDomain = useCallback((id: DomainId) => {
     const def = getDomain(id);
-    setActiveTab(def.tab);
     setLibraryFilter(def.libraryFilter);
+    // From Home: focus the latest open session in this domain if one exists
+    // (keeps PaneHeader/split/inspector), otherwise show the domain overview/empty state.
+    const domainSessions = sessions.filter(s => domainForSessionKind(s.kind) === id);
+    if (domainSessions.length > 0) {
+      activateSession(domainSessions[domainSessions.length - 1]);
+      return;
+    }
+    setActiveTab(def.tab);
     if (isOmni) setActiveView({ kind: 'tool', id: def.toolId });
-  }, [isOmni, setActiveView]);
+  }, [isOmni, setActiveView, sessions, activateSession]);
 
   const handleSelectDomain = useCallback((id: DomainId) => {
     if (isNarrow) {
