@@ -229,7 +229,7 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
   if (other.length) grouped.push({ cat: '其他', items: other });
 
   return (
-    <div style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, boxSizing: 'border-box', padding: '14px 18px', color: fg, gap: 16, overflow: 'hidden' }}>
+    <div data-testid="preset-page" className="page-shell" style={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, boxSizing: 'border-box', padding: '16px 20px', color: 'var(--text, #ECEDEF)', gap: 16, overflow: 'hidden' }}>
       {/* left: preset list */}
       <div style={{ width: 280, overflow: 'auto', paddingRight: 4, flexShrink: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>

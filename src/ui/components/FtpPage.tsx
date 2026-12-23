@@ -368,19 +368,19 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
 
   // ── Render ──────────────────────────────────────────────────────────
   const inputStyle: React.CSSProperties = {
-    flex: 1, padding: '6px 8px', background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4,
-    color: colors.text, fontSize: 12, minWidth: 0,
+    flex: 1, padding: '6px 8px', background: 'var(--input, #121418)', border: '1px solid var(--input-border, #2A2F39)', borderRadius: 'var(--radius-sm, 6px)',
+    color: 'var(--text, #ECEDEF)', fontSize: 12, minWidth: 0,
   };
   const btnStyle: React.CSSProperties = {
-    padding: '6px 12px', background: colors.bgTertiary, color: colors.text,
-    border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', fontSize: 12,
+    padding: '6px 12px', background: 'var(--surface, #17191E)', color: 'var(--text, #ECEDEF)',
+    border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', fontSize: 12,
   };
   const fieldLabel: React.CSSProperties = { fontSize: 11, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 };
 
   return (
-    <div style={{ display: 'flex', height: '100%', width: '100%', minWidth: 0, background: colors.bg, color: colors.text, flexDirection: 'column' }}>
+    <div data-testid="ftp-page" className="page-shell" style={{ display: 'flex', height: '100%', width: '100%', minWidth: 0, background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)', flexDirection: 'column' }}>
       {/* ── Connection bar ── */}
-      <div style={{ padding: '10px 16px', borderBottom: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <div className="page-toolbar" style={{ padding: '10px 16px', borderBottom: '1px solid var(--border, #262A33)', background: 'var(--bg-secondary, #131418)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
         <Globe size={14} style={{ color: colors.primary, flexShrink: 0 }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 120 }}>
           <span style={fieldLabel}><Globe size={10} /> 主机</span>

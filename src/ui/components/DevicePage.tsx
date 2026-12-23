@@ -49,12 +49,15 @@ export function DevicePage({ visible }: { visible: boolean }) {
 
   return (
     <div
+      data-testid="device-page"
+      className="page-shell"
       style={{
         display: visible ? 'flex' : 'none',
         flex: 1,
         minHeight: 0,
         flexDirection: 'column',
-        background: c.bg,
+        background: 'var(--bg, #0E0F12)',
+        color: 'var(--text, #ECEDEF)',
       }}
     >
       {openTabs.length === 0 ? (
@@ -73,20 +76,21 @@ export function DevicePage({ visible }: { visible: boolean }) {
             style={{
               width: 64,
               height: 64,
-              borderRadius: 18,
-              background: c.bgSecondary,
-              border: `1px solid ${c.border}`,
+              borderRadius: 'var(--radius-lg, 12px)',
+              background: 'var(--surface, #17191E)',
+              border: '1px solid var(--border, #262A33)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              boxShadow: 'var(--shadow-xs)',
             }}
           >
-            <Monitor size={28} style={{ opacity: 0.35 }} />
+            <Monitor size={28} style={{ opacity: 0.5, color: 'var(--primary, #7FA8FF)' }} />
           </div>
-          <div style={{ fontSize: 13, color: c.textSecondary }}>选择左侧设备开始控制</div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary, #A6AAB3)' }}>选择左侧设备开始控制</div>
           <div style={{ display: 'flex', gap: 6 }}>
             {(['HDMI 画面', 'U 盘模拟', '串口桥接', 'FTP 浏览'] as const).map((t) => (
-              <span key={t} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: c.bgTertiary, color: c.textTertiary }}>
+              <span key={t} style={{ fontSize: 11, padding: '3px 9px', borderRadius: 999, background: 'var(--surface, #17191E)', border: '1px solid var(--border, #262A33)', color: 'var(--text-tertiary, #7C818C)' }}>
                 {t}
               </span>
             ))}

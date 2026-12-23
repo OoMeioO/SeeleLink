@@ -125,7 +125,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
 
   if (!tunnel) {
     return (
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: colors.bg, color: colors.textTertiary }}>
+      <div data-testid="adb-bridge-page" className="page-shell" style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', background: 'var(--bg, #0E0F12)', color: 'var(--text-tertiary, #7C818C)' }}>
         <Network size={56} style={{ marginBottom: 16, opacity: 0.3 }} />
         <div style={{ fontSize: 16, marginBottom: 8, color: colors.textSecondary }}>选择一个隧道</div>
         <div style={{ fontSize: 12 }}>
@@ -139,17 +139,17 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
     fontSize: 11, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 4, marginBottom: 4,
   };
   const inputStyle: React.CSSProperties = {
-    width: '100%', padding: '6px 8px', background: colors.bg, color: colors.text,
-    border: `1px solid ${colors.borderHover}`, borderRadius: 4, fontSize: 12, outline: 'none',
+    width: '100%', padding: '6px 8px', background: 'var(--input, #121418)', color: 'var(--text, #ECEDEF)',
+    border: '1px solid var(--input-border, #2A2F39)', borderRadius: 'var(--radius-sm, 6px)', fontSize: 12, outline: 'none',
     boxSizing: 'border-box',
   };
   const btnStyle: React.CSSProperties = {
-    padding: '6px 12px', background: colors.bgTertiary, color: colors.text,
-    border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', fontSize: 12,
+    padding: '6px 12px', background: 'var(--surface, #17191E)', color: 'var(--text, #ECEDEF)',
+    border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', fontSize: 12,
   };
 
   return (
-    <div style={{ flex: 1, overflow: 'auto', background: colors.bg, color: colors.text }}>
+    <div data-testid="adb-bridge-page" className="page-shell" style={{ flex: 1, overflow: 'auto', background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)' }}>
       <div style={{ padding: '16px 20px' }}>
         {/* Header */}
         <div style={{ fontSize: 16, fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -179,7 +179,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
         {/* ── Row: local status + linux usage ── */}
         <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginBottom: 16 }}>
           {/* Local adb server status */}
-          <div style={{ flex: 1, minWidth: 300, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 14 }}>
+          <div className="panel-card" style={{ flex: 1, minWidth: 300, background: 'var(--surface, #17191E)', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', padding: 14 }}>
             <div style={{ fontSize: 12, fontWeight: 600, color: colors.textSecondary, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Server size={13} style={{ verticalAlign: 'middle' }} /> 本机 adb server
               <button onClick={loadStatus} disabled={loadingStatus} style={{ marginLeft: 'auto', padding: '2px 6px', background: 'none', border: 'none', color: colors.textTertiary, cursor: 'pointer' }}>
@@ -251,7 +251,7 @@ export const AdbBridgePage: React.FC<AdbBridgePageProps> = ({ tunnel, onTunnelCh
           </div>
 
           {/* Linux usage hint */}
-          <div style={{ flex: 1, minWidth: 280, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: 8, padding: 14 }}>
+          <div className="panel-card" style={{ flex: 1, minWidth: 280, background: 'var(--surface, #17191E)', border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-lg, 12px)', padding: 14 }}>
             <div style={{ fontSize: 12, fontWeight: 600, color: colors.textSecondary, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
               <TerminalIcon size={13} style={{ verticalAlign: 'middle' }} /> Linux 侧用法
             </div>

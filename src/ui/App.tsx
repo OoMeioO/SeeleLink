@@ -66,6 +66,21 @@ import {
 } from './components/sessionAreaModel';
 import type { PaletteRow } from './components/commandPaletteModel';
 import type { HomeQuickActionId } from './components/homeModel';
+import {
+  SETTINGS_SECTIONS,
+  ZOOM_PRESETS,
+  LANGUAGE_OPTIONS,
+  buildThemeCards,
+  getSettingsSection,
+  motionPreferenceFromStorage,
+  languageFromStorage,
+  type SettingsSectionId,
+} from './components/settingsModel';
+import {
+  buildServiceCards,
+  buildServiceCapsules,
+  snapshotFromAppConfigs,
+} from './components/servicesModel';
 import { recentProtocolsFromConnections, type ProtocolOptionId } from './components/protocolPickerModel';
 import { planSwitchTab, toolViewLabel } from './layoutRouting';
 import { connectionEndpoint, connectionKindLabel } from './connectionFormat';
@@ -238,6 +253,9 @@ export default function App() {
   const [omniHintDismissed, setOmniHintDismissed] = useState(() => {
     try { return localStorage.getItem('seelelink-omni-hint-dismissed') === '1'; } catch { return false; }
   });
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('integrations');
+  const [uiLanguage, setUiLanguage] = useState<string>(() => languageFromStorage());
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() => motionPreferenceFromStorage().reducedMotion);
   const applySwitchTabRef = useRef<(tab: TabType) => void>(() => {});
   const [form, setForm] = useState({
     name: '', host: '', port: '22', username: '', password: '',
@@ -450,6 +468,15 @@ export default function App() {
   useEffect(() => {
     useWorkspaceStore.getState().hydrateConnectionMeta(savedConns);
   }, [savedConns]);
+
+  // N3 appearance preferences: language + manual reduced-motion flag.
+  useEffect(() => {
+    try { localStorage.setItem('seelelink-ui-language', uiLanguage); } catch { /* ignore */ }
+  }, [uiLanguage]);
+  useEffect(() => {
+    try { localStorage.setItem('seelelink-reduced-motion', reducedMotion ? '1' : '0'); } catch { /* ignore */ }
+    try { document.documentElement.dataset.reducedMotion = reducedMotion ? '1' : '0'; } catch { /* ignore */ }
+  }, [reducedMotion]);
   useEffect(() => {
     const api = window.electronAPI;
     if (!api?.uiGetConfig) return;
@@ -660,7 +687,7 @@ export default function App() {
     const onWebBridgeDisconnected = (ev: Event) => {
       const detail = (ev as CustomEvent).detail;
       if (detail && detail.wasConnected) {
-        showToast('WebBridge 已断开,3 秒后重连;若持续失败,请到 Settings → WebBridge 重新复制访问地址');
+        showToast('WebBridge 已断开，3 秒后重连；若持续失败，请到 设置 → 集成 → WebBridge 重新复制访问地址');
       }
     };
     window.addEventListener('seelelink:disconnected', onWebBridgeDisconnected);
@@ -1473,6 +1500,10 @@ export default function App() {
   const [mcpCfg, setMcpCfg] = useState<McpFormState | null>(null);
   const [mcpSavedCfg, setMcpSavedCfg] = useState<McpSavedState | null>(null);
   const [logCfg, setLogCfg] = useState<{ enabled: boolean; path: string } | null>(null);
+  const [wbCfgLite, setWbCfgLite] = useState<{
+    enabled?: boolean; host?: string; port?: number; listening?: boolean;
+    remote?: boolean; hasToken?: boolean; tokenSet?: boolean; lanIp?: string;
+  } | null>(null);
 
   useEffect(() => {
     // 与 irData 同款处理:浏览器模式挂载时 WebSocket 可能未认证,连接就绪后重取
@@ -1486,11 +1517,55 @@ export default function App() {
         }
       }).catch(() => {});
       window.electronAPI?.logGetConfig?.().then(c => { if (c) setLogCfg({ enabled: !!c.enabled, path: c.path || '' }); }).catch(() => {});
+      window.electronAPI?.webBridgeGetConfig?.().then((c: any) => {
+        if (c) {
+          setWbCfgLite({
+            enabled: !!c.enabled,
+            host: c.host,
+            port: c.port,
+            listening: c.listening,
+            remote: c.remote,
+            hasToken: c.hasToken,
+            tokenSet: c.tokenSet,
+            lanIp: c.lanIp,
+          });
+        }
+      }).catch(() => {});
     };
     loadApiCfgs();
     window.addEventListener('seelelink:connected', loadApiCfgs);
-    return () => window.removeEventListener('seelelink:connected', loadApiCfgs);
+    const poll = setInterval(() => {
+      if (document.hidden) return;
+      window.electronAPI?.controlApiGetConfig?.().then(c => { if (c) setControlCfg({ ...c }); }).catch(() => {});
+      window.electronAPI?.mcpApiGetConfig?.().then(c => {
+        if (c) {
+          const next = mcpConfigToForm(c);
+          setMcpCfg(next);
+          setMcpSavedCfg(mcpFormToSaved(next));
+        }
+      }).catch(() => {});
+      window.electronAPI?.webBridgeGetConfig?.().then((c: any) => {
+        if (c) {
+          setWbCfgLite({
+            enabled: !!c.enabled, host: c.host, port: c.port, listening: c.listening,
+            remote: c.remote, hasToken: c.hasToken, tokenSet: c.tokenSet, lanIp: c.lanIp,
+          });
+        }
+      }).catch(() => {});
+    }, 5000);
+    return () => {
+      window.removeEventListener('seelelink:connected', loadApiCfgs);
+      clearInterval(poll);
+    };
   }, []);
+
+  const serviceSnapshot = useMemo(() => snapshotFromAppConfigs({
+    control: controlCfg,
+    mcp: mcpCfg,
+    webBridge: wbCfgLite,
+  }), [controlCfg, mcpCfg, wbCfgLite]);
+  const serviceCards = useMemo(() => buildServiceCards(serviceSnapshot), [serviceSnapshot]);
+  const serviceCapsules = useMemo(() => buildServiceCapsules(serviceSnapshot), [serviceSnapshot]);
 
   const saveControlCfg = async () => {
     if (!controlCfg) return;
@@ -1557,7 +1632,7 @@ export default function App() {
 
   const cfgInput: React.CSSProperties = { padding: '4px 6px', fontSize: 11, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text, minWidth: 0 };
   const cfgBtn: React.CSSProperties = { padding: '4px 10px', fontSize: 11, borderRadius: 4, cursor: 'pointer', flexShrink: 0 };
-  const cfgBtnPrimary: React.CSSProperties = { ...cfgBtn, background: colors.primary, color: '#fff', border: 'none' };
+  const cfgBtnPrimary: React.CSSProperties = { ...cfgBtn, background: 'var(--primary, #7FA8FF)', color: 'var(--on-primary, #0B1020)', border: 'none' };
   const cfgBtnGhost: React.CSSProperties = { ...cfgBtn, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}` };
 
   // The Copy Config control always describes the persisted/running server, not
@@ -1835,402 +1910,478 @@ export default function App() {
       color: colors.textTertiary,
     }}>
       <Activity size={48} style={{ opacity: 0.3, marginBottom: 16 }} />
-      <div style={{ fontSize: 14, marginBottom: 4 }}>Select a connection to get started</div>
-      <div style={{ fontSize: 12, opacity: 0.7 }}>Or click + to add a new connection</div>
+      <div style={{ fontSize: 14, marginBottom: 4 }}>选择左侧连接，或新建一个</div>
+      <div style={{ fontSize: 12, opacity: 0.7 }}>点击 + 新建连接</div>
     </div>
   );
 
-  // Settings row helper — consistent visual pattern for Settings page
+  // N3 Settings two-column layout: 通用 / 外观 / 集成 / 工作区与路径 / 关于与更新
   function SettingsRow({ icon, label, description, children }: {
     icon: React.ReactNode; label: string; description: string; children: React.ReactNode;
   }) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-          <div style={{ color: colors.textSecondary, marginTop: 2, flexShrink: 0 }}>{icon}</div>
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>{label}</div>
-            <div style={{ fontSize: 11, color: colors.textSecondary, marginTop: 2 }}>{description}</div>
+      <div className="settings-row">
+        <div className="settings-row-main">
+          <div style={{ color: 'var(--text-secondary)', marginTop: 2, flexShrink: 0 }}>{icon}</div>
+          <div style={{ minWidth: 0 }}>
+            <div className="settings-row-label">{label}</div>
+            <div className="settings-row-desc">{description}</div>
           </div>
         </div>
-        <div style={{ flexShrink: 0, marginLeft: 16 }}>{children}</div>
+        <div className="settings-row-control">{children}</div>
       </div>
     );
   }
 
-  // Render Settings content
-  const renderSettings = () => (
-    <div style={{ padding: ui.settingsPadding, flex: 1, overflow: 'auto', width: '100%', maxWidth: ui.settingsMaxWidth, margin: '0 auto', boxSizing: 'border-box' }}>
-      <h2 style={{ fontSize: ui.settingsTitleSize, fontWeight: 600, marginBottom: 20, color: colors.text, display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Settings size={20} style={{ verticalAlign: 'middle' }} /> Settings
-      </h2>
+  const settingsInputStyle: React.CSSProperties = {
+    padding: '5px 8px', fontSize: 12, background: 'var(--input, #121418)',
+    border: '1px solid var(--input-border, #2A2F39)', borderRadius: 'var(--radius-sm, 6px)',
+    color: 'var(--text, #ECEDEF)', minWidth: 0,
+  };
+  const settingsBtnStyle: React.CSSProperties = {
+    height: 28, padding: '0 10px', fontSize: 11, borderRadius: 'var(--radius-sm, 6px)',
+    border: '1px solid var(--border, #262A33)', background: 'var(--surface, #17191E)',
+    color: 'var(--text, #ECEDEF)', cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap',
+  };
+  const settingsPrimaryBtnStyle: React.CSSProperties = {
+    ...settingsBtnStyle, border: '1px solid transparent',
+    background: 'var(--primary, #7FA8FF)', color: 'var(--on-primary, #0B1020)', fontWeight: 500,
+  };
+  const settingsGhostBtnStyle: React.CSSProperties = {
+    ...settingsBtnStyle, background: 'var(--bg-tertiary, #17191E)', color: 'var(--text-secondary, #A6AAB3)',
+  };
 
-      {/* Design Theme - 4 row layout */}
-      <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
-        {/* Row 1: Label with icon */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 4 }}>
-          <Palette size={16} style={{ color: colors.textSecondary, flexShrink: 0 }} />
-          <span style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>Design Theme</span>
-          <button
-            type="button"
-            data-testid="theme-reset-default"
-            onClick={() => setDesignTheme(null)}
-            title="恢复默认主题（Atelier 曜石）"
-            style={{ ...styles.button, marginLeft: 'auto', fontSize: 11, padding: '3px 10px' }}
-          >
-            恢复默认主题
-          </button>
-        </div>
-        {/* Row 2: Description */}
-        <div style={{ fontSize: 11, color: colors.textSecondary, marginBottom: 10, paddingLeft: 28 }}>
-          Choose a design theme for the interface
-        </div>
-        {/* Row 3: Dark Themes */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 28, marginBottom: 8 }}>
-          {availableDesignThemes.filter(t => !(t.mode === 'light' || (t.mode === undefined && t.id.includes('light')))).map(t => {
-            const isActive = designTheme?.id === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setDesignTheme(t)}
-                title={t.description}
-                style={{
-                  padding: '6px 14px',
-                  fontSize: 12,
-                  border: `1px solid ${isActive ? colors.primary : colors.border}`,
-                  borderRadius: theme.radius.md,
-                  backgroundColor: isActive ? colors.primary + '25' : colors.bgTertiary,
-                  color: isActive ? colors.primary : colors.text,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  transition: 'all 0.15s',
-                  fontWeight: isActive ? 600 : 400,
-                  boxShadow: isActive ? `0 0 0 2px ${colors.primary}35` : 'none',
-                }}
-              >
-                <span style={{ display: 'flex', gap: 3 }}>
-                  {t.swatches.map((color, i) => (
-                    <span
-                      key={i}
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        backgroundColor: color,
-                        display: 'inline-block',
-                        border: '1px solid rgba(128,128,128,0.4)',
-                      }}
-                    />
-                  ))}
-                </span>
-                {t.name}
-              </button>
-            );
-          })}
-        </div>
-        {/* Row 4: Light Themes */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', paddingLeft: 28 }}>
-          {availableDesignThemes.filter(t => t.mode === 'light' || (t.mode === undefined && t.id.includes('light'))).map(t => {
-            const isActive = designTheme?.id === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setDesignTheme(t)}
-                title={t.description}
-                style={{
-                  padding: '6px 14px',
-                  fontSize: 12,
-                  border: `1px solid ${isActive ? colors.primary : colors.border}`,
-                  borderRadius: theme.radius.md,
-                  backgroundColor: isActive ? colors.primary + '25' : colors.bgTertiary,
-                  color: isActive ? colors.primary : colors.text,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  transition: 'all 0.15s',
-                  fontWeight: isActive ? 600 : 400,
-                  boxShadow: isActive ? `0 0 0 2px ${colors.primary}35` : 'none',
-                }}
-              >
-                <span style={{ display: 'flex', gap: 3 }}>
-                  {t.swatches.map((color, i) => (
-                    <span
-                      key={i}
-                      style={{
-                        width: 8,
-                        height: 8,
-                        borderRadius: '50%',
-                        backgroundColor: color,
-                        display: 'inline-block',
-                        border: '1px solid rgba(128,128,128,0.4)',
-                      }}
-                    />
-                  ))}
-                </span>
-                {t.name}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+  const renderSettings = () => {
+    const sectionMeta = getSettingsSection(settingsSection);
+    const themeCards = buildThemeCards(availableDesignThemes, designTheme?.id);
+    const cardOf = (id: string) => serviceCards.find(c => c.id === id);
+    const dotClass = (health?: string) => health === 'running' ? 'status-dot status-dot--ok' : health === 'error' ? 'status-dot status-dot--err' : health === 'disabled' ? 'status-dot status-dot--idle' : 'status-dot status-dot--warn';
 
-      {/* 布局预设（N0：仅存储与设置项；N1 的 Omni 外壳消费；默认 Omni，经典布局为回退） */}
-      <SettingsRow
-        icon={<LayoutTemplate size={16} style={{ verticalAlign: 'middle' }} />}
-        label="布局预设"
-        description={`Omni 统一连接库（默认）或经典协议标签布局（当前：${layoutPreset === 'classic' ? '经典布局' : 'Omni'}）；经典布局在后续版本接入，选择会被保留`}
-      >
-        <select
-          data-testid="layout-preset-select"
-          aria-label="布局预设"
-          value={layoutPreset || DEFAULT_LAYOUT_PRESET}
-          onChange={e => handleLayoutSwitch(e.target.value as LayoutPreset)}
-          style={{ ...cfgInput, width: 160 }}
-        >
-          <option value="omni">Omni（默认）</option>
-          <option value="classic">经典布局</option>
-        </select>
-      </SettingsRow>
-
-      {/* Zoom */}
-      <SettingsRow icon={<ZoomIn size={16} style={{ verticalAlign: 'middle' }} />} label="Zoom" description="Adjust UI scale">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <button type="button" title="Zoom out" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...styles.button, width: 28, height: 28, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><ZoomOut size={14} style={{ verticalAlign: 'middle' }} /></button>
-          <span style={{ fontSize: 12, color: colors.text, minWidth: 40, textAlign: 'center' }}>{zoom}%</span>
-          <button type="button" title="Zoom in" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...styles.button, width: 28, height: 28, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><ZoomIn size={14} style={{ verticalAlign: 'middle' }} /></button>
-          <button type="button" title="Reset zoom" onClick={() => { setZoom(100); localStorage.setItem('seelelink-zoom', '100'); }} style={{ ...styles.button, width: 28, height: 28, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', marginLeft: 4 }}><Minus size={14} style={{ verticalAlign: 'middle' }} /></button>
-        </div>
-      </SettingsRow>
-
-      {/* Control API */}
-      <SettingsRow icon={<Server size={16} style={{ verticalAlign: 'middle' }} />} label="Control API" description="TCP JSON 控制端点(默认 127.0.0.1:9380),供脚本 / AI 调用">
-        {controlCfg && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
-              <input type="checkbox" checked={controlCfg.enabled} onChange={e => setControlCfg({ ...controlCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
-            </label>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
-              <input value={controlCfg.host} onChange={e => setControlCfg({ ...controlCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
-              <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
-              <input value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
-              <button onClick={saveControlCfg} style={cfgBtnPrimary}>保存</button>
-              <button onClick={() => window.electronAPI?.controlApiRestart?.()} style={cfgBtnGhost}>重启服务</button>
-            </div>
-          </div>
-        )}
-      </SettingsRow>
-
-      {/* MCP Server */}
-      <SettingsRow icon={<TerminalSquare size={16} style={{ verticalAlign: 'middle' }} />} label="MCP Server" description="Model Context Protocol 服务(默认 127.0.0.1:9381),OpenClaw / Claude 等经此集成">
-        {mcpCfg && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
-            {!isElectronShell && (
-              <div data-testid="mcp-browser-readonly-note" style={{ fontSize: 10, color: colors.textTertiary }}>
-                浏览器模式仅可查看 MCP 配置；保存、重启、Token 修改与 Copy Config 仅支持桌面端本地设置。
-              </div>
-            )}
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
-              <input data-testid="mcp-enabled" type="checkbox" disabled={!isElectronShell} checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
-            </label>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, color: colors.textSecondary }}>Host</span>
-              <input data-testid="mcp-host" disabled={!isElectronShell} value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...cfgInput, width: 140 }} />
-              <span style={{ fontSize: 11, color: colors.textSecondary }}>Port</span>
-              <input data-testid="mcp-port" disabled={!isElectronShell} value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...cfgInput, width: 80 }} />
-              <button data-testid="mcp-save" disabled={!isElectronShell} onClick={saveMcpCfg} style={cfgBtnPrimary}>保存</button>
-              <button data-testid="mcp-restart" disabled={!isElectronShell} onClick={restartMcpCfg} style={cfgBtnGhost}>重启服务</button>
-            </div>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 11, color: colors.textSecondary }}>token(可选)</span>
-              <input
-                data-testid="mcp-token"
-                disabled={!isElectronShell}
-                value={mcpCfg.token || ''}
-                onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value, tokenDirty: true })}
-                placeholder={mcpCfg.tokenSet && !mcpCfg.tokenDirty ? '已配置 token（留空保持不变）' : '留空 = 不校验'}
-                style={{ ...cfgInput, flex: 1 }}
-              />
-              {mcpCfg.tokenSet && (
-                <button type="button" disabled={!isElectronShell} onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={cfgBtnGhost}>清除</button>
-              )}
-            </div>
-            {mcpCfg.tokenSet && !mcpCfg.tokenDirty && (
-              <span style={{ fontSize: 10, color: colors.textTertiary }}>已配置 token；输入新值可替换，点「清除」可移除</span>
-            )}
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                data-testid="mcp-copy-config"
-                onClick={copyMcpConfig}
-                disabled={!mcpCopyAvailability.enabled}
-                aria-disabled={!mcpCopyAvailability.enabled}
-                aria-describedby="mcp-copy-config-reason"
-                title={mcpCopyAvailability.enabled ? '复制已保存并运行中的 mcpServers / claude_desktop_config JSON' : mcpCopyAvailability.reason}
-                style={{ ...cfgBtnGhost, ...(mcpCopyAvailability.enabled ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}
-              >复制配置</button>
-              <span id="mcp-copy-config-reason" style={{ fontSize: 10, color: colors.textTertiary }}>
-                {mcpCopyAvailability.enabled
-                  ? '复制已保存并运行中的配置'
-                  : mcpCopyAvailability.reason}
-              </span>
-            </div>
-          </div>
-        )}
-      </SettingsRow>
-
-      {/* 会话日志 */}
-      <SettingsRow icon={<FileText size={16} style={{ verticalAlign: 'middle' }} />} label="会话日志" description="终端会话日志:启用开关与保存目录(留空 = 跟随工作区 logs)">
-        {logCfg && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: colors.textSecondary, cursor: 'pointer' }}>
-              <input type="checkbox" checked={logCfg.enabled} onChange={e => setLogCfg({ ...logCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
-            </label>
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <input value={logCfg.path} onChange={e => setLogCfg({ ...logCfg, path: e.target.value })} placeholder="默认: 工作区 logs 目录" style={{ ...cfgInput, flex: 1, minWidth: 160 }} />
-              <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setLogCfg({ ...logCfg, path: d }); }} style={cfgBtnGhost}>选择目录</button>
-              <button onClick={saveLogCfg} style={cfgBtnPrimary}>保存</button>
-            </div>
-          </div>
-        )}
-      </SettingsRow>
-
-      {/* WebBridge - Web UI Access */}
-      <WebBridgeSettings />
-
-      {/* Background mode + auto-launch */}
-      <BackgroundModeSettings />
-
-      {/* 工作区与路径(合并 Session Logs + 工作区:统一根目录,每项可独立配置) */}
-      <SettingsRow icon={<HardDrive size={16} style={{ verticalAlign: 'middle' }} />} label="工作区与路径" description="统一工作区,各子项(日志/FTP下载/tmp/截图)可跟随根目录或独立配置;所有文件按此落盘">
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
-          {/* 根目录 */}
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input
-              type="text"
-              value={workspaceRoot}
-              onChange={e => setWorkspaceRoot(e.target.value)}
-              placeholder="默认: ~/.seelelink/workspace(留空 = 默认)"
-              style={{ flex: 1, padding: '5px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text, minWidth: 0 }}
-            />
-            <button onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) saveWorkspace(dir); }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>选择目录</button>
-            <button onClick={() => saveWorkspace(workspaceRoot)} style={{ padding: '5px 10px', fontSize: 11, background: colors.primary, color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer' }}>应用</button>
-            <button onClick={() => saveWorkspace('')} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>默认</button>
-          </div>
-
-          {/* 各子项:跟随工作区 或 独立路径 */}
-          {(Object.keys(WORKSPACE_ITEM_LABELS) as (keyof WorkspaceItems)[]).map(key => {
-            const meta = WORKSPACE_ITEM_LABELS[key];
-            const item = workspaceCfg?.items?.[key];
-            const mode = item?.mode || 'workspace';
-            const resolved = workspaceCfg?.paths?.[key] || '';
-            return (
-              <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, color: colors.textSecondary, width: 84, flexShrink: 0 }}>{meta.label}</span>
-                <button onClick={() => setWorkspaceItem(key, { mode: mode === 'workspace' ? 'custom' : 'workspace', path: item?.path || '' })}
-                  style={{ padding: '3px 8px', fontSize: 10, border: `1px solid ${colors.border}`, borderRadius: 4, background: mode === 'custom' ? colors.primary + '2a' : colors.bgTertiary, color: colors.text, cursor: 'pointer', flexShrink: 0 }}>
-                  {mode === 'custom' ? '独立路径' : '跟随工作区'}
-                </button>
-                {mode === 'custom' ? (
-                  <>
-                    <input type="text" value={item?.path || ''} placeholder={meta.hint}
-                      onChange={e => setWorkspaceItem(key, { mode: 'custom', path: e.target.value })}
-                      style={{ flex: 1, minWidth: 140, padding: '4px 6px', fontSize: 11, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }} />
-                    <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setWorkspaceItem(key, { mode: 'custom', path: d }); }}
-                      style={{ padding: '3px 8px', fontSize: 10, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer', flexShrink: 0 }}>浏览</button>
-                  </>
-                ) : (
-                  <span style={{ fontSize: 11, color: colors.textTertiary, wordBreak: 'break-all', minWidth: 0 }} title={resolved}>{resolved}</span>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      </SettingsRow>
-
-      {/* ADB Bridge:SSH 反向隧道(原独立导航页迁入 Settings) */}
-      <SettingsRow icon={<Network size={16} style={{ verticalAlign: 'middle' }} />} label="ADB Bridge" description="通过 SSH 反向隧道把本机 adb server 暴露给远程 Linux;隧道配置保存在 config.yaml(data.adbTunnels)">
-        <AdbBridgeSettings
-          tunnels={tunnels}
-          selectedTunnelId={selectedTunnelId}
-          onSelect={setSelectedTunnelId}
-          onAdd={addNewTunnel}
-          onDelete={deleteTunnel}
-          onTunnelChange={updateTunnel}
-          onTunnelSave={saveTunnel}
-        />
-      </SettingsRow>
-
-      {/* 用户配置文件(config.yaml:设置 + SSH/Serial/FTP 连接;应用更新不动它) */}
-      <SettingsRow icon={<FileText size={16} style={{ verticalAlign: 'middle' }} />} label="用户配置文件" description="所有设置与连接均保存在此独立文件,应用更新不会改动;可打开查看/备份">
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 300 }}>
-          <code style={{ flex: 1, minWidth: 200, fontSize: 11, color: colors.textSecondary, wordBreak: 'break-all', background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
-          <button onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>打开</button>
-          <button onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={{ padding: '5px 10px', fontSize: 11, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4, cursor: 'pointer' }}>复制</button>
-        </div>
-      </SettingsRow>
-
-      {/* Window Capture */}
-      <SettingsRow icon={<MonitorIcon size={16} style={{ verticalAlign: 'middle' }} />} label="Window Capture" description="How to capture the SeeleLink window screenshot">
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-          {([
-            { key: 'auto', label: 'Auto' },
-            { key: 'foreground', label: 'Foreground' },
-            // GDI 是 Windows 专有截图后端，其他平台不展示
-            ...(gdiSupported ? [{ key: 'gdi' as const, label: 'GDI' }] : []),
-          ] as const).map(({ key, label }) => (
+    return (
+      <div className="settings-page" data-testid="settings-page">
+        {/* Left: 216px section navigation */}
+        <nav className="settings-nav" aria-label="设置分区" data-testid="settings-nav">
+          <div className="settings-nav-title">设置</div>
+          {SETTINGS_SECTIONS.map(section => (
             <button
+              key={section.id}
               type="button"
-              key={key}
-              onClick={() => handleWindowCaptureModeChange(key)}
-              style={{
-                padding: '4px 10px',
-                fontSize: 11,
-                border: `1px solid ${windowCaptureMode === key ? colors.primary || '#4a9eff' : colors.border}`,
-                borderRadius: 4,
-                backgroundColor: windowCaptureMode === key ? (colors.primary || '#4a9eff') + '22' : colors.bg,
-                color: windowCaptureMode === key ? (colors.primary || '#4a9eff') : colors.text,
-                cursor: 'pointer',
-              }}
+              className="settings-nav-item"
+              data-testid={`settings-nav-${section.id}`}
+              data-settings-section={section.id}
+              aria-current={settingsSection === section.id ? 'page' : undefined}
+              onClick={() => setSettingsSection(section.id)}
             >
-              {label}
+              {section.id === 'general' && <Settings size={14} />}
+              {section.id === 'appearance' && <Palette size={14} />}
+              {section.id === 'integrations' && <Server size={14} />}
+              {section.id === 'workspace' && <Folder size={14} />}
+              {section.id === 'about' && <Info size={14} />}
+              {section.label}
             </button>
           ))}
+        </nav>
+
+        {/* Right: content max 760px */}
+        <div className="settings-content">
+          <div className="settings-content-inner">
+            <h2 data-testid="settings-title" style={{ fontSize: 20, fontWeight: 600, margin: '0 0 4px', color: 'var(--text, #ECEDEF)', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Settings size={20} style={{ verticalAlign: 'middle' }} /> {sectionMeta.title}
+            </h2>
+            <p style={{ fontSize: 12, color: 'var(--text-secondary, #A6AAB3)', margin: '0 0 18px', lineHeight: 1.5 }}>
+              {sectionMeta.description}
+            </p>
+
+            {/* ── 外观 ─────────────────────────────────────────────── */}
+            {settingsSection === 'appearance' && (
+              <div data-settings-panel="appearance">
+                <div className="settings-group">
+                  <div className="settings-group-title">设计主题</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '0 16px 8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-secondary, #A6AAB3)', flex: 1, minWidth: 180 }}>
+                      Atelier 曜石 / 月白置顶；保留原 16 套主题与上传 DESIGN.md / URL 导入。
+                    </span>
+                    <button type="button" data-testid="open-theme-gallery" onClick={() => setShowGallery(true)} title="主题画廊（含上传 DESIGN.md / URL 导入）" style={settingsBtnStyle}>打开主题画廊</button>
+                    <button type="button" data-testid="theme-reset-default" onClick={() => setDesignTheme(null)} title="恢复默认主题（Atelier 曜石）" style={settingsBtnStyle}>恢复默认主题</button>
+                  </div>
+                  <div className="settings-theme-grid" data-testid="settings-theme-grid">
+                    {themeCards.map(card => (
+                      <button
+                        key={card.id}
+                        type="button"
+                        className="settings-theme-card"
+                        data-testid={`settings-theme-${card.id}`}
+                        data-active={card.active ? 'true' : 'false'}
+                        onClick={() => {
+                          const t = availableDesignThemes.find(x => x.id === card.id);
+                          if (t) setDesignTheme(t);
+                        }}
+                        title={card.description}
+                      >
+                        <span style={{ display: 'flex', gap: 4 }}>
+                          {card.swatches.map((c, i) => (
+                            <span key={i} style={{ width: 14, height: 14, borderRadius: 4, backgroundColor: c, border: '1px solid var(--border, #262A33)' }} />
+                          ))}
+                        </span>
+                        <span style={{ fontSize: 12, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{card.name}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', display: 'flex', gap: 4 }}>
+                          {card.atelier ? 'Atelier' : card.mode === 'light' ? '浅色' : '深色'}{card.active ? ' · 当前' : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="settings-group">
+                  <div className="settings-group-title">界面与布局</div>
+                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="预设 90 / 100 / 110 / 125%，也可使用 −/+ 微调（50–200%）">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <div className="settings-segmented" role="group" aria-label="界面缩放">
+                        {ZOOM_PRESETS.map(v => (
+                          <button
+                            key={v}
+                            type="button"
+                            data-testid={`zoom-preset-${v}`}
+                            data-active={zoom === v ? 'true' : 'false'}
+                            onClick={() => { setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                          >
+                            {v}%
+                          </button>
+                        ))}
+                      </div>
+                      <span style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', minWidth: 50, textAlign: 'right' }}>当前 {zoom}%</span>
+                      <button type="button" title="缩小" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Minus size={13} /></button>
+                      <button type="button" title="放大" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Plus size={13} /></button>
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow icon={<Globe size={16} />} label="界面语言" description="界面文案以中文为主；技术专名保留英文（Control API、MCP Server、WebBridge、Tailnet、TLS）">
+                    <select
+                      data-testid="ui-language-select"
+                      aria-label="界面语言"
+                      value={uiLanguage}
+                      onChange={e => setUiLanguage(e.target.value)}
+                      style={{ ...settingsInputStyle, width: 180 }}
+                    >
+                      {LANGUAGE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </SettingsRow>
+                  <SettingsRow icon={<Activity size={16} />} label="减少动效" description="禁用过渡与动画；同时尊重系统 prefers-reduced-motion">
+                    <button
+                      type="button"
+                      data-testid="reduced-motion-toggle"
+                      aria-pressed={reducedMotion ? 'true' : 'false'}
+                      onClick={() => setReducedMotion(v => !v)}
+                      style={{
+                        ...settingsBtnStyle,
+                        borderColor: reducedMotion ? 'var(--primary, #7FA8FF)' : 'var(--border, #262A33)',
+                        color: reducedMotion ? 'var(--primary, #7FA8FF)' : 'var(--text, #ECEDEF)',
+                        background: reducedMotion ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--surface, #17191E)',
+                      }}
+                    >
+                      {reducedMotion ? '已开启' : '已关闭'}
+                    </button>
+                  </SettingsRow>
+                  <SettingsRow icon={<LayoutTemplate size={16} />} label="布局预设" description={`Omni 统一连接库（默认）或经典协议标签布局；当前：${layoutPreset === 'classic' ? '经典布局' : 'Omni'}`}>
+                    <select
+                      data-testid="layout-preset-select"
+                      aria-label="布局预设"
+                      value={layoutPreset || DEFAULT_LAYOUT_PRESET}
+                      onChange={e => handleLayoutSwitch(e.target.value as LayoutPreset)}
+                      style={{ ...settingsInputStyle, width: 160 }}
+                    >
+                      <option value="omni">Omni（默认）</option>
+                      <option value="classic">经典布局</option>
+                    </select>
+                  </SettingsRow>
+                </div>
+              </div>
+            )}
+
+            {/* ── 通用 ─────────────────────────────────────────────── */}
+            {settingsSection === 'general' && (
+              <div data-settings-panel="general">
+                <div className="settings-group">
+                  <div className="settings-group-title">会话与日志</div>
+                  <SettingsRow icon={<FileText size={16} />} label="会话日志" description="终端会话日志：启用开关与保存目录（留空 = 跟随工作区 logs）；区别于工具区的「日志会话」">
+                    {logCfg ? (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 340 }}>
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={logCfg.enabled} onChange={e => setLogCfg({ ...logCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+                        </label>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <input value={logCfg.path} onChange={e => setLogCfg({ ...logCfg, path: e.target.value })} placeholder="默认: 工作区 logs 目录" style={{ ...settingsInputStyle, flex: 1, minWidth: 160 }} />
+                          <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setLogCfg({ ...logCfg, path: d }); }} style={settingsGhostBtnStyle}>选择目录</button>
+                          <button onClick={saveLogCfg} style={settingsPrimaryBtnStyle}>保存</button>
+                        </div>
+                      </div>
+                    ) : <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>加载中…</span>}
+                  </SettingsRow>
+                </div>
+
+                <div className="settings-group">
+                  <div className="settings-group-title">启动与后台</div>
+                  <BackgroundModeSettings />
+                </div>
+
+                <div className="settings-group">
+                  <div className="settings-group-title">系统与行为</div>
+                  <SettingsRow icon={<MonitorIcon size={16} />} label="窗口截图" description="截取 SeeleLink 窗口时的后端选择（GDI 仅 Windows 可用）">
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {([
+                        { key: 'auto', label: '自动' },
+                        { key: 'foreground', label: '前台窗口' },
+                        ...(gdiSupported ? [{ key: 'gdi' as const, label: 'GDI' }] : []),
+                      ] as const).map(({ key, label }) => (
+                        <button
+                          type="button"
+                          key={key}
+                          onClick={() => handleWindowCaptureModeChange(key)}
+                          data-active={windowCaptureMode === key ? 'true' : 'false'}
+                          style={{
+                            ...settingsBtnStyle,
+                            borderColor: windowCaptureMode === key ? 'var(--primary, #7FA8FF)' : 'var(--border, #262A33)',
+                            backgroundColor: windowCaptureMode === key ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--surface, #17191E)',
+                            color: windowCaptureMode === key ? 'var(--primary, #7FA8FF)' : 'var(--text, #ECEDEF)',
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </SettingsRow>
+                  <SettingsRow icon={<Folder size={16} />} label="SSH 路径跟随" description="终端里执行 cd 切换目录时，文件面板跟随显示该目录内容（需 SSH 连接已建立）">
+                    <button
+                      type="button"
+                      onClick={toggleFollowPath}
+                      style={{
+                        ...settingsBtnStyle,
+                        borderColor: followEnabled ? 'var(--primary, #7FA8FF)' : 'var(--border, #262A33)',
+                        backgroundColor: followEnabled ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--surface, #17191E)',
+                        color: followEnabled ? 'var(--primary, #7FA8FF)' : 'var(--text, #ECEDEF)',
+                      }}
+                    >
+                      {followEnabled ? '已开启（跟随）' : '已关闭'}
+                    </button>
+                  </SettingsRow>
+                </div>
+
+                <div className="settings-group">
+                  <div className="settings-group-title">配置文件</div>
+                  <SettingsRow icon={<FileText size={16} />} label="用户配置文件" description="所有设置与连接均保存在此独立文件，应用更新不会改动；可打开查看/备份">
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 300 }}>
+                      <code style={{ flex: 1, minWidth: 200, fontSize: 11, color: 'var(--text-secondary)', wordBreak: 'break-all', background: 'var(--bg, #0E0F12)', border: '1px solid var(--border, #262A33)', borderRadius: 6, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
+                      <button onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={settingsGhostBtnStyle}>打开</button>
+                      <button onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={settingsGhostBtnStyle}>复制</button>
+                    </div>
+                  </SettingsRow>
+                </div>
+              </div>
+            )}
+
+            {/* ── 集成 ─────────────────────────────────────────────── */}
+            {settingsSection === 'integrations' && (
+              <div data-settings-panel="integrations">
+                <div className="callout" style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 'var(--radius-md, 8px)', border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  安全默认：Control API / MCP Server / WebBridge 默认仅绑定本机回环；远程访问需显式配置 allowRemote 与强 token（建议 TLS）。浏览器模式下 MCP 与部分设置只读，Token 不会回显明文。
+                </div>
+
+                {/* Control API */}
+                <section data-testid="service-card-control-api" className="service-card">
+                  <div className="service-card-head">
+                    <span className={dotClass(cardOf('control-api')?.health)} />
+                    <Server size={15} style={{ color: 'var(--text-secondary)' }} />
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>Control API</span>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{cardOf('control-api')?.address || '127.0.0.1:9380'}</span>
+                    <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-tertiary)' }}>{cardOf('control-api')?.healthLabel || '—'}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 8 }}>TCP JSON 控制端点，供脚本 / AI 调用。</div>
+                  {controlCfg ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                        <input data-testid="control-enabled" type="checkbox" checked={controlCfg.enabled} onChange={e => setControlCfg({ ...controlCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+                      </label>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>主机</span>
+                        <input data-testid="control-host" value={controlCfg.host} onChange={e => setControlCfg({ ...controlCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>端口</span>
+                        <input data-testid="control-port" value={String(controlCfg.port || '')} onChange={e => setControlCfg({ ...controlCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
+                        <button data-testid="control-save" onClick={saveControlCfg} style={settingsPrimaryBtnStyle}>保存</button>
+                        <button onClick={() => window.electronAPI?.controlApiRestart?.()} style={settingsGhostBtnStyle}>重启服务</button>
+                      </div>
+                    </div>
+                  ) : <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>加载中…</span>}
+                </section>
+
+                {/* MCP Server */}
+                <section data-testid="service-card-mcp-server" className="service-card">
+                  <div className="service-card-head">
+                    <span className={dotClass(cardOf('mcp-server')?.health)} />
+                    <TerminalSquare size={15} style={{ color: 'var(--text-secondary)' }} />
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>MCP Server</span>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{cardOf('mcp-server')?.address || '127.0.0.1:9381'}</span>
+                    <span style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-tertiary)' }}>{cardOf('mcp-server')?.healthLabel || '—'}</span>
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 8 }}>Model Context Protocol 服务，OpenClaw / Claude 等经此集成。</div>
+                  {mcpCfg ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      {!isElectronShell && (
+                        <div data-testid="mcp-browser-readonly-note" style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                          浏览器模式仅可查看 MCP 配置；保存、重启、Token 修改与 Copy Config 仅支持桌面端本地设置。
+                        </div>
+                      )}
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                        <input data-testid="mcp-enabled" type="checkbox" disabled={!isElectronShell} checked={mcpCfg.enabled} onChange={e => setMcpCfg({ ...mcpCfg, enabled: e.target.checked })} style={{ margin: 0 }} /> 启用
+                      </label>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>主机</span>
+                        <input data-testid="mcp-host" disabled={!isElectronShell} value={mcpCfg.host} onChange={e => setMcpCfg({ ...mcpCfg, host: e.target.value })} style={{ ...settingsInputStyle, width: 140 }} />
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>端口</span>
+                        <input data-testid="mcp-port" disabled={!isElectronShell} value={String(mcpCfg.port || '')} onChange={e => setMcpCfg({ ...mcpCfg, port: Number(e.target.value.replace(/\D/g, '')) || 0 })} style={{ ...settingsInputStyle, width: 80 }} />
+                        <button data-testid="mcp-save" disabled={!isElectronShell} onClick={saveMcpCfg} style={settingsPrimaryBtnStyle}>保存</button>
+                        <button data-testid="mcp-restart" disabled={!isElectronShell} onClick={restartMcpCfg} style={settingsGhostBtnStyle}>重启服务</button>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-secondary)' }}>token（可选）</span>
+                        <input
+                          data-testid="mcp-token"
+                          disabled={!isElectronShell}
+                          value={mcpCfg.token || ''}
+                          onChange={e => setMcpCfg({ ...mcpCfg, token: e.target.value, tokenDirty: true })}
+                          placeholder={mcpCfg.tokenSet && !mcpCfg.tokenDirty ? '已配置 token（留空保持不变）' : '留空 = 不校验'}
+                          style={{ ...settingsInputStyle, flex: 1, minWidth: 180 }}
+                        />
+                        {mcpCfg.tokenSet && (
+                          <button type="button" disabled={!isElectronShell} onClick={() => setMcpCfg({ ...mcpCfg, token: '', tokenDirty: true })} style={settingsGhostBtnStyle}>清除</button>
+                        )}
+                      </div>
+                      {mcpCfg.tokenSet && !mcpCfg.tokenDirty && (
+                        <span style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>已配置 token；输入新值可替换，点「清除」可移除（不回显明文）</span>
+                      )}
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          data-testid="mcp-copy-config"
+                          onClick={copyMcpConfig}
+                          disabled={!mcpCopyAvailability.enabled}
+                          aria-disabled={!mcpCopyAvailability.enabled}
+                          aria-describedby="mcp-copy-config-reason"
+                          title={mcpCopyAvailability.enabled ? '复制已保存并运行中的 mcpServers / claude_desktop_config JSON' : mcpCopyAvailability.reason}
+                          style={{ ...settingsGhostBtnStyle, ...(mcpCopyAvailability.enabled ? {} : { opacity: 0.5, cursor: 'not-allowed' }) }}
+                        >复制配置</button>
+                        <span id="mcp-copy-config-reason" style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>
+                          {mcpCopyAvailability.enabled ? '复制已保存并运行中的配置' : mcpCopyAvailability.reason}
+                        </span>
+                      </div>
+                    </div>
+                  ) : <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>加载中…</span>}
+                </section>
+
+                {/* WebBridge */}
+                <div data-testid="service-card-web-bridge">
+                  <WebBridgeSettings />
+                </div>
+
+                {/* ADB Bridge */}
+                <section data-testid="service-card-adb-bridge" className="service-card">
+                  <div className="service-card-head">
+                    <Network size={15} style={{ color: 'var(--text-secondary)' }} />
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>ADB Bridge</span>
+                    <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>SSH 反向隧道暴露本机 adb server 给远程 Linux</span>
+                  </div>
+                  <AdbBridgeSettings
+                    tunnels={tunnels}
+                    selectedTunnelId={selectedTunnelId}
+                    onSelect={setSelectedTunnelId}
+                    onAdd={addNewTunnel}
+                    onDelete={deleteTunnel}
+                    onTunnelChange={updateTunnel}
+                    onTunnelSave={saveTunnel}
+                  />
+                </section>
+              </div>
+            )}
+
+            {/* ── 工作区与路径 ─────────────────────────────────────── */}
+            {settingsSection === 'workspace' && (
+              <div data-settings-panel="workspace">
+                <div className="settings-group">
+                  <div className="settings-group-title">统一工作区</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '8px 16px 16px' }}>
+                    <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                      统一工作区根目录；各子项（日志 / FTP 下载 / tmp / 截图）可跟随根目录或独立配置，所有文件按此落盘。
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                      <input
+                        type="text"
+                        value={workspaceRoot}
+                        onChange={e => setWorkspaceRoot(e.target.value)}
+                        placeholder="默认: ~/.seelelink/workspace（留空 = 默认）"
+                        style={{ ...settingsInputStyle, flex: 1, minWidth: 220 }}
+                      />
+                      <button onClick={async () => { const dir = await window.electronAPI?.dialogOpenDirectory?.(); if (dir) saveWorkspace(dir); }} style={settingsGhostBtnStyle}>选择目录</button>
+                      <button onClick={() => saveWorkspace(workspaceRoot)} style={settingsPrimaryBtnStyle}>应用</button>
+                      <button onClick={() => saveWorkspace('')} style={settingsGhostBtnStyle}>恢复默认</button>
+                    </div>
+                    {(Object.keys(WORKSPACE_ITEM_LABELS) as (keyof WorkspaceItems)[]).map(key => {
+                      const meta = WORKSPACE_ITEM_LABELS[key];
+                      const item = workspaceCfg?.items?.[key];
+                      const mode = item?.mode || 'workspace';
+                      const resolved = workspaceCfg?.paths?.[key] || '';
+                      return (
+                        <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 11.5, color: 'var(--text-secondary)', width: 84, flexShrink: 0 }}>{meta.label}</span>
+                          <button
+                            onClick={() => setWorkspaceItem(key, { mode: mode === 'workspace' ? 'custom' : 'workspace', path: item?.path || '' })}
+                            style={{
+                              ...settingsBtnStyle, height: 26, padding: '0 8px', fontSize: 10.5,
+                              backgroundColor: mode === 'custom' ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--bg-tertiary, #17191E)',
+                              color: mode === 'custom' ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
+                            }}
+                          >
+                            {mode === 'custom' ? '独立路径' : '跟随工作区'}
+                          </button>
+                          {mode === 'custom' ? (
+                            <>
+                              <input
+                                type="text"
+                                value={item?.path || ''}
+                                placeholder={meta.hint}
+                                onChange={e => setWorkspaceItem(key, { mode: 'custom', path: e.target.value })}
+                                style={{ ...settingsInputStyle, flex: 1, minWidth: 160 }}
+                              />
+                              <button onClick={async () => { const d = await window.electronAPI?.dialogOpenDirectory?.(); if (d) setWorkspaceItem(key, { mode: 'custom', path: d }); }} style={settingsGhostBtnStyle}>浏览</button>
+                            </>
+                          ) : (
+                            <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-tertiary)', wordBreak: 'break-all', minWidth: 0 }} title={resolved}>{resolved}</span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ── 关于与更新 ───────────────────────────────────────── */}
+            {settingsSection === 'about' && (
+              <div data-settings-panel="about">
+                <div className="settings-group">
+                  <div className="settings-group-title">版本</div>
+                  <SettingsRow icon={<Info size={16} />} label="SeeleLink" description={`当前版本 v${appVersion || '—'} · 统一连接工具 SSH / Serial / Tailnet / Shell / WebSocket / Android / Device / IR / FTP`}>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>v{appVersion || '—'}</span>
+                  </SettingsRow>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-group-title">软件更新</div>
+                  <UpdateSettings />
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </SettingsRow>
-
-      {/* 路径跟随(SSH 文件面板) */}
-      <SettingsRow icon={<Folder size={16} style={{ verticalAlign: 'middle' }} />} label="SSH 路径跟随" description="终端里执行 cd 切换目录时,文件面板跟随显示该目录内容(需 SSH 连接已建立)">
-        <button
-          type="button"
-          onClick={toggleFollowPath}
-          style={{
-            padding: '4px 14px', fontSize: 11,
-            border: `1px solid ${followEnabled ? colors.primary || '#4a9eff' : colors.border}`,
-            borderRadius: 4,
-            backgroundColor: followEnabled ? (colors.primary || '#4a9eff') + '22' : colors.bg,
-            color: followEnabled ? (colors.primary || '#4a9eff') : colors.text,
-            cursor: 'pointer',
-          }}
-        >
-          {followEnabled ? '已开启(跟随)' : '已关闭'}
-        </button>
-      </SettingsRow>
-
-      {/* Software update */}
-      <UpdateSettings />
-
-      {/* About */}
-      <SettingsRow icon={<Info size={16} style={{ verticalAlign: 'middle' }} />} label="About" description={`SeeleLink v${appVersion || '—'}`}>
-        <></>
-      </SettingsRow>
-    </div>
-  );
+      </div>
+    );
+  };
 
   // Render Protocol page content
   const renderProtocolPage = (tabId: TabType) => {
@@ -2372,7 +2523,7 @@ export default function App() {
         {!isMac && (
         <button
           onClick={() => setShowGallery(true)}
-          title="Theme Gallery"
+          title="主题画廊"
           style={{
             display: 'flex', alignItems: 'center', gap: 8, marginRight: 8,
             padding: '3px 10px 3px 8px', borderRadius: theme.radius.sm,
@@ -2461,8 +2612,8 @@ export default function App() {
           themeName={designTheme?.name}
           onOpenThemeGallery={() => setShowGallery(true)}
           platform={caps?.os || window.electronAPI?.platform || ''}
-          services={[]}
-          onOpenIntegrations={() => goTool('settings')}
+          services={serviceCapsules}
+          onOpenIntegrations={() => { setSettingsSection('integrations'); goTool('settings'); }}
           onOpenAndroid={() => { goTool('android'); setLibraryFilter('android'); }}
         />
       )}
@@ -2571,7 +2722,7 @@ export default function App() {
               {activeTabConns.length === 0 ? (
                 <div style={{ padding: '20px 16px', textAlign: 'center' as const }}>
                   <div style={{ fontSize: 12, color: colors.textTertiary, marginBottom: 12 }}>{searchQuery ? 'No matches found' : 'No connections'}</div>
-                  <button style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => activeTab === 'ftp' ? openBlankFtpTab() : setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> Add Connection</button>
+                  <button style={{ ...styles.button, width: '100%', justifyContent: 'center', display: 'flex', alignItems: 'center', gap: 6 }} onClick={() => activeTab === 'ftp' ? openBlankFtpTab() : setShowModal(true)}><Plus size={14} style={{ verticalAlign: 'middle' }} /> 新建连接</button>
                 </div>
               ) : (
                 <div role="list">
@@ -2923,7 +3074,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setShowGallery(true)}
-            title="Theme Gallery"
+            title="主题画廊"
             style={{
               ...styles.statusItem, background: 'none', border: 'none', padding: 0,
               color: colors.textSecondary, fontSize: 'inherit', cursor: 'pointer',

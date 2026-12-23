@@ -334,3 +334,187 @@ textarea:hover:not(:focus):not(:disabled) {
     animation: none !important;
   }
 }
+/* ── N3 Settings two-column, service cards & shared page shells ─────── */
+.settings-page {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg, #0E0F12);
+  color: var(--text, #ECEDEF);
+}
+.settings-nav {
+  width: 216px;
+  min-width: 216px;
+  flex-shrink: 0;
+  padding: 16px 10px;
+  overflow-y: auto;
+  background: var(--bg-secondary, #131418);
+  border-right: 1px solid var(--border, #262A33);
+  box-sizing: border-box;
+}
+.settings-nav-title {
+  padding: 0 8px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-tertiary, #7C818C);
+}
+.settings-nav-item {
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  margin-bottom: 2px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary, #A6AAB3);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+.settings-nav-item:hover {
+  background: var(--bg-hover, #1F232B);
+  color: var(--text, #ECEDEF);
+}
+.settings-nav-item[aria-current="page"] {
+  background: var(--bg-selected, #7FA8FF1F);
+  color: var(--primary, #7FA8FF);
+  box-shadow: inset 2px 0 0 var(--primary, #7FA8FF);
+  font-weight: 500;
+}
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 24px 32px;
+  box-sizing: border-box;
+}
+.settings-content-inner {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.settings-group {
+  background: var(--surface, #17191E);
+  border: 1px solid var(--border, #262A33);
+  border-radius: var(--radius-lg, 12px);
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+.settings-group-title {
+  padding: 12px 16px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-tertiary, #7C818C);
+}
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border-light, #1C1F26);
+}
+.settings-row:last-child { border-bottom: none; }
+.settings-row-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.settings-row-label { font-size: 13px; font-weight: 500; color: var(--text, #ECEDEF); }
+.settings-row-desc { font-size: 11px; color: var(--text-secondary, #A6AAB3); margin-top: 2px; line-height: 1.45; }
+.settings-row-control { flex-shrink: 0; margin-left: 16px; }
+.settings-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 8px 16px 16px;
+}
+.settings-theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border, #262A33);
+  background: var(--bg, #0E0F12);
+  color: var(--text, #ECEDEF);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.settings-theme-card:hover { border-color: var(--border-hover, #3D4450); }
+.settings-theme-card[data-active="true"] {
+  border-color: var(--primary, #7FA8FF);
+  box-shadow: 0 0 0 2px var(--primary-subtle, #7FA8FF1F);
+}
+.settings-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--border, #262A33);
+  background: var(--bg, #0E0F12);
+}
+.settings-segmented button {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary, #A6AAB3);
+  font-size: 11px;
+  cursor: pointer;
+}
+.settings-segmented button[data-active="true"] {
+  background: var(--primary-subtle, #7FA8FF1F);
+  color: var(--primary, #7FA8FF);
+  font-weight: 500;
+}
+.service-card {
+  background: var(--surface, #17191E);
+  border: 1px solid var(--border, #262A33);
+  border-radius: var(--radius-lg, 12px);
+  padding: 16px 20px;
+  margin-bottom: 12px;
+}
+.service-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.page-shell {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #0E0F12);
+  color: var(--text, #ECEDEF);
+}
+.page-toolbar {
+  background: var(--bg-secondary, #131418);
+  border-bottom: 1px solid var(--border, #262A33);
+}
+.panel-card {
+  background: var(--surface, #17191E);
+  border: 1px solid var(--border, #262A33);
+  border-radius: var(--radius-lg, 12px);
+  box-shadow: var(--shadow-xs);
+}
+
+/* Manual "reduce motion" preference (Settings → 外观 → 减少动效) */
+html[data-reduced-motion="1"] *,
+html[data-reduced-motion="1"] *::before,
+html[data-reduced-motion="1"] *::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 1ms !important;
+  scroll-behavior: auto !important;
+}

@@ -33,13 +33,13 @@ export const AdbBridgeSettings: React.FC<AdbBridgeSettingsProps> = ({
   const selectedTunnel = tunnels.find(t => t.id === selectedTunnelId) || null;
 
   return (
-    <div style={{ minWidth: 0 }}>
+    <div data-testid="adb-bridge-settings" style={{ minWidth: 0 }}>
       {/* 折叠头:平时一行,不占设置页空间 */}
       <div
         onClick={() => setExpanded(e => !e)}
         style={{
           display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none',
-          padding: '6px 2px', borderRadius: 6,
+          padding: '6px 2px', borderRadius: 'var(--radius-sm, 6px)',
         }}
         title={expanded ? '收起' : '展开 ADB 隧道配置'}
       >
@@ -59,7 +59,7 @@ export const AdbBridgeSettings: React.FC<AdbBridgeSettingsProps> = ({
           title="新建隧道并展开配置"
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', fontSize: 11,
-            background: colors.primary, color: '#fff', border: 'none', borderRadius: 4, cursor: 'pointer', flexShrink: 0,
+            background: 'var(--primary, #7FA8FF)', color: 'var(--on-primary, #0B1020)', border: 'none', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', flexShrink: 0,
           }}
         ><Plus size={12} /> 新建隧道</button>
       </div>

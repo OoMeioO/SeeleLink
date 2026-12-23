@@ -275,12 +275,12 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true }) => {
   );
 
   return (
-    <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: colors.bg, color: colors.text }}>
+    <div data-testid="android-page" className="page-shell" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)' }}>
       {activeTab ? (
         <>
           {/* Controls */}
-          <div style={{
-            padding: '8px 12px', background: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`,
+          <div className="page-toolbar" style={{
+            padding: '8px 12px', background: 'var(--bg-secondary, #131418)', borderBottom: '1px solid var(--border, #262A33)',
             display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0,
           }}>
             <button

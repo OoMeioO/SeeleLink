@@ -27,7 +27,7 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
     !!running?.running && running.host === t.host && String(running.bindPort ?? '') === String(t.bindPort ?? '');
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: colors.bgSecondary }}>
+    <div data-testid="adb-bridge-sidebar" style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--bg-secondary, #131418)', color: 'var(--text, #ECEDEF)' }}>
       <div style={{ padding: '12px 16px', borderBottom: `1px solid ${colors.border}` }}>
         <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 10, color: colors.text, display: 'flex', alignItems: 'center', gap: 6 }}>
           <Network size={14} style={{ verticalAlign: 'middle' }} /> ADB Bridge
@@ -36,7 +36,7 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
           onClick={onAdd}
           style={{
             width: '100%', padding: '7px 12px', background: colors.primary, color: whiteTxt(colors.primary),
-            border: 'none', borderRadius: 4, cursor: 'pointer', fontSize: 13,
+            border: 'none', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', fontSize: 12,
           }}
         >
           <Plus size={14} style={{ verticalAlign: 'middle' }} /> 新建隧道
@@ -59,7 +59,7 @@ export const AdbBridgeSidebar: React.FC<AdbBridgeSidebarProps> = ({ tunnels, sel
                 onClick={() => onSelect(t.id)}
                 style={{
                   display: 'flex', alignItems: 'center', gap: 8, margin: '2px 4px',
-                  padding: '8px 10px', cursor: 'pointer', borderRadius: 6,
+                  padding: '8px 10px', cursor: 'pointer', borderRadius: 'var(--radius-md, 8px)',
                   backgroundColor: isActive ? colors.bgSelected : 'transparent',
                   border: `1px solid ${isActive ? colors.primary + '40' : 'transparent'}`,
                 }}

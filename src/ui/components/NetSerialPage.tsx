@@ -194,10 +194,11 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
   };
 
   const card: React.CSSProperties = {
-    border: `1px solid ${c.border}`,
-    borderRadius: theme.radius.md,
-    background: c.bgSecondary,
-    padding: 12,
+    border: '1px solid var(--border, #262A33)',
+    borderRadius: 'var(--radius-lg, 12px)',
+    background: 'var(--surface, #17191E)',
+    padding: 16,
+    boxShadow: 'var(--shadow-xs)',
   };
   const sectionTitle: React.CSSProperties = {
     display: 'flex',
@@ -250,21 +251,21 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
   const errorText: React.CSSProperties = { fontSize: 11, color: c.error, marginTop: 4, lineHeight: 1.5 };
 
   return (
-    <div style={{ flex: 1, minHeight: 0, overflow: 'auto', background: c.bg, padding: '16px 20px' }}>
+    <div data-testid="netserial-page" className="page-shell" style={{ flex: 1, minHeight: 0, overflow: 'auto', background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)', padding: '20px 24px' }}>
       <div style={{ maxWidth: 920, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* header */}
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
           <div
             style={{
-              width: 36, height: 36, borderRadius: 10, flexShrink: 0,
-              background: c.primary + '18', border: `1px solid ${c.primary + '44'}`,
+              width: 36, height: 36, borderRadius: 'var(--radius-lg, 12px)', flexShrink: 0,
+              background: 'var(--primary-subtle, #7FA8FF1F)', border: '1px solid var(--primary-border, #7FA8FF55)',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
             }}
           >
-            <Network size={18} color={c.primary} />
+            <Network size={18} style={{ color: 'var(--primary, #7FA8FF)' }} />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 16, fontWeight: 600, color: c.text }}>Tailnet 串口</div>
+            <div style={{ fontSize: 20, fontWeight: 600, color: 'var(--text, #ECEDEF)', lineHeight: 1.25 }}>Tailnet 串口</div>
             <div style={{ fontSize: 11, color: c.textTertiary, lineHeight: 1.6, marginTop: 2 }}>
               通过 Tailscale tailnet（WireGuard + ACL）接入远端串口。仅允许已配对的 tailnet 节点
               （100.64.0.0/10 或 MagicDNS *.ts.net）；不做网络扫描、不自动连接；串口固定 8N1。
@@ -604,12 +605,14 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                     key={b}
                     type="button"
                     onClick={() => setSettings({ baudRate: String(b) })}
+                    data-active={String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? 'true' : 'false'}
                     style={{
                       ...smallBtn,
-                      padding: '2px 6px',
-                      fontSize: 10,
-                      color: String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? c.primary : c.textSecondary,
-                      borderColor: String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? c.primary + '88' : c.border,
+                      padding: '2px 8px',
+                      fontSize: 10.5,
+                      color: String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
+                      borderColor: String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? 'var(--primary-border, #7FA8FF55)' : 'var(--border, #262A33)',
+                      background: String(b) === String(baudRes.ok ? baudRes.baudRate : '') ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--surface, #17191E)',
                     }}
                   >
                     {b}

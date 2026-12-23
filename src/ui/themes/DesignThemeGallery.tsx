@@ -88,29 +88,30 @@ export function DesignThemeGallery({
     return currentTheme.id === t.id;
   };
 
-  const border = c.border || '#3C3C3C';
+  const border = 'var(--border, #262A33)';
 
   return (
     <Modal
       open
-      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Palette size={20} /> Theme Gallery</span>}
+      title={<span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}><Palette size={20} /> 主题画廊</span>}
       size="xl"
       closeOnBackdrop
       closeOnEscape
       dirty={importUrl.trim().length > 0}
       onClose={onClose}
-      overlayStyle={{ backgroundColor: c.overlay || 'rgba(0,0,0,0.7)' }}
+      overlayStyle={{ backgroundColor: c.overlay || 'rgba(6, 7, 9, 0.6)' }}
       contentStyle={{
         padding: 0,
         width: '90vw',
         maxWidth: 900,
         height: '80vh',
         maxHeight: 600,
-        backgroundColor: c.bg || '#1C1C1E',
-        borderColor: border,
+        backgroundColor: 'var(--bg-elevated, #1D2026)',
+        borderColor: 'var(--border-strong, #333843)',
+        borderRadius: 'var(--radius-lg, 12px)',
       }}
-      headerStyle={{ backgroundColor: c.bg || '#1C1C1E', borderBottomColor: border }}
-      titleStyle={{ color: c.text || '#E5E5E5' }}
+      headerStyle={{ backgroundColor: 'var(--bg-elevated, #1D2026)', borderBottomColor: border }}
+      titleStyle={{ color: 'var(--text, #ECEDEF)' }}
     >
         {/* Tabs */}
         <div style={{
@@ -122,19 +123,20 @@ export function DesignThemeGallery({
               <button
                 key={tab}
                 onClick={() => setActiveTab(tab)}
+                data-theme-gallery-tab={tab}
                 style={{
                   padding: '8px 16px', fontSize: 13, border: 'none',
-                  borderRadius: theme.radius.md || 6, cursor: 'pointer',
-                  backgroundColor: on ? c.primary || '#4A9EFF' : 'transparent',
-                  color: on ? '#FFF' : (c.textSecondary || '#ABABAB'),
+                  borderRadius: 'var(--radius-md, 8px)', cursor: 'pointer',
+                  backgroundColor: on ? 'var(--primary, #7FA8FF)' : 'transparent',
+                  color: on ? 'var(--on-primary, #0B1020)' : 'var(--text-secondary, #A6AAB3)',
                   display: 'flex', alignItems: 'center', gap: 6,
-                  boxShadow: on ? 'var(--glow)' as any : 'none',
+                  boxShadow: 'none',
                 }}
               >
                 {tab === 'builtin' && <Sparkles size={14} />}
                 {tab === 'upload' && <Upload size={14} />}
                 {tab === 'import' && <Link size={14} />}
-                {tab === 'builtin' ? 'Built-in' : tab === 'upload' ? 'Upload' : 'Import URL'}
+                {tab === 'builtin' ? '内置主题' : tab === 'upload' ? '上传 DESIGN.md' : '导入 URL'}
               </button>
             );
           })}
@@ -156,17 +158,17 @@ export function DesignThemeGallery({
               <input ref={fileInputRef} type="file" accept=".md,text/markdown" onChange={handleFileUpload} style={{ display: 'none' }} id="design-md-upload" />
               <label htmlFor="design-md-upload" style={{
                 display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12,
-                padding: 32, border: `2px dashed ${border}`, borderRadius: 12, cursor: 'pointer',
+                padding: 32, border: `2px dashed ${border}`, borderRadius: 'var(--radius-lg, 12px)', cursor: 'pointer',
                 transition: 'border-color 0.2s',
               }}>
-                <Upload size={32} style={{ color: c.primary || '#4A9EFF' }} />
-                <span style={{ color: c.text || '#E5E5E5', fontSize: 14 }}>Click to upload DESIGN.md</span>
-                <span style={{ color: c.textTertiary || '#6E6E6E', fontSize: 12 }}>Supports Markdown files</span>
+                <Upload size={32} style={{ color: 'var(--primary, #7FA8FF)' }} />
+                <span style={{ color: 'var(--text, #ECEDEF)', fontSize: 14 }}>点击上传 DESIGN.md</span>
+                <span style={{ color: 'var(--text-tertiary, #7C818C)', fontSize: 12 }}>支持 Markdown 文件（解析为主题 tokens）</span>
               </label>
 
               {uploadedThemes.length > 0 && (
                 <div style={{ width: '100%', marginTop: 20 }}>
-                  <h4 style={{ color: c.textSecondary || '#ABABAB', fontSize: 12, marginBottom: 12 }}>Uploaded Themes</h4>
+                  <h4 style={{ color: 'var(--text-secondary, #A6AAB3)', fontSize: 12, marginBottom: 12 }}>已上传主题</h4>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
                     {uploadedThemes.map(t => (
                       <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />
@@ -187,8 +189,8 @@ export function DesignThemeGallery({
                   placeholder="https://raw.githubusercontent.com/.../DESIGN.md"
                   style={{
                     flex: 1, padding: '10px 12px', fontSize: 13,
-                    backgroundColor: c.input || '#2D2D2F', border: `1px solid ${border}`,
-                    borderRadius: theme.radius.md || 6, color: c.text || '#E5E5E5', outline: 'none',
+                    backgroundColor: 'var(--input, #121418)', border: `1px solid var(--input-border, #2A2F39)`,
+                    borderRadius: 'var(--radius-md, 8px)', color: 'var(--text, #ECEDEF)', outline: 'none',
                   }}
                 />
                 <button
@@ -196,20 +198,20 @@ export function DesignThemeGallery({
                   disabled={importing || !importUrl.trim()}
                   style={{
                     padding: '10px 16px', fontSize: 13,
-                    backgroundColor: importing ? border : (c.primary || '#4A9EFF'),
-                    color: '#FFF', border: 'none', borderRadius: theme.radius.md || 6,
+                    backgroundColor: importing ? 'var(--border, #262A33)' : 'var(--primary, #7FA8FF)',
+                    color: 'var(--on-primary, #0B1020)', border: 'none', borderRadius: 'var(--radius-md, 8px)',
                     cursor: importing ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: 6,
                   }}
                 >
                   <Link size={14} />
-                  {importing ? 'Importing...' : 'Import'}
+                  {importing ? '导入中…' : '导入'}
                 </button>
               </div>
-              {importError && <div style={{ color: c.error || '#E53935', fontSize: 12 }}>{importError}</div>}
-              <p style={{ color: c.textTertiary || '#6E6E6E', fontSize: 12, margin: 0 }}>
-                Paste a raw GitHub URL to a DESIGN.md file. Example:
+              {importError && <div style={{ color: 'var(--error, #E5646A)', fontSize: 12 }}>{importError}</div>}
+              <p style={{ color: 'var(--text-tertiary, #7C818C)', fontSize: 12, margin: 0 }}>
+                粘贴 DESIGN.md 的原始 GitHub URL，例如：
                 <br />
-                <code style={{ color: c.textSecondary || '#858585' }}>
+                <code style={{ color: 'var(--text-secondary, #A6AAB3)' }}>
                   https://raw.githubusercontent.com/VoltAgent/awesome-design-md/main/design-md/claude/README.md
                 </code>
               </p>
@@ -222,20 +224,20 @@ export function DesignThemeGallery({
           <div style={{
             display: 'flex', alignItems: 'center', justifyContent: 'space-between',
             padding: '12px 20px', borderTop: `1px solid ${border}`,
-            backgroundColor: c.bgSecondary || '#141417',
+            backgroundColor: 'var(--bg-secondary, #131418)',
           }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Check size={16} style={{ color: c.success || '#4CAF50' }} />
-              <span style={{ color: c.text || '#E5E5E5', fontSize: 13 }}>
-                Active: <strong>{currentTheme.name}</strong>
+              <Check size={16} style={{ color: 'var(--success, #5BC98B)' }} />
+              <span style={{ color: 'var(--text, #ECEDEF)', fontSize: 13 }}>
+                当前：<strong>{currentTheme.name}</strong>
               </span>
             </div>
             <button
               onClick={handleReset}
               style={{
                 padding: '6px 12px', fontSize: 12, backgroundColor: 'transparent',
-                color: c.textSecondary || '#ABABAB', border: `1px solid ${border}`,
-                borderRadius: theme.radius.sm || 4, cursor: 'pointer',
+                color: 'var(--text-secondary, #A6AAB3)', border: `1px solid ${border}`,
+                borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer',
               }}
             >
               恢复默认主题
@@ -271,12 +273,12 @@ function BuiltinThemesSection({
           onClick={() => setDarkExpanded(!darkExpanded)}
           style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >
-          <Moon size={14} style={{ color: '#ABABAB' }} />
-          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>Dark Themes ({darkThemes.length})</span>
-          <ChevronRight size={14} style={{ color: '#6E6E6E', transform: darkExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
+          <Moon size={14} style={{ color: 'var(--text-secondary, #A6AAB3)' }} />
+          <span style={{ color: 'var(--text-secondary, #A6AAB3)', fontSize: 12, fontWeight: 500 }}>深色主题 ({darkThemes.length})</span>
+          <ChevronRight size={14} style={{ color: 'var(--text-tertiary, #7C818C)', transform: darkExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
         </button>
         {darkExpanded && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
             {darkThemes.map(t => <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />)}
           </div>
         )}
@@ -288,12 +290,12 @@ function BuiltinThemesSection({
           onClick={() => setLightExpanded(!lightExpanded)}
           style={{ display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 'none', cursor: 'pointer', marginBottom: 12 }}
         >
-          <Sun size={14} style={{ color: '#ABABAB' }} />
-          <span style={{ color: '#ABABAB', fontSize: 12, fontWeight: 500 }}>Light Themes ({lightThemes.length})</span>
-          <ChevronRight size={14} style={{ color: '#6E6E6E', transform: lightExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
+          <Sun size={14} style={{ color: 'var(--text-secondary, #A6AAB3)' }} />
+          <span style={{ color: 'var(--text-secondary, #A6AAB3)', fontSize: 12, fontWeight: 500 }}>浅色主题 ({lightThemes.length})</span>
+          <ChevronRight size={14} style={{ color: 'var(--text-tertiary, #7C818C)', transform: lightExpanded ? 'rotate(90deg)' : 'none', transition: 'transform 0.2s' }} />
         </button>
         {lightExpanded && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
             {lightThemes.map(t => <ThemeCard key={t.id} theme={t} isActive={isActive(t)} onSelect={() => onSelect(t)} />)}
           </div>
         )}
@@ -316,25 +318,28 @@ function ThemeCard({ theme, isActive, onSelect }: ThemeCardProps) {
   return (
     <button
       onClick={onSelect}
+      data-theme-card={theme.id}
+      data-active={isActive ? 'true' : 'false'}
       style={{
         display: 'flex', flexDirection: 'column', gap: 8, padding: 12,
-        backgroundColor: colors.bg || '#1C1C1E',
-        border: isActive ? `2px solid ${colors.primary || '#4A9EFF'}` : '2px solid transparent',
-        borderRadius: 8, cursor: 'pointer', textAlign: 'left', transition: 'all 0.15s',
-        position: 'relative', boxShadow: isActive ? 'var(--glow)' as any : 'none',
+        backgroundColor: 'var(--bg, #0E0F12)',
+        border: isActive ? '2px solid var(--primary, #7FA8FF)' : '1px solid var(--border, #262A33)',
+        borderRadius: 'var(--radius-md, 8px)', cursor: 'pointer', textAlign: 'left', transition: 'border-color 0.15s',
+        position: 'relative', boxShadow: isActive ? '0 0 0 2px var(--primary-subtle, #7FA8FF1F)' : 'none',
+        minWidth: 0,
       }}
     >
       <div style={{ display: 'flex', gap: 4 }}>
         {theme.swatches.map((color, i) => (
-          <div key={i} style={{ width: 20, height: 20, borderRadius: 4, backgroundColor: color, border: '1px solid rgba(128,128,128,0.2)' }} />
+          <div key={i} style={{ width: 18, height: 18, borderRadius: 4, backgroundColor: color, border: '1px solid var(--border, #262A33)' }} />
         ))}
       </div>
 
-      <div>
-        <div style={{ fontSize: 12, fontWeight: 500, color: colors.text || '#E5E5E5', marginBottom: 2 }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--text, #ECEDEF)', marginBottom: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {theme.name}
         </div>
-        <div style={{ fontSize: 10, color: colors.textSecondary || '#ABABAB', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <div style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {theme.description}
         </div>
       </div>
@@ -342,9 +347,9 @@ function ThemeCard({ theme, isActive, onSelect }: ThemeCardProps) {
       {isActive && (
         <div style={{
           position: 'absolute', top: 8, right: 8, width: 16, height: 16, borderRadius: '50%',
-          backgroundColor: colors.primary || '#4A9EFF', display: 'flex', alignItems: 'center', justifyContent: 'center',
+          backgroundColor: 'var(--primary, #7FA8FF)', display: 'flex', alignItems: 'center', justifyContent: 'center',
         }}>
-          <Check size={10} color="#FFF" />
+          <Check size={10} color="var(--on-primary, #0B1020)" />
         </div>
       )}
     </button>

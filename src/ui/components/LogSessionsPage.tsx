@@ -114,7 +114,7 @@ export const LogSessionsPage: React.FC = () => {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, boxSizing: 'border-box', padding: '14px 18px', color: fg, gap: 14, overflow: 'hidden' }}>
+    <div data-testid="logs-page" className="page-shell" style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, boxSizing: 'border-box', padding: '16px 20px', color: 'var(--text, #ECEDEF)', gap: 14, overflow: 'hidden' }}>
       {/* header: quota + config */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexShrink: 0 }}>
         <HardDrive size={16} style={{ color: colors.primary }} />
@@ -177,7 +177,7 @@ export const LogSessionsPage: React.FC = () => {
       <div style={{ flex: 1, overflow: 'auto' }}>
         {!data || !data.sessions.length ? (
           <div style={{ opacity: 0.5, fontSize: 12, padding: '16px 4px' }}>
-            还没有日志会话。连接 SSH / 串口 / Android 后会自动生成会话日志(见 Settings → Session Logs);
+            还没有日志会话。连接 SSH / 串口 / Android 后会自动生成会话日志（见 设置 → 通用 → 会话日志）；
             也可用「操作预设 → 抓取日志」手动采集。
           </div>
         ) : (

@@ -252,15 +252,16 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
               disabled={sending}
               style={{
                 padding: '10px 18px',
-                background: colors.bgTertiary,
-                color: colors.text,
-                border: `1px solid ${colors.border}`,
-                borderRadius: 6,
+                background: 'var(--surface, #17191E)',
+                color: 'var(--text, #ECEDEF)',
+                border: '1px solid var(--border, #262A33)',
+                borderRadius: 'var(--radius-md, 8px)',
                 cursor: sending ? 'not-allowed' : 'pointer',
                 fontSize: 13,
                 minWidth: 72,
                 textAlign: 'center',
                 opacity: sending ? 0.5 : 1,
+                boxShadow: 'var(--shadow-xs)',
               }}
               title={cmd.description || cmd.pattern || ''}
             >
@@ -460,7 +461,7 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
 
   return (
     // 根必须是 flex column,内部的 remote/管理视图才能用 flex:1 撑满(否则空态不居中)
-    <div style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: colors.bg, color: colors.text }}>
+    <div data-testid="ir-page" className="page-shell" style={{ flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column', background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)' }}>
       {view === 'remote' && renderRemote()}
       {view === 'commands' && renderCommandsView()}
       {view === 'sequences' && renderSequencesView()}
