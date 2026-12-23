@@ -9,7 +9,7 @@ import '@xterm/xterm/css/xterm.css';
 import './index.css';
 import { useTheme } from './themes';
 import { TerminalPanel, type TerminalPanelTab } from './terminal';
-import { useWorkspaceStore, type SessionKind } from './store/workspaceStore';
+import { useWorkspaceStore, type SessionKind, type WorkSession } from './store/workspaceStore';
 import { AndroidPage } from './components/AndroidPage';
 import { AndroidDeviceSidebar } from './components/AndroidDeviceSidebar';
 import { useAndroidStore } from './store/androidStore';
@@ -54,10 +54,21 @@ import { SessionTabs } from './components/SessionTabs';
 import { HomePage } from './components/HomePage';
 import { ProtocolPicker } from './components/ProtocolPicker';
 import { AdbBridgeToolView } from './components/AdbBridgeToolView';
+import { SessionArea } from './components/SessionArea';
+import { Inspector } from './components/Inspector';
+import type { InspectorTabId } from './components/inspectorModel';
+import {
+  buildSessionPane,
+  isTerminalSessionKind,
+  resolveSplitPaneKeys,
+  toggleSplitPaneKeys,
+  type SessionPaneModel,
+} from './components/sessionAreaModel';
+import type { PaletteRow } from './components/commandPaletteModel';
 import type { HomeQuickActionId } from './components/homeModel';
 import { recentProtocolsFromConnections, type ProtocolOptionId } from './components/protocolPickerModel';
 import { planSwitchTab, toolViewLabel } from './layoutRouting';
-import { connectionKindLabel } from './connectionFormat';
+import { connectionEndpoint, connectionKindLabel } from './connectionFormat';
 import type { CommandActionContext, NewConnectionTarget, PaletteTabType } from './commandActions';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
 import { resolveShortcut } from './shortcuts';
@@ -423,8 +434,13 @@ export default function App() {
   const toggleSidebar = useUiStore(s => s.toggleSidebar);
   const inspectorOpen = useUiStore(s => s.inspectorOpen);
   const unreadMap = useUiStore(s => s.unread);
+  const splitLayout = useUiStore(s => s.splitLayout);
+  const setSplitLayout = useUiStore(s => s.setSplitLayout);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('details');
   const isOmni = layoutPreset === 'omni';
   const connectionMeta = useWorkspaceStore(s => s.connectionMeta);
+  const connectionGroups = useWorkspaceStore(s => s.groups);
+  const netSerialConfig = useNetSerialStore(s => s.config);
   const favoriteConnectionIds = useMemo(
     () => Object.entries(connectionMeta).filter(([, m]) => m.favorite).map(([id]) => id),
     [connectionMeta],
@@ -682,6 +698,31 @@ export default function App() {
   const netSerialSessions = sessions.filter(s => s.kind === 'netserial');
   const activeNetSerialSession = netSerialSessions.find(s => s.key === activeKey) || null;
   const activeSession = sessions.find(s => s.key === activeKey) || null;
+  const activeViewSession = activeView !== 'home' && activeView.kind === 'session'
+    ? sessions.find(s => s.key === activeView.key) || null
+    : null;
+  const sessionMap = useMemo(() => new Map(sessions.map(s => [s.key, s])), [sessions]);
+  const splitPaneKeys = useMemo(() => (isOmni
+    ? resolveSplitPaneKeys({ sessions, splitLayout, activeKey, maxPanes: 2 })
+    : []), [isOmni, sessions, splitLayout, activeKey]);
+  const splitActive = isOmni
+    && activeView !== 'home' && activeView.kind === 'session'
+    && splitPaneKeys.length >= 2;
+  const sessionPanes: SessionPaneModel[] = useMemo(() => {
+    if (!isOmni || activeView === 'home' || activeView.kind !== 'session') return [];
+    if (splitActive) {
+      return splitPaneKeys
+        .map(k => sessionMap.get(k))
+        .filter((s): s is NonNullable<typeof s> => !!s)
+        .map(s => buildSessionPane(s, activeKey, netSerialStatuses));
+    }
+    const target = activeViewSession || activeSession;
+    return target ? [buildSessionPane(target, activeKey, netSerialStatuses)] : [];
+  }, [isOmni, activeView, splitActive, splitPaneKeys, sessionMap, activeKey, netSerialStatuses, activeViewSession, activeSession]);
+  const inspectorSession = isOmni && activeView !== 'home' && activeView.kind === 'session'
+    ? (activeViewSession || activeSession)
+    : null;
+  const inspectorVisible = !!inspectorSession && inspectorOpen;
   const activeConnTabId = terminalSessions.some(s => s.key === activeKey) ? activeKey : null;
   const activeFtpTabId = ftpSessions.some(s => s.key === activeKey) ? activeKey : null;
 
@@ -697,12 +738,24 @@ export default function App() {
     ? 'Disconnected'
     : (hasConnectedTerminal ? `Connected (${connectedTerminalCount}/${connTabs.length})` : `Disconnected (0/${connTabs.length})`);
 
+  // 打开新连接时退出当前已生效的分屏；保留重启后尚未映射的持久化分屏偏好
+  const clearActiveSplit = useCallback(() => {
+    const cur = useUiStore.getState().splitLayout;
+    const curSessions = useWorkspaceStore.getState().sessions;
+    if (cur && cur.filter(k => curSessions.some(s => s.key === k)).length >= 2) {
+      useUiStore.getState().setSplitLayout(null);
+    }
+  }, []);
+
   // 打开会话(terminal 类型可多开;ftp 同连接去重聚焦)
   const openConnection = useCallback((conn: SavedConn) => {
     if (conn.id) {
       useUiStore.getState().markConnectionUsed(conn.id);
       useWorkspaceStore.getState().touchConnection(conn.id);
     }
+    // Opening from the library/palette returns to a single pane; split-open
+    // (palette ⌘↵) re-applies splitLayout right after opening.
+    clearActiveSplit();
     const tabForType = SESSION_KIND_TO_TAB[conn.type as SessionKind] || 'ssh';
     setActiveTab(tabForType);
     if (conn.type === 'ftp') {
@@ -720,7 +773,7 @@ export default function App() {
     const connId = `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
     const key = wsOpen({ kind: conn.type as SessionKind, connId, title: conn.name, conn });
     useUiStore.getState().setActiveView({ kind: 'session', key });
-  }, [ftpSessions, wsOpen, wsActivate]);
+  }, [clearActiveSplit, ftpSessions, wsOpen, wsActivate]);
 
   // Serial 页"可用串口"列表点击 → 自动探测波特率后打开会话
   // (先试 115200,不通再扫常见档位,全不通兜底 115200;不落库,和 Android 设备列表一致)
@@ -758,6 +811,7 @@ export default function App() {
       showToast(checked.error || '连接参数无效');
       return;
     }
+    clearActiveSplit();
     setActiveTab('netserial');
     const existing = sessions.find(s => (
       s.kind === 'netserial' && s.conn
@@ -831,6 +885,7 @@ export default function App() {
 
   // FTP 页 "+":开一个空白 FTP 标签(用页内表单填写并保存)
   const openBlankFtpTab = useCallback(() => {
+    clearActiveSplit();
     setActiveTab('ftp');
     const connId = 'ftpsess-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
     const key = wsOpen({
@@ -914,15 +969,25 @@ export default function App() {
   // 全局标签栏:关闭会话(android 走 store.disconnectTab,统一做后端断开;
   // 其余走 store.close 断开后端并移除 sessions)
   const closeGlobalSession = useCallback((sess: { key: string; kind: SessionKind }) => {
+    const pruneSplit = () => {
+      const cur = useUiStore.getState().splitLayout;
+      if (cur && cur.includes(sess.key)) {
+        const remaining = cur.filter(k => k !== sess.key);
+        useUiStore.getState().setSplitLayout(remaining.length >= 2 ? remaining : null);
+      }
+    };
     if (sess.kind === 'android') {
+      pruneSplit();
       useAndroidStore.getState().disconnectTab(sess.key.replace(/^android-/, ''));
       return; // store 移除 tab → 上面镜像 effect 自动清掉对应 session
     }
     if (sess.kind === 'device') {
       // DeviceContext 移除页签后,syncDevices 会自动把全局会话删掉
+      pruneSplit();
       deviceTabBridge.close(sess.key.replace(/^device-/, ''));
       return;
     }
+    pruneSplit();
     wsClose(sess.key);
   }, [wsClose]);
 
@@ -1163,28 +1228,33 @@ export default function App() {
     showToast(`已断开：${activeSession.title}`);
   }, [activeSession, closeGlobalSession, showToast]);
 
-  const reconnectActiveSession = useCallback(() => {
-    if (!activeSession) {
+  const reconnectSession = useCallback((sess: WorkSession | null) => {
+    if (!sess) {
       showToast('没有活动的会话');
       return;
     }
-    if (activeSession.kind === 'netserial') {
-      showToast('Tailnet 串口请在状态栏使用重连开关或等待自动重连');
+    if (sess.kind === 'netserial') {
+      showToast('Tailnet 串口请在检查器或窗格头使用重连按钮');
       return;
     }
     const reconnectable = ['ssh', 'serial', 'powershell', 'cmd', 'websocket', 'ftp'];
-    if (activeSession.conn && reconnectable.includes(activeSession.kind)) {
-      const kind = activeSession.kind;
-      const conn = activeSession.conn;
-      const title = activeSession.title;
-      wsClose(activeSession.key);
+    if (sess.conn && reconnectable.includes(sess.kind)) {
+      const kind = sess.kind;
+      const conn = sess.conn;
+      const title = sess.title;
+      wsClose(sess.key);
       const connId = `${kind === 'ftp' ? 'ftpsess' : 'tab'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      wsOpen({ kind, connId, title, conn });
+      const key = wsOpen({ kind, connId, title, conn });
+      useUiStore.getState().setActiveView({ kind: 'session', key });
       showToast(`正在重新连接：${title}`);
       return;
     }
     showToast('当前会话不支持重连');
-  }, [activeSession, wsClose, wsOpen, showToast]);
+  }, [wsClose, wsOpen, showToast]);
+
+  const reconnectActiveSession = useCallback(() => {
+    reconnectSession(activeSession);
+  }, [activeSession, reconnectSession]);
 
   const copySshCommandFromPalette = useCallback(async () => {
     if (!activeSession || activeSession.kind !== 'ssh' || !activeSession.conn) {
@@ -1204,9 +1274,83 @@ export default function App() {
     }
   }, [activeSession, showToast]);
 
-  const openInSplitPlaceholder = useCallback(() => {
-    showToast('分屏将在后续版本提供（N2）');
-  }, [showToast]);
+  // ── N2 分屏（⌘\）与检查器（⌘I）───────────────────────────────────────
+  const toggleSplit = useCallback(() => {
+    if (!isOmni) {
+      showToast('分屏仅在 Omni 布局可用');
+      return;
+    }
+    const result = toggleSplitPaneKeys({ sessions, splitLayout, activeKey });
+    if (result.next && result.next.length >= 2) {
+      setSplitLayout(result.next);
+      const focusKey = activeKey && result.next.includes(activeKey) ? activeKey : result.next[0];
+      if (focusKey !== activeKey) wsActivate(focusKey);
+      setActiveView({ kind: 'session', key: focusKey });
+      const titles = result.next.map(k => sessions.find(s => s.key === k)?.title || k);
+      showToast(`已开启左右分屏：${titles.join(' | ')}`);
+    } else if (result.reason) {
+      showToast(result.reason);
+    } else {
+      setSplitLayout(null);
+      showToast('已关闭分屏');
+    }
+  }, [isOmni, sessions, splitLayout, activeKey, wsActivate, setSplitLayout, setActiveView, showToast]);
+
+  // 命令面板 ⌘↵：把连接/会话打开到右侧分屏
+  const openPaletteRowInSplit = useCallback((row: PaletteRow) => {
+    if (!isOmni) {
+      showToast('分屏仅在 Omni 布局可用');
+      return;
+    }
+    if (row.kind === 'session' && row.data?.sessionKey) {
+      const targetKey = row.data.sessionKey;
+      const target = sessions.find(s => s.key === targetKey);
+      if (!target || !isTerminalSessionKind(target.kind)) {
+        showToast('分屏仅支持终端类会话');
+        return;
+      }
+      const firstKey = activeConnTabId || (activeKey && sessions.find(s => s.key === activeKey && isTerminalSessionKind(s.kind)) ? activeKey : null);
+      if (firstKey && firstKey !== targetKey) {
+        const pair = new Set([firstKey, targetKey]);
+        const ordered = sessions.filter(s => pair.has(s.key)).map(s => s.key).slice(0, 2);
+        setSplitLayout(ordered.length >= 2 ? ordered : [firstKey, targetKey]);
+        activateSession(target);
+        showToast(`已在分屏中打开：${target.title}`);
+      } else {
+        showToast('分屏需要另一个终端会话');
+      }
+      return;
+    }
+    if (row.kind === 'connection' && row.data?.connectionId) {
+      const conn = savedConns.find(c => c.id === row.data?.connectionId);
+      if (!conn) return;
+      if (!isTerminalSessionKind(conn.type)) {
+        showToast('分屏仅支持终端类连接');
+        return;
+      }
+      const beforeKey = activeConnTabId || (activeKey && sessions.find(s => s.key === activeKey && isTerminalSessionKind(s.kind)) ? activeKey : null);
+      openConnection(conn);
+      const newKey = useWorkspaceStore.getState().activeKey;
+      if (newKey && beforeKey && beforeKey !== newKey) {
+        setSplitLayout([beforeKey, newKey]);
+        setActiveView({ kind: 'session', key: newKey });
+        showToast(`已在分屏中打开：${conn.name}`);
+      } else {
+        showToast('已打开连接；再次按 ⌘\\ 可分屏');
+      }
+      return;
+    }
+    showToast('分屏仅支持终端类会话/连接');
+  }, [isOmni, sessions, activeConnTabId, activeKey, savedConns, openConnection, activateSession, setSplitLayout, setActiveView, showToast]);
+
+  // 重启后会话 key 重新生成：把持久化的 splitLayout 偏好映射到当前终端会话
+  useEffect(() => {
+    if (!isOmni) return;
+    if (splitPaneKeys.length >= 2 && splitLayout && splitLayout.length >= 2) {
+      const allPresent = splitPaneKeys.every(k => splitLayout.includes(k));
+      if (!allPresent) setSplitLayout(splitPaneKeys);
+    }
+  }, [isOmni, splitPaneKeys, splitLayout, setSplitLayout]);
 
   const pairNetSerialFromPalette = useCallback(() => {
     goTool('netserial');
@@ -1230,8 +1374,9 @@ export default function App() {
 
   const toggleInspectorFromPalette = useCallback(() => {
     const next = useUiStore.getState().toggleInspector();
-    showToast(`检查器：${next ? '开' : '关'}（N1/N2 接入占位）`);
-  }, [showToast]);
+    if (isOmni) showToast(next ? '已展开检查器' : '已收起检查器');
+    else showToast('经典布局不显示检查器（已保存 Omni 检查器偏好）');
+  }, [isOmni, showToast]);
 
   const commandActionContext: CommandActionContext = {
     platform: caps?.os || window.electronAPI?.platform || '',
@@ -1252,7 +1397,7 @@ export default function App() {
     disconnectActive: () => disconnectActiveSession(),
     reconnectActive: () => reconnectActiveSession(),
     copySshCommand: () => { void copySshCommandFromPalette(); },
-    openInSplit: () => openInSplitPlaceholder(),
+    openInSplit: () => toggleSplit(),
     switchTab: (tab: PaletteTabType) => applySwitchTab(tab as TabType),
     openPresets: () => goTool('presets'),
     openLogs: () => goTool('logs'),
@@ -1277,6 +1422,7 @@ export default function App() {
 
   // IR 设备 → 打开遥控器会话标签(全局标签栏,kind='ir')
   const openIrSession = useCallback((device: IRDevice) => {
+    clearActiveSplit();
     setIrView('remote');
     setActiveTab('ir');
     const key = wsOpen({ key: 'ir-' + device.id, kind: 'ir', connId: device.id, title: device.name, conn: null });
@@ -1285,6 +1431,7 @@ export default function App() {
 
   // USB 红外小板 → 独立遥控器会话(kind='ir',connId 用 irboard: 前缀区分)
   const openIrBoard = useCallback((port: string) => {
+    clearActiveSplit();
     setIrView('remote');
     setActiveTab('ir');
     const key = wsOpen({ key: 'ir-irboard-' + port, kind: 'ir', connId: 'irboard:' + port, title: '红外小板 ' + port, conn: null });
@@ -1501,11 +1648,13 @@ export default function App() {
         toggleInspectorFromPalette();
       } else if (action === 'toggle-sidebar') {
         if (isOmni) useUiStore.getState().toggleSidebar();
+      } else if (action === 'toggle-split') {
+        toggleSplit();
       }
     };
     document.addEventListener('keydown', onKey, true);
     return () => document.removeEventListener('keydown', onKey, true);
-  }, [activeConnTabId, connTabs, closeTab, caps?.os, openNewConnection, toggleInspectorFromPalette, isOmni]);
+  }, [activeConnTabId, connTabs, closeTab, caps?.os, openNewConnection, toggleInspectorFromPalette, toggleSplit, isOmni]);
 
   // ── 文件拖放: 拖到输入框/文本域 → 插入本地路径;拖到终端 → 粘贴路径 ──
   useEffect(() => {
@@ -2481,7 +2630,7 @@ export default function App() {
               onActivate={activateSession}
               onClose={closeGlobalSession}
               onNewConnection={openProtocolPicker}
-              onToggleSplit={openInSplitPlaceholder}
+              onToggleSplit={toggleSplit}
               onToggleInspector={toggleInspectorFromPalette}
               inspectorOpen={inspectorOpen}
               platform={caps?.os || window.electronAPI?.platform || ''}
@@ -2523,8 +2672,30 @@ export default function App() {
             </div>
           )}
 
-          {/* Tailnet 串口：活动会话的状态机/重连/错误/日志状态栏（终端在下方 TerminalPanel） */}
-          {activeTab === 'netserial' && activeNetSerialSession && (
+          {/* N2 SessionArea：Omni 单/双窗格 + 窗格头；Classic/Home/工具页 passthrough 保持原 DOM */}
+          <SessionArea
+            passthrough={!isOmni || activeView === 'home' || activeView.kind !== 'session' || sessionPanes.length === 0}
+            panes={sessionPanes}
+            sessionsByKey={sessionMap}
+            activeKey={activeKey}
+            split={splitActive}
+            followEnabled={followEnabled}
+            inspectorOpen={inspectorVisible}
+            onActivatePane={(key) => {
+              const s = sessionMap.get(key);
+              if (s) activateSession(s);
+            }}
+            onClosePane={(key) => {
+              const s = sessionMap.get(key);
+              if (s) closeGlobalSession(s);
+            }}
+            onToggleSplit={toggleSplit}
+            onToggleInspector={toggleInspectorFromPalette}
+            onToggleFollow={() => { void toggleFollowPath(); }}
+            style={inspectorVisible ? { marginRight: ui.inspectorWidth } : undefined}
+          >
+          {/* Tailnet 串口：经典布局保留顶部状态栏；Omni 下状态/错误/重连/日志迁入窗格头 + Inspector */}
+          {!isOmni && activeTab === 'netserial' && activeNetSerialSession && (
             <NetSerialStatusBar
               session={activeNetSerialSession}
               onClose={() => closeGlobalSession(activeNetSerialSession)}
@@ -2536,14 +2707,15 @@ export default function App() {
             <TerminalPanel
               connTabs={connTabs}
               activeConnTabId={activeConnTabId}
+              visibleTabIds={splitActive ? splitPaneKeys : undefined}
               onTerminalReady={(tabId, connId, connType) => {
                 // Kept for external notification; IPC routing is internal to TerminalPanel
               }}
             />
           </div>
 
-          {/* SSH 路径跟随文件面板:终端 cd 时内容跟随(开关在 Settings) */}
-          {followEnabled && activeSshTab && (
+          {/* SSH 路径跟随文件面板：经典布局保留；Omni 下迁入 Inspector「文件」页签 */}
+          {!isOmni && followEnabled && activeSshTab && (
             <div style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
               <div style={{ padding: '8px 10px', borderBottom: `1px solid ${colors.border}`, fontSize: 12, fontWeight: 600, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Folder size={13} style={{ verticalAlign: 'middle' }} /> 文件(跟随)
@@ -2643,6 +2815,62 @@ export default function App() {
           )}
           {activeTab === 'websocket' && connTabs.length === 0 && renderProtocolPage('websocket')}
           {!['settings', 'android', 'ftp', 'device', 'ir', 'presets', 'logs', 'netserial', 'adb-bridge'].includes(activeTab) && !(activeTab === 'websocket' && connTabs.length === 0) && connTabs.length === 0 && renderEmptyContent()}
+          </SessionArea>
+
+          {/* N2 Omni 检查器（右侧 304/288；仅活动会话时显示，可折叠） */}
+          {inspectorVisible && inspectorSession && (
+            <div
+              data-omni-inspector-host="1"
+              style={{
+                position: 'absolute',
+                top: ui.sessionTabBarHeight,
+                right: 0,
+                bottom: 0,
+                zIndex: 4,
+                display: 'flex',
+              }}
+            >
+              <Inspector
+                session={inspectorSession}
+                meta={connectionMeta}
+                groups={connectionGroups}
+                netSerialStatuses={netSerialStatuses}
+                netSerialConfig={netSerialConfig}
+                activeTab={inspectorTab}
+                onTabChange={setInspectorTab}
+                onClose={() => useUiStore.getState().setInspectorOpen(false)}
+                onDisconnect={() => {
+                  closeGlobalSession(inspectorSession);
+                  showToast(`已断开：${inspectorSession.title}`);
+                }}
+                onReconnect={() => reconnectSession(inspectorSession)}
+                onCopyEndpoint={() => {
+                  const ep = inspectorSession.conn ? connectionEndpoint(inspectorSession.conn) : inspectorSession.title;
+                  navigator.clipboard?.writeText(ep).then(() => showToast('已复制端点')).catch(() => showToast('复制失败'));
+                }}
+                onCopySshCommand={() => { void copySshCommandFromPalette(); }}
+                followEnabled={followEnabled}
+                followPath={sshFollow?.path}
+                followEntries={sshFollow?.entries}
+                followError={sshFollow?.error}
+                onToggleFollow={() => { void toggleFollowPath(); }}
+                onRefreshFollow={() => { if (inspectorSession.conn) void refreshFollowDir(inspectorSession.connId); }}
+                onFollowUp={() => { void window.electronAPI?.sshFollowCd?.(inspectorSession.connId, '..'); }}
+                onFollowCd={(dir) => { void window.electronAPI?.sshFollowCd?.(inspectorSession.connId, dir); }}
+                logEnabled={logCfg?.enabled}
+                logPath={logCfg?.path}
+                onToggleSessionLog={() => {
+                  if (!logCfg) return;
+                  const next = { ...logCfg, enabled: !logCfg.enabled };
+                  setLogCfg(next);
+                  void window.electronAPI?.logSetConfig?.({ enabled: next.enabled, path: next.path || null });
+                  showToast(next.enabled ? '会话日志已开启' : '会话日志已关闭');
+                }}
+                onOpenLogFolder={() => { void window.electronAPI?.logOpenFolder?.(null); }}
+                recentActivity={[{ time: '当前', text: `会话：${inspectorSession.title}` }]}
+              />
+            </div>
+          )}
 
           {/* Omni 首页（activeView === 'home'）：覆盖主区内容，保持现有页面 keep-alive */}
           {isOmni && activeView === 'home' && (
@@ -2777,8 +3005,8 @@ export default function App() {
           setActiveTab('presets');
           showToast(`已打开预设：${preset.name}`);
         }}
-        onOpenInSplit={() => {
-          openInSplitPlaceholder();
+        onOpenInSplit={(row) => {
+          openPaletteRowInSplit(row);
         }}
       />
       <ShortcutsSheet

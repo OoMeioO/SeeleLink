@@ -220,8 +220,17 @@ export function NetSerialSidebar({ sessions, activeKey, onConnect, onDisconnect,
         )}
 
         {configError && (
-          <div style={{ margin: '6px 8px', fontSize: 11, color: c.error, lineHeight: 1.5 }}>
-            {configError}
+          <div className="callout callout--error" style={{ margin: '6px 8px', alignItems: 'flex-start' }}>
+            <AlertTriangle size={12} style={{ color: 'var(--error, #E5646A)', marginTop: 2, flexShrink: 0 }} />
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text, #ECEDEF)' }}>读取配对配置失败</div>
+              <details style={{ marginTop: 2 }}>
+                <summary style={{ cursor: 'pointer', fontSize: 10, color: 'var(--text-secondary, #A6AAB3)' }}>查看详情</summary>
+                <div style={{ marginTop: 3, fontSize: 10, color: 'var(--text-secondary, #A6AAB3)', lineHeight: 1.5, wordBreak: 'break-word' }}>
+                  {configError}
+                </div>
+              </details>
+            </div>
           </div>
         )}
 

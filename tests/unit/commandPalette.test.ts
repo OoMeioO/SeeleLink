@@ -403,7 +403,7 @@ describe('N0 global shortcuts', () => {
     ]));
     expect(macRef.find((r) => r.action === 'command-palette')?.keys).toBe('⌘K');
     expect(winRef.find((r) => r.action === 'command-palette')?.keys).toBe('Ctrl+K');
-    expect(macRef.find((r) => r.action === 'toggle-inspector')?.note).toContain('占位');
+    expect(macRef.find((r) => r.action === 'toggle-inspector')?.note).toContain('Omni');
   });
 });
 

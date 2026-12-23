@@ -29,7 +29,8 @@ export type GlobalShortcutAction =
   | 'open-settings'
   | 'shortcut-sheet'
   | 'toggle-inspector'
-  | 'toggle-sidebar';
+  | 'toggle-sidebar'
+  | 'toggle-split';
 
 export type ShortcutAction =
   | 'close-tab'
@@ -87,6 +88,7 @@ export function resolveShortcut(input: ShortcutInput): ShortcutAction {
     if (key === '/') return 'shortcut-sheet';
     if (key === 'i') return 'toggle-inspector';
     if (key === 'b') return 'toggle-sidebar';
+    if (key === '\\') return 'toggle-split';
   }
 
   // Tab cycling: capture-phase handler, so it works even when xterm has focus.
@@ -137,6 +139,7 @@ export function getShortcutLabel(action: GlobalShortcutAction | 'close-tab' | 'n
     case 'shortcut-sheet': return isMac ? '⌘/' : 'Ctrl+/';
     case 'toggle-inspector': return isMac ? '⌘I' : 'Ctrl+I';
     case 'toggle-sidebar': return isMac ? '⌘B' : 'Ctrl+B';
+    case 'toggle-split': return isMac ? '⌘\\' : 'Ctrl+\\';
     case 'close-tab': return isMac ? '⌘W' : 'Ctrl+W';
     case 'next-tab': return 'Ctrl+Tab';
     case 'prev-tab': return 'Ctrl+Shift+Tab';
@@ -160,8 +163,9 @@ export function shortcutReference(platform: ShortcutPlatform): ShortcutReference
     { action: 'new-connection', keys: getShortcutLabel('new-connection', platform), label: '新建连接' },
     { action: 'open-settings', keys: getShortcutLabel('open-settings', platform), label: '打开设置' },
     { action: 'shortcut-sheet', keys: getShortcutLabel('shortcut-sheet', platform), label: '快捷键速查' },
-    { action: 'toggle-inspector', keys: getShortcutLabel('toggle-inspector', platform), label: '切换检查器', note: '占位，N1/N2 接入' },
+    { action: 'toggle-inspector', keys: getShortcutLabel('toggle-inspector', platform), label: '切换检查器', note: 'Omni 布局' },
     { action: 'toggle-sidebar', keys: getShortcutLabel('toggle-sidebar', platform), label: '折叠 / 展开连接库侧栏', note: 'Omni 布局' },
+    { action: 'toggle-split', keys: getShortcutLabel('toggle-split', platform), label: '切换左右分屏', note: '需要至少两个终端会话' },
     { action: 'close-tab', keys: getShortcutLabel('close-tab', platform), label: '关闭当前会话 / 标签', note: isMac ? '终端内同样生效' : '终端内使用 Ctrl+Shift+W' },
     { action: 'next-tab', keys: getShortcutLabel('next-tab', platform), label: '下一个会话' },
     { action: 'prev-tab', keys: getShortcutLabel('prev-tab', platform), label: '上一个会话' },

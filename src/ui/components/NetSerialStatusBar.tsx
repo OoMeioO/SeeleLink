@@ -30,14 +30,16 @@ import type { NetSerialSidebarSession } from './NetSerialSidebar';
 
 interface NetSerialStatusBarProps {
   session: NetSerialSidebarSession;
-  onClose: () => void;
+  onClose?: () => void;
+  /** Embedded inside Inspector (no outer border/background, no close button). */
+  embedded?: boolean;
 }
 
 type Tone = 'idle' | 'info' | 'success' | 'warning' | 'error';
 
 const EMPTY_LOGS: never[] = [];
 
-export function NetSerialStatusBar({ session, onClose }: NetSerialStatusBarProps) {
+export function NetSerialStatusBar({ session, onClose, embedded = false }: NetSerialStatusBarProps) {
   const { theme } = useTheme();
   const c = theme.colors;
 
@@ -150,11 +152,12 @@ export function NetSerialStatusBar({ session, onClose }: NetSerialStatusBarProps
 
   return (
     <div
+      data-testid={embedded ? 'net-serial-status-embedded' : 'net-serial-status-bar'}
       style={{
         flexShrink: 0,
-        background: c.bgSecondary,
-        borderBottom: `1px solid ${c.border}`,
-        padding: '6px 12px',
+        background: embedded ? 'transparent' : c.bgSecondary,
+        borderBottom: embedded ? 'none' : `1px solid ${c.border}`,
+        padding: embedded ? 0 : '6px 12px',
         display: 'flex',
         flexDirection: 'column',
         gap: 5,
@@ -212,9 +215,11 @@ export function NetSerialStatusBar({ session, onClose }: NetSerialStatusBarProps
         <button type="button" onClick={() => { void doReconnect(); }} disabled={busy || state === 'connecting'} style={{ ...smallBtn, color: c.textSecondary, opacity: busy || state === 'connecting' ? 0.5 : 1 }} title="断开并用当前参数重新连接">
           <RotateCcw size={11} /> 重连
         </button>
-        <button type="button" onClick={onClose} style={{ ...smallBtn, color: c.textSecondary }} title="关闭会话标签（会断开后端连接）">
-          <X size={11} /> 关闭
-        </button>
+        {onClose && (
+          <button type="button" onClick={onClose} style={{ ...smallBtn, color: c.textSecondary }} title="关闭会话标签（会断开后端连接）">
+            <X size={11} /> 关闭
+          </button>
+        )}
       </div>
 
       {errHint && (

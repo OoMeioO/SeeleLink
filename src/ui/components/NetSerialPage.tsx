@@ -53,6 +53,31 @@ interface NetSerialPageProps {
 
 type Tone = 'idle' | 'info' | 'success' | 'warning' | 'error';
 
+/** Structured error callout (§6.2): 2px error line + one-line summary + 查看详情 (raw message). */
+function NetSerialErrorCallout({ title, detail }: { title: string; detail?: string }) {
+  return (
+    <div
+      className="callout callout--error"
+      data-testid="net-serial-error-callout"
+      role="alert"
+      style={{ alignItems: 'flex-start' }}
+    >
+      <AlertTriangle size={14} style={{ color: 'var(--error, #E5646A)', marginTop: 2, flexShrink: 0 }} />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--text, #ECEDEF)' }}>{title}</div>
+        {detail && (
+          <details style={{ marginTop: 2 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--text-secondary, #A6AAB3)' }}>查看详情</summary>
+            <div style={{ marginTop: 4, fontSize: 11, color: 'var(--text-secondary, #A6AAB3)', lineHeight: 1.5, wordBreak: 'break-word' }}>
+              {detail}
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, onDisconnect, onActivate }: NetSerialPageProps) {
   const { theme, styles } = useTheme();
   const c = theme.colors;
@@ -278,7 +303,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
           </div>
         )}
         {configError && (
-          <div style={{ ...errorText, fontSize: 12 }}>读取配对配置失败：{configError}</div>
+          <NetSerialErrorCallout title="读取配对配置失败" detail={configError} />
         )}
 
         {/* discovery status */}
@@ -294,7 +319,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 12, color: c.text }}>{discoverDisplay.title}</div>
               <div style={{ fontSize: 11, color: c.textTertiary, lineHeight: 1.6, marginTop: 2 }}>{discoverDisplay.detail}</div>
-              {discoverError && <div style={errorText}>{discoverError}</div>}
+              {discoverError && <NetSerialErrorCallout title="发现节点失败" detail={discoverError} />}
             </div>
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>

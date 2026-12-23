@@ -43,10 +43,16 @@ export interface TerminalPanelTab {
 export interface TerminalPanelProps {
   connTabs: TerminalPanelTab[];
   activeConnTabId: string | null;
+  /**
+   * N2 split view: tab ids visible side-by-side (1–2 panes). All sessions stay
+   * mounted in this single TerminalPanel instance (hidden panes display:none);
+   * never instantiate a second TerminalPanel for split panes.
+   */
+  visibleTabIds?: string[] | null;
   onTerminalReady?: (tabId: string, connId: string, connType: string) => void;
 }
 
-export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: TerminalPanelProps) {
+export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady }: TerminalPanelProps) {
   const handleMapRef   = useRef<Map<string, TerminalHandle>>(new Map());
   const adapterMapRef  = useRef<Map<string, ProtocolAdapter>>(new Map());
   const ipcReadyRef    = useRef<Set<string>>(new Set()); // connIds that have IPC listeners
@@ -228,30 +234,48 @@ export function TerminalPanel({ connTabs, activeConnTabId, onTerminalReady }: Te
     return () => { delete (window as any).__terminalPanelInput; };
   }, [connTabs]);
 
+  // Visible panes: split view passes 1–2 ids; otherwise fall back to activeConnTabId.
+  const visibleIds = (visibleTabIds && visibleTabIds.length > 0)
+    ? visibleTabIds
+    : (activeConnTabId ? [activeConnTabId] : []);
+  const visibleSet = new Set(visibleIds);
+  const multiPane = visibleIds.length > 1;
+
   return (
-    <div style={{ position: 'relative', width: '100%', height: '100%' }}>
-      {connTabs.map((tab) => (
-        // 每个会话包一层 column:serial 顶部挂预设指令条,其余直接透传
-        <div
-          key={tab.id}
-          style={{
-            display: tab.id === activeConnTabId ? 'flex' : 'none',
-            flexDirection: 'column', width: '100%', height: '100%',
-          }}
-        >
-          {(tab.conn.type === 'serial' || tab.conn.type === 'netserial') && (
-            <SerialPresetBar connId={tab.connId} active={tab.id === activeConnTabId} />
-          )}
-          <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
-            <TerminalCore
-              tabId={tab.id}
-              visible={tab.id === activeConnTabId}
-              onReady={handleOnReady}
-              onResize={handleOnResize}
-            />
+    <div style={{ position: 'relative', display: 'flex', flexDirection: 'row', width: '100%', height: '100%' }}>
+      {connTabs.map((tab) => {
+        const visible = visibleSet.has(tab.id);
+        const visibleIndex = visibleIds.indexOf(tab.id);
+        return (
+          // 每个会话包一层 column:serial 顶部挂预设指令条,其余直接透传。
+          // 分屏时可见标签并排 flex:1;隐藏标签仍保持挂载(display:none),xterm 与 IPC 订阅不销毁。
+          <div
+            key={tab.id}
+            style={{
+              display: visible ? 'flex' : 'none',
+              flexDirection: 'column',
+              flex: visible ? (multiPane ? '1 1 0' : '1 1 auto') : undefined,
+              width: multiPane ? undefined : '100%',
+              minWidth: 0,
+              minHeight: 0,
+              height: '100%',
+              borderLeft: multiPane && visibleIndex > 0 ? '1px solid var(--border, #262A33)' : 'none',
+            }}
+          >
+            {(tab.conn.type === 'serial' || tab.conn.type === 'netserial') && (
+              <SerialPresetBar connId={tab.connId} active={visible} />
+            )}
+            <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+              <TerminalCore
+                tabId={tab.id}
+                visible={visible}
+                onReady={handleOnReady}
+                onResize={handleOnResize}
+              />
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
