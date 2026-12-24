@@ -388,9 +388,12 @@ describe('error/status/discovery formatting (no secret leakage)', () => {
     }
     expect(isTerminalTabConnected(netTab, {})).toBe(false);
     expect(isTerminalTabConnected(netTab, null)).toBe(false);
-    // Other terminal tabs keep their existing behavior.
-    expect(isTerminalTabConnected({ connId: 'c2', conn: { type: 'serial' } }, {})).toBe(true);
-    expect(isTerminalTabConnected({ connId: 'c3', conn: { type: 'ssh' } }, null)).toBe(true);
+    // M-1: other terminal tabs only count as connected after their backend connect succeeds.
+    expect(isTerminalTabConnected({ connId: 'c2', conn: { type: 'serial' } }, {})).toBe(false);
+    expect(isTerminalTabConnected({ connId: 'c3', conn: { type: 'ssh' } }, null)).toBe(false);
+    expect(isTerminalTabConnected({ connId: 'c2', conn: { type: 'serial' } }, {}, { c2: { state: 'connected' } })).toBe(true);
+    expect(isTerminalTabConnected({ connId: 'c3', conn: { type: 'ssh' } }, null, { c3: { state: 'error' } })).toBe(false);
+    expect(isTerminalTabConnected({ connId: 'c4', conn: { type: 'cmd' } }, null, {})).toBe(true);
   });
 
   it('maps serial:connect/pair error strings to actionable hints', () => {

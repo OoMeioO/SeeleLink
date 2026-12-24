@@ -285,3 +285,27 @@ export function localShellOptions(
   }
   return [{ id: 'cmd', label: isMac ? 'Zsh' : 'Bash' }];
 }
+
+/**
+ * M-4: open sessions in a domain that are not represented by a saved row.
+ * Temporary serial sessions pointing at the same device as a saved connection
+ * are folded into that saved row instead of duplicating it in 「已保存 / 最近」.
+ */
+export function buildExtraDomainSessions(input: {
+  sessions: WorkSession[];
+  savedRows: Array<{ conn: SavedConn }>;
+  domain: DomainId;
+}): WorkSession[] {
+  const savedRows = Array.isArray(input.savedRows) ? input.savedRows : [];
+  const savedIds = new Set(savedRows.map((r) => r.conn.id));
+  const savedSerialPorts = new Set(
+    savedRows
+      .filter((r) => r.conn.type === 'serial' && !!r.conn.serialPort)
+      .map((r) => String(r.conn.serialPort)),
+  );
+  return sessionsForDomain(input.sessions, input.domain).filter((s) => {
+    if (s.conn?.id && savedIds.has(s.conn.id)) return false;
+    if (s.kind === 'serial' && s.conn?.serialPort && savedSerialPorts.has(s.conn.serialPort)) return false;
+    return true;
+  });
+}

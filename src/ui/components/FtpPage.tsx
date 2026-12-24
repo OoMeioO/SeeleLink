@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import type { FtpFileEntry, FtpProgressEvent } from '../types';
 import { useTransferStore } from '../store/transferStore';
+import { useSessionStatusStore } from '../store/sessionStatusStore';
+import { describeFtpError } from './connectionErrorModel';
 import { ConfirmDialog, PromptDialog } from './ui';
 
 interface FtpPageProps {
@@ -139,6 +141,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       // 组件卸载 = 该 FTP 标签被关闭(切页走 keep-alive,不会卸载),此时才断开
       if (window.electronAPI?.ftpDisconnect) window.electronAPI.ftpDisconnect(connId);
       useTransferStore.getState().clear(connId);
+      useSessionStatusStore.getState().clearStatus(connId);
     };
   }, [connId]);
 
@@ -155,10 +158,12 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     if (!host.trim()) { setError('主机地址不能为空'); return; }
     setConnecting(true);
     setError('');
+    useSessionStatusStore.getState().setStatus(connId, { state: 'connecting' });
     try {
       const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password, connectionId: prefill?.id });
       if (res.ok) {
         setConnected(true);
+        useSessionStatusStore.getState().setStatus(connId, { state: 'connected' });
         // 重连/重挂载后回到该会话最后浏览的目录(登录目录 → 历史路径)
         const loginDir = res.cwd || '/';
         const last = lastDirByConn.get(connId);
@@ -166,10 +171,20 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
         setHistory(startDir === loginDir ? [loginDir] : [loginDir, startDir]);
         await refreshDir(startDir);
       } else {
-        setError(res.error || '连接失败');
+        const rawError = res.error || '连接失败';
+        const display = describeFtpError(rawError, host.trim(), port || '21');
+        setError(rawError);
+        useSessionStatusStore.getState().setStatus(connId, {
+          state: 'error', error: display.message, detail: display.detail,
+        });
       }
     } catch (e: any) {
-      setError(e.message || '连接失败');
+      const rawError = e?.message || e || '连接失败';
+      const display = describeFtpError(rawError, host.trim(), port || '21');
+      setError(String(rawError));
+      useSessionStatusStore.getState().setStatus(connId, {
+        state: 'error', error: display.message, detail: display.detail,
+      });
     } finally {
       setConnecting(false);
     }
@@ -185,6 +200,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
 
   const handleDisconnect = useCallback(async () => {
     try { await window.electronAPI.ftpDisconnect(connId); } catch (e) { /* ignore */ }
+    useSessionStatusStore.getState().setStatus(connId, { state: 'closed' });
     setConnected(false);
     setItems([]);
     setCwd('/');
@@ -376,6 +392,8 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     border: '1px solid var(--border, #262A33)', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', fontSize: 12,
   };
   const fieldLabel: React.CSSProperties = { fontSize: 11, color: colors.textSecondary, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 5 };
+  const errorDisplay = error ? describeFtpError(error, host.trim(), port || '21') : null;
+  const showErrorDetail = !!errorDisplay && !!errorDisplay.detail && errorDisplay.detail !== errorDisplay.message;
 
   return (
     <div data-testid="ftp-page" className="page-shell" style={{ display: 'flex', height: '100%', width: '100%', minWidth: 0, background: 'var(--bg, #0E0F12)', color: 'var(--text, #ECEDEF)', flexDirection: 'column' }}>
@@ -457,9 +475,16 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
       </div>
 
       {/* ── Error bar ── */}
-      {error && (
-        <div data-testid="ftp-error" role="alert" style={{ padding: '6px 12px', background: colors.bgTertiary, borderBottom: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 6 }}>
-          <X size={12} style={{ cursor: 'pointer' }} onClick={() => setError('')} />{error}
+      {errorDisplay && (
+        <div data-testid="ftp-error" role="alert" style={{ padding: '6px 12px', background: colors.bgTertiary, borderBottom: `1px solid ${colors.error}`, fontSize: 11, color: colors.error, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <X size={12} style={{ cursor: 'pointer', flexShrink: 0 }} onClick={() => setError('')} />
+          <span data-testid="ftp-error-message" style={{ flex: '1 1 auto', minWidth: 0 }}>{errorDisplay.message}</span>
+          {showErrorDetail && (
+            <details data-testid="ftp-error-detail" style={{ flexShrink: 0 }}>
+              <summary style={{ cursor: 'pointer', fontSize: 10.5, color: colors.textSecondary }}>详情</summary>
+              <code style={{ display: 'block', marginTop: 4, fontSize: 10, color: colors.textTertiary, wordBreak: 'break-all' }}>{errorDisplay.detail}</code>
+            </details>
+          )}
         </div>
       )}
 
@@ -493,7 +518,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
                 style={{ flex: 1, minWidth: 0, padding: '4px 8px', fontSize: 12, background: colors.surface, border: `1px solid ${colors.border}`, borderRadius: 4, color: colors.text }}
               />
               {/* mousedown preventDefault:避免点按钮时输入框先 blur 把粘贴的路径回填掉 */}
-              <button data-testid="ftp-jump" onMouseDown={e => e.preventDefault()} onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11 }} title="跳转到输入的路径">跳转</button>
+              <button data-testid="ftp-jump" onMouseDown={e => e.preventDefault()} onClick={jumpToPath} disabled={!connected} style={{ ...btnStyle, padding: '4px 10px', fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0, minWidth: 44 }} title="跳转到输入的路径">跳转</button>
             </span>
             <button
               data-testid="ftp-upload"

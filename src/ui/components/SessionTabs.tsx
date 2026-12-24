@@ -35,6 +35,7 @@ export interface SessionTabsProps {
   sessions: WorkSession[];
   activeKey: string | null;
   netSerialStatuses?: Record<string, { state?: string } | undefined> | null;
+  sessionStatuses?: Record<string, { state?: string } | undefined> | null;
   unread?: Record<string, boolean> | null;
   onActivate: (sess: WorkSession) => void;
   onClose: (sess: WorkSession) => void;
@@ -44,6 +45,7 @@ export interface SessionTabsProps {
 function statusDotClass(status: SessionTabStatus): string {
   switch (status) {
     case 'connected': return 'status-dot status-dot--ok';
+    case 'connecting':
     case 'reconnecting': return 'status-dot status-dot--warn';
     case 'error': return 'status-dot status-dot--err';
     default: return 'status-dot status-dot--idle';
@@ -54,6 +56,7 @@ export function SessionTabs({
   sessions,
   activeKey,
   netSerialStatuses,
+  sessionStatuses,
   unread,
   onActivate,
   onClose,
@@ -65,8 +68,9 @@ export function SessionTabs({
     sessions,
     activeKey,
     netSerialStatuses,
+    sessionStatuses,
     unread,
-  }), [sessions, activeKey, netSerialStatuses, unread]);
+  }), [sessions, activeKey, netSerialStatuses, sessionStatuses, unread]);
 
   const byKey = useMemo(() => new Map(sessions.map(s => [s.key, s])), [sessions]);
 

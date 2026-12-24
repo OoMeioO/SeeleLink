@@ -110,3 +110,20 @@ export function formatRelativeTime(ts: number | null | undefined, now: number = 
     return '—';
   }
 }
+
+/**
+ * M-4: serial session display-name priority —
+ * saved connection name > device description > port path.
+ */
+export function resolveSerialSessionTitle(input: {
+  savedConn?: Partial<SavedConn> | null;
+  portInfo?: { path?: string; manufacturer?: string } | null;
+  portPath?: string | null;
+}): string {
+  const savedName = (input.savedConn?.name || '').trim();
+  if (savedName) return savedName;
+  const description = (input.portInfo?.manufacturer || '').trim();
+  if (description) return description;
+  const path = (input.portPath || input.portInfo?.path || input.savedConn?.serialPort || '').trim();
+  return path || '串口';
+}

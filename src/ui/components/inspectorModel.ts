@@ -93,7 +93,9 @@ export function buildInspectorDetailRows(input: BuildInspectorDetailInput): Insp
     { label: '协议', value: connectionKindLabel(session.kind) },
   ];
   const endpoint = session.conn ? connectionEndpoint(session.conn) : session.title;
-  if (endpoint) rows.push({ label: '端点', value: endpoint, mono: true });
+  // M-4: serial already has a dedicated 「串口」 row; don't repeat the same
+  // device path under 「端点」. Keep parameters on their own row.
+  if (endpoint && session.kind !== 'serial') rows.push({ label: '端点', value: endpoint, mono: true });
 
   switch (session.kind) {
     case 'ssh':
@@ -162,6 +164,7 @@ export interface InspectorStatusSummary {
 export function inspectorStatusSummary(
   session: WorkSession | null | undefined,
   netSerialStatuses?: Record<string, { state?: string } | undefined> | null,
+  sessionStatuses?: Record<string, { state?: string } | undefined> | null,
 ): InspectorStatusSummary {
   if (!session) return { label: '无会话', tone: 'idle' };
   if (session.kind === 'netserial') {
@@ -173,5 +176,17 @@ export function inspectorStatusSummary(
     if (state === 'closed') return { label: '已断开', tone: 'idle' };
     return { label: '未连接', tone: 'idle' };
   }
-  return { label: '已连接', tone: 'ok' };
+  if (session.kind === 'device' || session.kind === 'android' || session.kind === 'ir') {
+    return { label: '已连接', tone: 'ok' };
+  }
+  const state = sessionStatuses?.[session.connId]?.state;
+  if (state === 'connected') return { label: '已连接', tone: 'ok' };
+  if (state === 'connecting') return { label: '正在连接…', tone: 'warn' };
+  if (state === 'reconnecting') return { label: '重连中', tone: 'warn' };
+  if (state === 'error') return { label: '连接失败', tone: 'err' };
+  if (state === 'closed') return { label: '已断开', tone: 'idle' };
+  if (session.kind === 'powershell' || session.kind === 'cmd') {
+    return { label: '已连接', tone: 'ok' };
+  }
+  return { label: '未连接', tone: 'idle' };
 }

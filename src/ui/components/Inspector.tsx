@@ -21,6 +21,7 @@ import type { WorkSession } from '../store/workspaceStore';
 import type { ConnectionMeta, ConnectionGroup } from '../store/connectionMeta';
 import { useTransferStore } from '../store/transferStore';
 import { useNetSerialStore } from '../store/netSerialStore';
+import { useSessionStatusStore } from '../store/sessionStatusStore';
 import { NetSerialStatusBar } from './NetSerialStatusBar';
 import {
   getInspectorTabs,
@@ -135,7 +136,8 @@ export function Inspector({
     [activeTransfers, session.connId],
   );
 
-  const statusSummary = inspectorStatusSummary(session, netSerialStatuses);
+  const sessionStatuses = useSessionStatusStore(s => s.statuses);
+  const statusSummary = inspectorStatusSummary(session, netSerialStatuses, sessionStatuses);
   const detailRows = useMemo(() => buildInspectorDetailRows({
     session,
     meta,

@@ -33,7 +33,7 @@ import {
   DOMAINS,
   getDomain,
   buildDomainSavedRows,
-  sessionsForDomain,
+  buildExtraDomainSessions,
   localShellOptions,
   type DomainId,
   type DomainDef,
@@ -338,13 +338,13 @@ export function LibrarySidebar({
     domain: selectedDomain,
   }), [connections, connectionMeta, recentIds, selectedDomain]);
 
-  const domainSessions = useMemo(() => sessionsForDomain(sessions, selectedDomain), [sessions, selectedDomain]);
-
-  // Open sessions in this domain that are not represented by a saved connection row.
-  const extraSessions = useMemo(() => {
-    const savedIds = new Set(savedRows.map(r => r.conn.id));
-    return domainSessions.filter(s => !s.conn?.id || !savedIds.has(s.conn.id));
-  }, [domainSessions, savedRows]);
+  // Open sessions in this domain not represented by a saved row; temporary
+  // serial sessions pointing at a saved port are folded into that saved row.
+  const extraSessions = useMemo(() => buildExtraDomainSessions({
+    sessions,
+    savedRows,
+    domain: selectedDomain,
+  }), [sessions, savedRows, selectedDomain]);
 
   const panelQ = panelQuery.trim().toLowerCase();
   const visibleSavedRows = useMemo(() => {
@@ -1382,16 +1382,19 @@ export function LibrarySidebar({
           </PanelSection>
         )}
 
-        <PanelSection id="saved" title="已保存 / 最近" count={visibleSavedRows.length + visibleExtraSessions.length}>
-          {visibleSavedRows.length === 0 && visibleExtraSessions.length === 0 ? (
+        <PanelSection id="saved" title="已保存 / 最近" count={visibleSavedRows.length}>
+          {visibleSavedRows.length === 0 ? (
             <div style={emptyLineStyle}>{panelQ ? '无匹配连接' : '暂无已保存'}</div>
           ) : (
-            <>
-              {visibleSavedRows.map(row => renderConnectionRow(row, 'saved'))}
-              {visibleExtraSessions.map(renderSessionRow)}
-            </>
+            visibleSavedRows.map(row => renderConnectionRow(row, 'saved'))
           )}
         </PanelSection>
+
+        {visibleExtraSessions.length > 0 && (
+          <PanelSection id="active-sessions" title="本次会话" count={visibleExtraSessions.length}>
+            {visibleExtraSessions.map(renderSessionRow)}
+          </PanelSection>
+        )}
 
         {selectedDomain === 'terminal' && (
           <PanelSection id="local-shell" title="本地 Shell">

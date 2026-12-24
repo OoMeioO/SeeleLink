@@ -13,6 +13,9 @@ import { createProtocolAdapter } from '../protocols/index.js';
 import { electronAPI } from '../../electronAPI.js';
 import { SerialPresetBar } from '../../components/SerialPresetBar.js';
 import { connectNetSerialSession } from '../../netSerialClient.js';
+import { useSessionStatusStore } from '../../store/sessionStatusStore.js';
+import { describeConnectionError } from '../../components/connectionErrorModel.js';
+import { connectionEndpoint } from '../../connectionFormat.js';
 import type { TerminalHandle, ProtocolAdapter } from '../core/types.js';
 
 export interface TerminalPanelTab {
@@ -54,12 +57,17 @@ export interface TerminalPanelProps {
   onTerminalOutput?: (tabId: string) => void;
   /** v4.3: Omni moves serial presets into the serial domain panel fold; classic keeps the top strip. */
   showSerialPresets?: boolean;
+  /** M-1: retry / edit actions shown in the terminal-area error block. */
+  onRetrySession?: (tabId: string) => void;
+  onEditSession?: (tabId: string) => void;
 }
 
-export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady, onTerminalOutput, showSerialPresets = true }: TerminalPanelProps) {
+export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerminalReady, onTerminalOutput, showSerialPresets = true, onRetrySession, onEditSession }: TerminalPanelProps) {
+  const sessionStatuses = useSessionStatusStore(s => s.statuses);
   const handleMapRef   = useRef<Map<string, TerminalHandle>>(new Map());
   const adapterMapRef  = useRef<Map<string, ProtocolAdapter>>(new Map());
   const ipcReadyRef    = useRef<Set<string>>(new Set()); // connIds that have IPC listeners
+  const knownTerminalConnIdsRef = useRef<Set<string>>(new Set());
   // P1-9 fix: use ref to always access latest connTabs (avoid stale closure)
   const connTabsRef    = useRef<TerminalPanelTab[]>(connTabs);
   connTabsRef.current = connTabs;
@@ -93,6 +101,16 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
         adapterMapRef.current.delete(tabId);
       }
     }
+    // Drop lifecycle entries only for closed terminal tabs (FTP sessions share
+    // this store and are managed by FtpPage, not by connTabs).
+    const known = knownTerminalConnIdsRef.current;
+    for (const tab of connTabs) known.add(tab.connId);
+    for (const connId of [...known]) {
+      if (!connTabs.some(t => t.connId === connId)) {
+        useSessionStatusStore.getState().clearStatus(connId);
+        known.delete(connId);
+      }
+    }
   }, [connTabs]);
 
   // 切换/新开终端标签后把焦点交给 xterm:否则焦点可能停在 body,
@@ -120,6 +138,18 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
       ipcReadyRef.current.add(key);
 
       const writeToHandle = (data: string) => {
+        // M-1: mirror backend reconnect/close notices into lifecycle state.
+        if (data.includes('[Connection lost, reconnecting') || data.includes('[Connection lost; reconnecting')) {
+          useSessionStatusStore.getState().setStatus(tab.connId, { state: 'reconnecting' });
+        } else if (data.includes('[Connection closed]')) {
+          useSessionStatusStore.getState().setStatus(tab.connId, { state: 'closed' });
+        } else if (data.includes('[Reconnect failed')) {
+          useSessionStatusStore.getState().setStatus(tab.connId, {
+            state: 'error',
+            error: '重连失败，请检查网络或目标服务后重试。',
+            detail: data.trim(),
+          });
+        }
         for (const t of connTabsRef.current) {
           if (t.connId === tab.connId) onTerminalOutputRef.current?.(t.id);
         }
@@ -146,6 +176,26 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
         case 'serial':
         case 'netserial':
           electronAPI.onSerialData(tab.connId, writeToHandle);
+          if (tab.conn.type === 'serial' && typeof electronAPI.onSerialState === 'function') {
+            electronAPI.onSerialState(tab.connId, (status: any) => {
+              const st = status && status.state;
+              if (st === 'ready') {
+                useSessionStatusStore.getState().setStatus(tab.connId, { state: 'connected' });
+              } else if (st === 'connecting') {
+                useSessionStatusStore.getState().setStatus(tab.connId, { state: 'connecting' });
+              } else if (st === 'reconnecting') {
+                useSessionStatusStore.getState().setStatus(tab.connId, { state: 'reconnecting' });
+              } else if (st === 'error') {
+                const raw = status?.lastError?.message || status?.lastError?.code || 'serial error';
+                const display = describeConnectionError('serial', raw, connectionEndpoint(tab.conn as any));
+                useSessionStatusStore.getState().setStatus(tab.connId, {
+                  state: 'error', error: display.message, detail: display.detail,
+                });
+              } else if (st === 'closed') {
+                useSessionStatusStore.getState().setStatus(tab.connId, { state: 'closed' });
+              }
+            });
+          }
           break;
         case 'websocket':
           electronAPI.onWsData(tab.connId, writeToHandle);
@@ -183,22 +233,40 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
 
     if (!tab.isConnected) {
       const { connId, conn } = tab;
+      const endpoint = connectionEndpoint(conn as any);
+      const setStatus = useSessionStatusStore.getState().setStatus;
+      const statusFor = (kind: string, raw: unknown) => {
+        const display = describeConnectionError(kind, raw, endpoint);
+        return { state: 'error' as const, error: display.message, detail: display.detail };
+      };
+      // Main-process connect IPC handlers return `'error: <message>'` (or
+      // `{ ok:false, error }`) instead of rejecting, so a resolved promise is
+      // not proof of success — M-1: verify the result before marking connected.
+      const assertConnectOk = (result: unknown) => {
+        if (typeof result === 'string' && /^error\s*:/i.test(result.trim())) {
+          throw new Error(result.trim().replace(/^error\s*:\s*/i, ''));
+        }
+        if (result && typeof result === 'object' && (result as any).ok === false) {
+          throw new Error((result as any).error || 'connect failed');
+        }
+      };
+      if (conn.type !== 'netserial') setStatus(connId, { state: 'connecting' });
       try {
         switch (conn.type) {
           case 'ssh':
             // Saved connection passwords stay in the OS keychain; main resolves
             // them via connectionId when password is omitted.
-            await electronAPI.sshConnect({ connId, host: conn.host!, port: conn.port, username: conn.username!, password: conn.password || '', connectionId: conn.id });
+            assertConnectOk(await electronAPI.sshConnect({ connId, host: conn.host!, port: conn.port, username: conn.username!, password: conn.password || '', connectionId: conn.id }));
             break;
           case 'powershell':
-            await electronAPI.psConnect(connId);
+            assertConnectOk(await electronAPI.psConnect(connId));
             break;
           case 'cmd':
-            await electronAPI.cmdConnect(connId);
+            assertConnectOk(await electronAPI.cmdConnect(connId));
             await electronAPI.cmdReady(connId);
             break;
           case 'serial':
-            await electronAPI.serialConnect({ connId, port: conn.serialPort!, baudRate: conn.baudRate! });
+            assertConnectOk(await electronAPI.serialConnect({ connId, port: conn.serialPort!, baudRate: conn.baudRate! }));
             break;
           case 'netserial': {
             const r = await connectNetSerialSession(connId, conn as Parameters<typeof connectNetSerialSession>[1]);
@@ -208,11 +276,18 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
             break;
           }
           case 'websocket':
-            await electronAPI.wsConnect(connId, conn.url!);
+            assertConnectOk(await electronAPI.wsConnect(connId, conn.url!));
             break;
         }
+        if (conn.type !== 'netserial') setStatus(connId, { state: 'connected' });
       } catch (e) {
-        handle.write(`[Connection error: ${e}]\r\n`);
+        if (conn.type === 'netserial') {
+          handle.write(`[连接失败] ${e instanceof Error ? e.message : String(e)}\r\n`);
+        } else {
+          const failure = statusFor(conn.type, e);
+          setStatus(connId, failure);
+          handle.write(`\r\n[连接失败] ${failure.error}\r\n`);
+        }
       }
     }
 
@@ -281,6 +356,67 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
                 onReady={handleOnReady}
                 onResize={handleOnResize}
               />
+              {(() => {
+                const st = sessionStatuses[tab.connId];
+                if (!st || st.state !== 'error') return null;
+                const kindLabel = tab.conn.type === 'ssh' ? 'SSH'
+                  : tab.conn.type === 'websocket' ? 'WebSocket'
+                    : tab.conn.type === 'serial' ? '串口' : '终端';
+                return (
+                  <div
+                    data-testid="terminal-error-block"
+                    role="alert"
+                    style={{
+                      position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      background: 'color-mix(in srgb, var(--bg, #0E0F12) 88%, transparent)', padding: 16,
+                    }}
+                  >
+                    <div style={{
+                      maxWidth: 440, padding: '14px 16px', borderRadius: 10,
+                      border: '1px solid var(--error, #E5646A)', background: 'var(--surface, #17191E)',
+                      color: 'var(--text, #ECEDEF)', boxShadow: 'var(--shadow-md)',
+                    }}>
+                      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6, color: 'var(--error, #E5646A)' }}>
+                        {kindLabel} 连接失败
+                      </div>
+                      <div data-testid="terminal-error-message" style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--text-secondary, #A6AAB3)' }}>
+                        {st.error || '无法连接到目标，请检查连接配置后重试。'}
+                      </div>
+                      {st.detail && (
+                        <details style={{ marginTop: 6 }}>
+                          <summary style={{ fontSize: 11, cursor: 'pointer', color: 'var(--text-tertiary, #7C818C)' }}>详情</summary>
+                          <code style={{ display: 'block', marginTop: 4, fontSize: 10.5, wordBreak: 'break-all', color: 'var(--text-tertiary, #7C818C)' }}>{st.detail}</code>
+                        </details>
+                      )}
+                      <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                        {onRetrySession && (
+                          <button
+                            type="button"
+                            data-testid="terminal-error-retry"
+                            onClick={() => onRetrySession(tab.id)}
+                            style={{
+                              padding: '5px 12px', borderRadius: 6, border: 'none', cursor: 'pointer',
+                              background: 'var(--primary, #7FA8FF)', color: '#0B0D12', fontSize: 12, fontWeight: 500,
+                            }}
+                          >重试</button>
+                        )}
+                        {onEditSession && (
+                          <button
+                            type="button"
+                            data-testid="terminal-error-edit"
+                            onClick={() => onEditSession(tab.id)}
+                            style={{
+                              padding: '5px 12px', borderRadius: 6, cursor: 'pointer',
+                              border: '1px solid var(--border, #262A33)', background: 'transparent',
+                              color: 'var(--text, #ECEDEF)', fontSize: 12,
+                            }}
+                          >编辑连接</button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         );

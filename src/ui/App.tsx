@@ -26,6 +26,7 @@ import { NetSerialSidebar } from './components/NetSerialSidebar';
 import { NetSerialPage } from './components/NetSerialPage';
 import { NetSerialStatusBar } from './components/NetSerialStatusBar';
 import { useNetSerialStore } from './store/netSerialStore';
+import { useSessionStatusStore } from './store/sessionStatusStore';
 import {
   disconnectNetSerialSession,
   getSubscribedNetSerialIds,
@@ -87,10 +88,11 @@ import {
 import {
   buildServiceCards,
   snapshotFromAppConfigs,
+  describeIntegrationError,
 } from './components/servicesModel';
 import { recentProtocolsFromConnections, type ProtocolOptionId } from './components/protocolPickerModel';
 import { planSwitchTab, toolViewLabel } from './layoutRouting';
-import { connectionEndpoint, connectionKindLabel } from './connectionFormat';
+import { connectionEndpoint, connectionKindLabel, resolveSerialSessionTitle } from './connectionFormat';
 import type { CommandActionContext, NewConnectionTarget, PaletteTabType } from './commandActions';
 import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics, windowChromeMode } from './platform';
 import { resolveShortcut } from './shortcuts';
@@ -775,6 +777,7 @@ export default function App() {
   const wsClose = useWorkspaceStore(s => s.close);
   const wsActivate = useWorkspaceStore(s => s.activate);
   const netSerialStatuses = useNetSerialStore(s => s.statuses);
+  const sessionStatuses = useSessionStatusStore(s => s.statuses);
 
   const TERMINAL_KINDS: SessionKind[] = ['ssh', 'serial', 'netserial', 'powershell', 'cmd', 'websocket'];
   const terminalSessions = sessions.filter(s => TERMINAL_KINDS.includes(s.kind));
@@ -798,11 +801,11 @@ export default function App() {
       return splitPaneKeys
         .map(k => sessionMap.get(k))
         .filter((s): s is NonNullable<typeof s> => !!s)
-        .map(s => buildSessionPane(s, activeKey, netSerialStatuses));
+        .map(s => buildSessionPane(s, activeKey, netSerialStatuses, sessionStatuses));
     }
     const target = activeViewSession || activeSession;
-    return target ? [buildSessionPane(target, activeKey, netSerialStatuses)] : [];
-  }, [isOmni, activeView, splitActive, splitPaneKeys, sessionMap, activeKey, netSerialStatuses, activeViewSession, activeSession]);
+    return target ? [buildSessionPane(target, activeKey, netSerialStatuses, sessionStatuses)] : [];
+  }, [isOmni, activeView, splitActive, splitPaneKeys, sessionMap, activeKey, netSerialStatuses, sessionStatuses, activeViewSession, activeSession]);
   const inspectorSession = isOmni && activeView !== 'home' && activeView.kind === 'session'
     ? (activeViewSession || activeSession)
     : null;
@@ -820,7 +823,7 @@ export default function App() {
   const activeStatusPane = sessionPanes.find(p => p.key === activeKey) || sessionPanes[0] || null;
   const activeStatusDotClass = activeStatusPane?.status === 'connected'
     ? 'status-dot status-dot--ok'
-    : activeStatusPane?.status === 'reconnecting'
+    : activeStatusPane?.status === 'connecting' || activeStatusPane?.status === 'reconnecting'
       ? 'status-dot status-dot--warn'
       : activeStatusPane?.status === 'error'
         ? 'status-dot status-dot--err'
@@ -887,7 +890,7 @@ export default function App() {
   }));
   // Global status bar derives connectivity from real transport state where
   // available (Tailnet serial) instead of only counting open terminal tabs.
-  const connectedTerminalCount = connTabs.filter((tab) => isTerminalTabConnected(tab, netSerialStatuses)).length;
+  const connectedTerminalCount = connTabs.filter((tab) => isTerminalTabConnected(tab, netSerialStatuses, sessionStatuses)).length;
   const hasConnectedTerminal = connTabs.length > 0 && connectedTerminalCount > 0;
   const globalStatusText = connTabs.length === 0
     ? 'Disconnected'
@@ -932,8 +935,9 @@ export default function App() {
 
   // Serial 页"可用串口"列表点击 → 自动探测波特率后打开会话
   // (先试 115200,不通再扫常见档位,全不通兜底 115200;不落库,和 Android 设备列表一致)
+  // M-4: 同端口已打开则聚焦;已有同端口保存连接则复用保存连接(显示已保存名);
+  // 临时会话优先用设备描述命名,而不是原始设备路径。
   const openSerialPort = useCallback((portPath: string) => {
-    // 同一串口已打开则直接聚焦,避免重复开标签
     setActiveTab('serial');
     const existing = sessions.find(s => s.kind === 'serial' && s.conn?.serialPort === portPath);
     if (existing) {
@@ -941,11 +945,18 @@ export default function App() {
       useUiStore.getState().setActiveView({ kind: 'session', key: existing.key });
       return;
     }
+    const saved = savedConns.find(c => c.type === 'serial' && c.serialPort === portPath);
+    if (saved) {
+      openConnection(saved);
+      return;
+    }
+    const portInfo = availableComPorts.find(p => p.path === portPath) || null;
+    const title = resolveSerialSessionTitle({ portInfo, portPath });
     openConnection({
-      id: 'serial-' + portPath, name: portPath, type: 'serial',
+      id: 'serial-' + portPath, name: title, type: 'serial',
       serialPort: portPath, baudRate: 'auto',
     });
-  }, [sessions, wsActivate, openConnection]);
+  }, [sessions, savedConns, availableComPorts, wsActivate, openConnection]);
 
   // Tailnet 串口：用当前连接参数（传输/端口/波特率/重连/Agent 设备/TLS/内存 Token）
   // 为已配对节点打开网络串口会话；Token 只进 netSerialStore 内存并在 serialConnect
@@ -2387,15 +2398,25 @@ export default function App() {
                     </div>
                   </SettingsRow>
                   <SettingsRow icon={<Globe size={16} />} label="界面语言" description="界面文案以中文为主；技术专名保留英文（Control API、MCP Server、WebBridge、Tailnet、TLS）">
-                    <select
-                      data-testid="ui-language-select"
-                      aria-label="界面语言"
-                      value={uiLanguage}
-                      onChange={e => setUiLanguage(e.target.value)}
-                      style={{ ...settingsInputStyle, width: 180 }}
-                    >
-                      {LANGUAGE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 220 }}>
+                      <select
+                        data-testid="ui-language-select"
+                        aria-label="界面语言"
+                        aria-describedby="ui-language-note"
+                        value={uiLanguage}
+                        onChange={e => setUiLanguage(e.target.value)}
+                        style={{ ...settingsInputStyle, width: 180 }}
+                      >
+                        {LANGUAGE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                      <span
+                        id="ui-language-note"
+                        data-testid="ui-language-note"
+                        style={{ fontSize: 10.5, lineHeight: 1.45, color: uiLanguage === 'zh-CN' ? 'var(--text-tertiary, #7C818C)' : 'var(--warning, #E0A458)' }}
+                      >
+                        {(LANGUAGE_OPTIONS.find(o => o.value === uiLanguage) || LANGUAGE_OPTIONS[0]).note}
+                      </span>
+                    </div>
                   </SettingsRow>
                   <SettingsRow icon={<Activity size={16} />} label="减少动效" description="禁用过渡与动画；同时尊重系统 prefers-reduced-motion">
                     <button
@@ -2552,9 +2573,12 @@ export default function App() {
             {/* ── 集成 ─────────────────────────────────────────────── */}
             {settingsSection === 'integrations' && (
               <div data-settings-panel="integrations">
-                <div className="callout" style={{ marginBottom: 12, padding: '10px 12px', borderRadius: 'var(--radius-md, 8px)', border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-                  安全默认：Control API / MCP Server / WebBridge 默认仅绑定本机回环；远程访问需显式配置 allowRemote 与强 token（建议 TLS）。浏览器模式下 MCP 与部分设置只读，Token 不会回显明文。
-                </div>
+                <details data-testid="integrations-security-note" style={{ marginBottom: 12, padding: '6px 10px', borderRadius: 'var(--radius-md, 8px)', border: '1px solid var(--border, #262A33)', backgroundColor: 'var(--surface, #17191E)', fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+                  <summary style={{ cursor: 'pointer', fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }} title="查看集成服务的安全默认说明">安全默认说明</summary>
+                  <div style={{ marginTop: 6 }}>
+                    安全默认：Control API / MCP Server / WebBridge 默认仅绑定本机回环；远程访问需显式配置 allowRemote 与强 token（建议 TLS）。浏览器模式下 MCP 与部分设置只读，Token 不会回显明文。
+                  </div>
+                </details>
 
                 {/* Control API */}
                 <section data-testid="service-card-control-api" className="service-card">
@@ -3283,6 +3307,7 @@ export default function App() {
               sessions={sessions}
               activeKey={activeKey}
               netSerialStatuses={netSerialStatuses}
+              sessionStatuses={sessionStatuses}
               unread={unreadMap}
               onActivate={activateSession}
               onClose={closeGlobalSession}
@@ -3368,6 +3393,14 @@ export default function App() {
               onTerminalOutput={markTerminalOutput}
               onTerminalReady={(tabId, connId, connType) => {
                 // Kept for external notification; IPC routing is internal to TerminalPanel
+              }}
+              onRetrySession={(tabId) => {
+                const sess = sessions.find(s => s.key === tabId) || null;
+                reconnectSession(sess);
+              }}
+              onEditSession={(tabId) => {
+                const sess = sessions.find(s => s.key === tabId);
+                if (sess?.conn) openEditConnection(sess.conn);
               }}
             />
           </div>
@@ -3719,7 +3752,6 @@ export default function App() {
 function WebBridgeSettings() {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
-  const ui = getUiMetrics(window.electronAPI?.platform);
   const [wbEnabled, setWbEnabled] = React.useState(true);
   const [hasToken, setHasToken] = React.useState(false);
   const [tokenInput, setTokenInput] = React.useState<string>('');
@@ -3728,7 +3760,7 @@ function WebBridgeSettings() {
   const [wbHost, setWbHost] = React.useState<string>('127.0.0.1');
   const [wbRemote, setWbRemote] = React.useState<boolean>(false);
   const [wbBindError, setWbBindError] = React.useState<string | null>(null);
-  const [wsConnected, setWsConnected] = React.useState(false);
+  const [listening, setListening] = React.useState(false);
   const [copied, setCopied] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [saveMsg, setSaveMsg] = React.useState<string | null>(null);
@@ -3744,6 +3776,7 @@ function WebBridgeSettings() {
         setLanIp(cfg.lanIp ?? '');
         setWbHost(cfg.host ?? '127.0.0.1');
         setWbRemote(!!cfg.remote);
+        setListening(!!cfg.listening);
         setWbBindError(cfg.bindError ?? cfg.tokenError ?? null);
       }
     } catch (e) { /* ignore */ }
@@ -3767,14 +3800,6 @@ function WebBridgeSettings() {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [loadConfig]);
-
-  // Detect WebBridge connection status
-  React.useEffect(() => {
-    const check = () => setWsConnected(!!window.electronAPI);
-    check();
-    window.addEventListener('seelelink:connected', check);
-    return () => window.removeEventListener('seelelink:connected', check);
-  }, []);
 
   const copyToClipboard = (text: string, key: string) => {
     navigator.clipboard.writeText(text).then(() => {
@@ -3800,14 +3825,16 @@ function WebBridgeSettings() {
     try {
       const result = await window.electronAPI?.webBridgeSetToken?.(t);
       if (result && (result as any).ok === false) {
-        setSaveMsg((result as any).error || '保存失败');
+        const raw = (result as any).error || '保存失败';
+        setSaveMsg(describeIntegrationError(raw, 'webBridge')?.message || raw);
       } else {
         setHasToken(true);
         setTokenInput('');
         setSaveMsg('保存成功（已存入系统密钥库）');
       }
-    } catch (e) {
-      setSaveMsg('保存失败');
+    } catch (e: any) {
+      const raw = e?.message || '保存失败';
+      setSaveMsg(describeIntegrationError(raw, 'webBridge')?.message || '保存失败');
     } finally {
       setSaving(false);
       setTimeout(() => setSaveMsg(null), 3000);
@@ -3823,7 +3850,8 @@ function WebBridgeSettings() {
       setSaveMsg('已重置（新 token 仅显示一次）');
       setTimeout(() => setSaveMsg(null), 5000);
     } else if (newToken && (newToken as any).error) {
-      setSaveMsg((newToken as any).error);
+      const raw = (newToken as any).error;
+      setSaveMsg(describeIntegrationError(raw, 'webBridge')?.message || raw);
       setTimeout(() => setSaveMsg(null), 3000);
     }
   };
@@ -3833,9 +3861,14 @@ function WebBridgeSettings() {
   // Loopback-only by default (C-01). Only advertise the LAN URL when the
   // server was explicitly configured to bind a non-loopback host.
   const lanHttp = (wbRemote && lanIp) ? `http://${lanIp}:9383/` : null;
-  const statusOk = wbEnabled && wsConnected;
-  const statusWarn = wbEnabled && !wsConnected;
+  const wbErrorDisplay = describeIntegrationError(wbBindError, 'webBridge');
   const statusOff = !wbEnabled;
+  const statusError = wbEnabled && !!wbErrorDisplay;
+  const statusOk = wbEnabled && !wbErrorDisplay && listening;
+  const statusWarn = wbEnabled && !statusError && !statusOk;
+  const healthLabel = statusOff ? '已关闭' : statusError ? '异常' : statusOk ? '运行中' : '已启用';
+  const statusDotClass = statusOff ? 'status-dot status-dot--idle' : statusError ? 'status-dot status-dot--err' : statusOk ? 'status-dot status-dot--ok' : 'status-dot status-dot--warn';
+  const highlightReset = wbErrorDisplay?.action === 'regenerate-token';
 
   const subCardStyle = (dim: boolean) => ({
     marginTop: 8,
@@ -3848,46 +3881,49 @@ function WebBridgeSettings() {
   const rowStyle = { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 };
 
   return (
-    <div style={{ padding: ui.settingsCardPadding, marginBottom: 10, background: colors.bgSecondary, border: `1px solid ${colors.border}`, borderRadius: theme.radius.md }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <Globe size={16} style={{ color: colors.textSecondary, verticalAlign: 'middle' }} />
-          <div>
-            <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>WebBridge</div>
-            <div style={{ fontSize: 11, marginTop: 2 }}>
-              {statusOk && <span style={{ color: colors.success }}>已连接</span>}
-              {statusWarn && <span style={{ color: colors.warning || '#f59e0b' }}>未连接（服务开启但无客户端）</span>}
-              {statusOff && <span style={{ color: colors.textTertiary }}>已关闭</span>}
-            </div>
-          </div>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <button
-            type="button"
-            data-testid="webbridge-toggle"
-            onClick={() => handleToggle(!wbEnabled)}
-            style={{
-              height: 24,
-              padding: '0 10px',
-              fontSize: 11,
-              borderRadius: 4,
-              border: `1px solid ${wbEnabled ? colors.success : colors.border}`,
-              backgroundColor: wbEnabled ? colors.success + '22' : colors.bg,
-              color: wbEnabled ? colors.success : colors.textTertiary,
-              cursor: 'pointer',
-              fontWeight: 500,
-            }}
-          >
-            {wbEnabled ? '关闭' : '开启'}
-          </button>
-          {wbEnabled && connectedIps.length > 0 && (
-            <span style={{ fontSize: 11, padding: '2px 8px', borderRadius: 4, backgroundColor: colors.primary + '22', color: colors.primary }}>
-              {connectedIps.length} 连接
-            </span>
-          )}
-        </div>
+    <section className="service-card" data-testid="service-card-web-bridge-inner" style={{ marginBottom: 12 }}>
+      {/* Header — same dot / icon / address / health label layout as Control API & MCP Server */}
+      <div className="service-card-head">
+        <span className={statusDotClass} />
+        <Globe size={15} style={{ color: 'var(--text-secondary)' }} />
+        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>WebBridge</span>
+        <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{localHttp}</span>
+        <span data-testid="webbridge-health" style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--text-tertiary)' }}>{healthLabel}</span>
       </div>
+      <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 8 }}>
+        浏览器访问入口，供远程浏览器经 token 认证后操作本机连接。
+      </div>
+
+      {/* Unified enable control (checkbox 启用, same as Control API / MCP Server) */}
+      <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: 'var(--text-secondary)', cursor: 'pointer', marginBottom: 8 }}>
+        <input
+          data-testid="webbridge-enabled"
+          type="checkbox"
+          checked={wbEnabled}
+          onChange={e => { void handleToggle(e.target.checked); }}
+          style={{ margin: 0 }}
+        />
+        <span data-testid="webbridge-toggle">启用</span>
+      </label>
+
+      {wbErrorDisplay && (
+        <div
+          data-testid="webbridge-error"
+          role="alert"
+          style={{
+            marginBottom: 8, padding: '8px 10px', borderRadius: 6,
+            border: `1px solid ${colors.error || '#E5646A'}`,
+            backgroundColor: 'color-mix(in srgb, var(--error, #E5646A) 10%, transparent)',
+            color: colors.error || '#E5646A', fontSize: 11, lineHeight: 1.5,
+          }}
+        >
+          <div>{wbErrorDisplay.message}</div>
+          <details style={{ marginTop: 4 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 10.5, color: colors.textTertiary }}>详情</summary>
+            <code style={{ display: 'block', marginTop: 3, fontSize: 10, color: colors.textTertiary, wordBreak: 'break-all' }}>{wbErrorDisplay.detail}</code>
+          </details>
+        </div>
+      )}
 
       {/* Connected IPs */}
       {wbEnabled && connectedIps.length > 0 && (
@@ -3929,7 +3965,7 @@ function WebBridgeSettings() {
         )}
         {statusOff && (
           <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
-            服务已关闭，请先开启
+            服务已关闭，请先勾选上方「启用」
           </div>
         )}
         {wbEnabled && (
@@ -3940,11 +3976,6 @@ function WebBridgeSettings() {
         {!wbRemote && (
           <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
             当前仅绑定本机回环（{wbHost}）；局域网访问需在 config.yaml 配置 webBridge.host/allowRemote 并使用强 token（建议 TLS）。
-          </div>
-        )}
-        {wbBindError && (
-          <div style={{ fontSize: 10, color: '#f87171', marginTop: 4 }}>
-            {wbBindError}
           </div>
         )}
       </div>
@@ -3965,7 +3996,7 @@ function WebBridgeSettings() {
               fontSize: 11,
               backgroundColor: colors.bg,
               color: colors.text,
-              border: `1px solid ${saveMsg && saveMsg.includes('失败') ? '#f87171' : colors.border}`,
+              border: `1px solid ${saveMsg && (saveMsg.includes('失败') || saveMsg.includes('不足') || saveMsg.includes('密钥库')) ? '#f87171' : colors.border}`,
               borderRadius: 4,
               outline: 'none',
             }}
@@ -3983,7 +4014,18 @@ function WebBridgeSettings() {
             type="button"
             data-testid="webbridge-token-regenerate"
             onClick={handleRegenerateToken}
-            style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11, color: colors.warning || '#f59e0b' }}
+            style={{
+              ...styles.button,
+              height: 26,
+              padding: '0 10px',
+              fontSize: 11,
+              color: colors.warning || '#f59e0b',
+              ...(highlightReset ? {
+                border: `1px solid ${colors.warning || '#f59e0b'}`,
+                backgroundColor: 'color-mix(in srgb, var(--warning, #E0A458) 18%, transparent)',
+                fontWeight: 600,
+              } : null),
+            }}
           >
             重置
           </button>
@@ -3997,7 +4039,7 @@ function WebBridgeSettings() {
           Token 加密保存于系统密钥库（Keychain/DPAPI/libsecret），查询接口只返回 hasToken；重置后新 token 仅显示一次。
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -4242,7 +4284,7 @@ function BackgroundModeSettings() {
 
         <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
           <code style={{ fontSize: 11, padding: '3px 8px', backgroundColor: colors.bg, borderRadius: 3, color: lanUrl ? colors.primary : colors.textTertiary, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {lanUrl || '（WebBridge 未开启或未获取地址）'}
+            {lanUrl || '（WebBridge 已关闭或未获取地址）'}
           </code>
           <button
             type="button"

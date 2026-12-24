@@ -451,13 +451,14 @@ describe('SessionTabs model', () => {
       sessions,
       activeKey: 's-ssh',
       netSerialStatuses: { 'net-1': { state: 'ready' } },
+      sessionStatuses: { 'tab-1': { state: 'connected' } },
       unread: { 's-ssh': true, 's-net': true },
     });
     expect(tabs.map(t => t.key)).toEqual(['s-ssh', 's-net', 's-ftp']);
     expect(tabs[0]).toMatchObject({ active: true, unread: false, status: 'connected', badge: 'ssh', icon: 'terminal' });
     expect(tabs[0].endpoint).toBe('deploy@10.0.1.12:22');
     expect(tabs[1]).toMatchObject({ active: false, unread: true, status: 'connected', badge: 'netserial', icon: 'network' });
-    expect(tabs[2]).toMatchObject({ active: false, unread: false, badge: 'ftp', icon: 'folder' });
+    expect(tabs[2]).toMatchObject({ active: false, unread: false, badge: 'ftp', icon: 'folder', status: 'idle' });
   });
 });
 

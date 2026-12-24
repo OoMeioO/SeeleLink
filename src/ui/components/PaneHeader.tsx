@@ -67,7 +67,7 @@ const iconBtnStyle: React.CSSProperties = {
 
 function dotClassForStatus(status: string): string {
   if (status === 'connected') return 'status-dot status-dot--ok';
-  if (status === 'reconnecting') return 'status-dot status-dot--warn';
+  if (status === 'connecting' || status === 'reconnecting') return 'status-dot status-dot--warn';
   if (status === 'error') return 'status-dot status-dot--err';
   return 'status-dot status-dot--idle';
 }
@@ -142,7 +142,7 @@ export function PaneHeader({
   };
 
   const statusLabel = netSummary ? netSummary.stateLabel : pane.statusLabel;
-  const statusTone = netSummary ? netSummary.tone : (pane.status === 'connected' ? 'success' : pane.status === 'reconnecting' ? 'warning' : pane.status === 'error' ? 'error' : 'idle');
+  const statusTone = netSummary ? netSummary.tone : (pane.status === 'connected' ? 'success' : (pane.status === 'connecting' || pane.status === 'reconnecting') ? 'warning' : pane.status === 'error' ? 'error' : 'idle');
   const statusColor = toneColor(statusTone);
   const errorHint = netSummary?.errorHint || '';
 
