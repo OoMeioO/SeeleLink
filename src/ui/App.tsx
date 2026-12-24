@@ -92,7 +92,7 @@ import { recentProtocolsFromConnections, type ProtocolOptionId } from './compone
 import { planSwitchTab, toolViewLabel } from './layoutRouting';
 import { connectionEndpoint, connectionKindLabel } from './connectionFormat';
 import type { CommandActionContext, NewConnectionTarget, PaletteTabType } from './commandActions';
-import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics } from './platform';
+import { isShellTabSupported, shellTabLabel, showInWindowMenu, showWindowControls, supportsGdiCapture, shouldShowTitleBar, getUiMetrics, windowChromeMode } from './platform';
 import { resolveShortcut } from './shortcuts';
 import { getCopyConfigAvailability } from './mcpConfig';
 import type { SshFileEntry, WorkspaceItems, WorkspacePathItem, WorkspaceConfig } from './electronAPI';
@@ -436,6 +436,7 @@ export default function App() {
     const stored = localStorage.getItem('seelelink-zoom');
     return stored ? parseInt(stored, 10) : 100;
   });
+  const [zoomConfigLoaded, setZoomConfigLoaded] = useState(false);
 
   // 缩放等 UI 偏好持久化到 config.yaml(settings.ui),localStorage 作回退
   useEffect(() => {
@@ -444,15 +445,16 @@ export default function App() {
         setZoom(cfg.zoom);
         localStorage.setItem('seelelink-zoom', String(cfg.zoom));
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => setZoomConfigLoaded(true));
   }, []);
   useEffect(() => {
     localStorage.setItem('seelelink-zoom', String(zoom));
-    const t = setTimeout(() => {
-      window.electronAPI?.uiSetConfig?.({ zoom }).catch(() => {});
-    }, 300);
-    return () => clearTimeout(t);
-  }, [zoom]);
+    // 初始配置读回前不要回写，避免 localStorage 默认 100 覆盖 config.yaml 里的缩放值。
+    if (!zoomConfigLoaded) return;
+    // 立即通知主进程应用原生页面缩放：macOS 标题栏的物理尺寸补偿与 renderer
+    // 的 zoom 状态同步，若延迟 300ms 会让缩放切换瞬间标题栏与红绿灯错位。
+    window.electronAPI?.uiSetConfig?.({ zoom }).catch(() => {});
+  }, [zoom, zoomConfigLoaded]);
 
   // 布局预设（N0 仅存储与设置项；N1 的 Omni 外壳消费它；默认 Omni，经典布局为回退）
   const layoutPreset = useUiStore(s => s.layoutPreset);
@@ -2865,6 +2867,14 @@ export default function App() {
     );
   };
 
+  // macOS 原生红绿灯是固定物理尺寸（不随 webContents.setZoomFactor 缩放），
+  // 而自绘标题栏的 28px 高 / 84px 左内边距会随页面缩放一起放大缩小：
+  // 缩放 <100% 时标题栏比红绿灯还矮（70% 时 19.6px，红绿灯下沿溢出到下一行），
+  // >100% 时红绿灯偏上、预留空洞变大。原生红绿灯模式下按缩放反算标题栏的
+  // CSS 尺寸，让物理高度恒为 28px、左预留恒为 84px，红绿灯始终垂直居中。
+  const nativeMacTitleBar = isElectronShell && windowChromeMode(caps, isMac) === 'native-traffic-lights';
+  const nativeTitleBarZoom = nativeMacTitleBar ? Math.min(2, Math.max(0.5, zoom / 100)) : 1;
+
   // Render
   return (
     <div style={{ ...styles.container, ...(isElectronShell ? null : { zoom: `${zoom / 100}` }) }}>
@@ -2922,7 +2932,14 @@ export default function App() {
         aria-hidden={!titleBarVisible}
         style={{
           ...styles.titleBar,
-          padding: isMac ? `0 16px 0 ${ui.titleBarPaddingLeft}px` : '0 16px',
+          ...(nativeMacTitleBar
+            ? {
+                height: ui.titleBarHeight / nativeTitleBarZoom,
+                minHeight: ui.titleBarHeight / nativeTitleBarZoom,
+                padding: `0 ${16 / nativeTitleBarZoom}px 0 ${ui.titleBarPaddingLeft / nativeTitleBarZoom}px`,
+                borderBottomWidth: 1 / nativeTitleBarZoom,
+              }
+            : { padding: isMac ? `0 16px 0 ${ui.titleBarPaddingLeft}px` : '0 16px' }),
           ...(titleBarVisible ? {} : { height: 0, minHeight: 0, padding: 0, borderBottom: 'none', overflow: 'hidden' }),
         }}
       >
