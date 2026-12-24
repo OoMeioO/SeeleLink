@@ -71,9 +71,51 @@ const readZoom = (win) => win.evaluate(() => {
     const br = r(b);
     return { testid: b.getAttribute('data-testid'), svg: sr, button: br, centerDelta: Math.abs(sr.cy - br.cy), display: getComputedStyle(svg).display };
   });
+  const content = document.querySelector('.settings-content');
+  const inner = document.querySelector('.settings-content-inner');
+  const page = document.querySelector('[data-testid="settings-page"]');
+  const label = row ? row.querySelector('.settings-row-label') : null;
+  const desc = row ? row.querySelector('.settings-row-desc') : null;
+  const contentRect = r(content);
+  const innerRect = r(inner);
+  const pageRect = r(page);
+  const labelRect = r(label);
+  const descRect = r(desc);
+  const labelBlockRect = labelRect && descRect ? (() => {
+    const left = Math.min(labelRect.left, descRect.left);
+    const right = Math.max(labelRect.right, descRect.right);
+    const top = Math.min(labelRect.top, descRect.top);
+    const bottom = Math.max(labelRect.bottom, descRect.bottom);
+    return { left, right, top, bottom, width: right - left, height: bottom - top, cx: (left + right) / 2, cy: (top + bottom) / 2 };
+  })() : null;
+  const contentCs = content ? getComputedStyle(content) : null;
+  const contentPaddingLeft = contentCs ? parseFloat(contentCs.paddingLeft) : 0;
+  const contentPaddingTop = contentCs ? parseFloat(contentCs.paddingTop) : 0;
+  const innerCs = inner ? getComputedStyle(inner) : null;
   return {
     rowRect,
     controlRect,
+    contentRect,
+    innerRect,
+    pageRect,
+    labelRect,
+    descRect,
+    labelBlockRect,
+    contentPaddingLeft,
+    contentPaddingTop,
+    innerMarginLeft: innerCs ? parseFloat(innerCs.marginLeft) : null,
+    innerLeftOffsetFromContent: innerRect && contentRect ? innerRect.left - contentRect.left : null,
+    rowLeftOffsetFromPaddingEdge: rowRect && contentRect ? rowRect.left - (contentRect.left + contentPaddingLeft) : null,
+    rowTopOffsetFromPage: rowRect && contentRect ? rowRect.top - contentRect.top : null,
+    labelBlockCenterDelta: controlRect && labelBlockRect ? Math.abs(controlRect.cy - labelBlockRect.cy) : null,
+    rowInTopLeft: !!(rowRect && contentRect && innerRect && innerWidth && innerHeight
+      && innerRect.left - contentRect.left <= contentPaddingLeft + 1
+      && rowRect.left - (contentRect.left + contentPaddingLeft) <= 2
+      && rowRect.left <= innerWidth * 0.25
+      && rowRect.top >= contentRect.top
+      && rowRect.top - contentRect.top <= 140
+      && rowRect.top <= innerHeight * 0.30
+      && rowRect.bottom <= innerHeight),
     rowText: row ? row.innerText.replace(/\s+/g, ' ').trim() : '',
     controlRole: control ? control.getAttribute('role') : null,
     controlLabel: control ? control.getAttribute('aria-label') : null,
@@ -156,8 +198,28 @@ async function main() {
         });
       const s768 = await (async () => { await setWindowSize(app, 1280, 768); await H.sleep(250); const r = await readZoom(win); await setWindowSize(app, 1400, 900); await H.sleep(250); return r; })();
       check('ZOOM-POSITION-1280x768', '1280×768 下界面缩放仍在首屏可见（左上角第一行）',
-        s768.rowInFirstScreen && s768.rowInContentLeft && s768.zoomRowBeforeTheme,
+        s768.rowInFirstScreen && s768.rowInTopLeft && s768.zoomRowBeforeTheme,
         { rowInFirstScreen: true }, { row: s768.rowRect, innerHeight: s768.innerHeight });
+      const topLeftSummary = (x) => ({
+        rowInTopLeft: x.rowInTopLeft,
+        innerWidth: x.innerWidth, innerHeight: x.innerHeight,
+        contentRect: x.contentRect, innerRect: x.innerRect,
+        rowRect: x.rowRect, controlRect: x.controlRect,
+        contentPaddingLeft: x.contentPaddingLeft,
+        innerMarginLeft: x.innerMarginLeft,
+        innerLeftOffsetFromContent: x.innerLeftOffsetFromContent,
+        rowLeftOffsetFromPaddingEdge: x.rowLeftOffsetFromPaddingEdge,
+        rowTopOffsetFromPage: x.rowTopOffsetFromPage,
+      });
+      check('ZOOM-POSITION-TOPLEFT-BBOX',
+        '外观内容列左对齐到内容区左上角（非 auto 居中）：1440×900 与 1280×768 下缩放行 bbox 相对窗口/内容区实测均位于左上角区域',
+        s.rowInTopLeft && s768.rowInTopLeft
+          && s.innerMarginLeft !== null && s.innerMarginLeft <= s.contentPaddingLeft + 1
+          && s768.innerMarginLeft !== null && s768.innerMarginLeft <= s768.contentPaddingLeft + 1
+          && s.rowLeftOffsetFromPaddingEdge !== null && s.rowLeftOffsetFromPaddingEdge <= 2
+          && s768.rowLeftOffsetFromPaddingEdge !== null && s768.rowLeftOffsetFromPaddingEdge <= 2,
+        { rowInTopLeft: true, innerLeftAligned: true, rowLeft: '<= 25% window width', rowTop: '<= 30% window height' },
+        { at1440: topLeftSummary(s), at1280: topLeftSummary(s768) });
 
       const order = s.buttons.map((b) => b.testid || b.text);
       check('ZOOM-STRUCTURE-TESTIDS',
@@ -188,6 +250,15 @@ async function main() {
           ...g, svgs: s.svgs.map((x) => ({ testid: x.testid, centerDelta: x.centerDelta, display: x.display })),
           fontSizes: [...new Set(s.buttons.map((b) => b.fontSize))],
         });
+      check('ZOOM-ALIGN-LABEL-CENTERING',
+        '缩放条与左侧标签块垂直居中：控件中心 vs 标签块中心 ≤1px、控件中心 vs 行中心 ≤1px、按钮/svg 同心 ≤1px',
+        g.controlHeight === 34 && Math.abs(g.btnVsControl) <= 1 && g.svgDelta <= 1
+          && s.labelBlockCenterDelta !== null && s.labelBlockCenterDelta <= 1
+          && Math.abs(g.rowDelta) <= 1
+          && s.labelBlockRect && s.controlRect
+          && s.controlRect.top >= s.labelBlockRect.top - 2 && s.controlRect.bottom <= s.labelBlockRect.bottom + 2,
+        { labelBlockCenterDelta: '<=1', rowDelta: '<=1', btnVsControl: '<=1', svgDelta: '<=1' },
+        { labelBlockCenterDelta: s.labelBlockCenterDelta, rowDelta: g.rowDelta, btnVsControl: g.btnVsControl, svgDelta: g.svgDelta, control: s.controlRect, labelBlock: s.labelBlockRect, row: s.rowRect });
       await app.shot('zoom-100-dark');
     } catch (e) {
       rec.record('SEC-A-FATAL', 'position/structure/geometry', 'FAIL', 'no exception', e.stack || e.message);
@@ -493,11 +564,11 @@ async function main() {
       const classicGeometry = classic.controlRect ? geometrySummary(classic) : null;
       check('ZOOM-CLASSIC-PARITY',
         '经典布局下界面缩放仍在设置→外观首屏左上角第一行，控件结构/居中一致',
-        classic.controlCount === 1 && classic.firstRowLabel === '界面缩放' && classic.rowInFirstScreen
+        classic.controlCount === 1 && classic.firstRowLabel === '界面缩放' && classic.rowInFirstScreen && classic.rowInTopLeft
           && classic.zoomRowBeforeTheme && classic.presetCount === 4
           && classicGeometry && classicGeometry.cySpread <= 1 && classicGeometry.svgDelta <= 1,
         { layout: 'classic', firstRow: '界面缩放', geometry: true },
-        { controlCount: classic.controlCount, firstRowLabel: classic.firstRowLabel, rowInFirstScreen: classic.rowInFirstScreen, presetCount: classic.presetCount, geometry: classicGeometry, row: classic.rowRect });
+        { controlCount: classic.controlCount, firstRowLabel: classic.firstRowLabel, rowInFirstScreen: classic.rowInFirstScreen, rowInTopLeft: classic.rowInTopLeft, innerMarginLeft: classic.innerMarginLeft, rowLeftOffsetFromPaddingEdge: classic.rowLeftOffsetFromPaddingEdge, presetCount: classic.presetCount, geometry: classicGeometry, row: classic.rowRect });
       await app.shot('zoom-100-classic');
       await win.locator('[data-testid="layout-preset-select"]').selectOption('omni');
       await H.sleep(600);

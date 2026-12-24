@@ -105,4 +105,11 @@ describe('Zoom control source / CSS contract (static)', () => {
       expect(css, token).toContain(token);
     }
   });
+
+  it('left-aligns the settings content column at the content-area top-left (no auto centering)', () => {
+    const inner = css.match(/\.settings-content-inner\s*\{[^}]*\}/)?.[0] || '';
+    expect(inner).toContain('max-width: 760px;');
+    expect(inner).toContain('margin: 0;');
+    expect(inner).not.toContain('margin: 0 auto;');
+  });
 });

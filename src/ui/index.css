@@ -399,7 +399,8 @@ textarea:hover:not(:focus):not(:disabled) {
 }
 .settings-content-inner {
   max-width: 760px;
-  margin: 0 auto;
+  /* 左对齐到内容区左上角（Owner 要求缩放行在左上角；不再在宽窗中水平居中） */
+  margin: 0;
 }
 .settings-group {
   background: var(--surface, #17191E);
