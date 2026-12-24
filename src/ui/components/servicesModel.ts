@@ -138,3 +138,59 @@ export function snapshotFromAppConfigs(input: {
       : null,
   };
 }
+
+export interface IntegrationErrorDisplay {
+  /** Localized, actionable message for Settings → 集成. */
+  message: string;
+  /** Action to highlight in the card (e.g. regenerate token). */
+  action?: 'regenerate-token';
+  /** Original backend error kept for details. */
+  detail: string;
+}
+
+/**
+ * M-3: translate raw English keychain / bind errors from WebBridge/Control/MCP
+ * into Chinese copy with a concrete next action.
+ */
+export function describeIntegrationError(raw: unknown, service: 'webBridge' | 'mcp' | 'control' = 'webBridge'): IntegrationErrorDisplay | null {
+  const detail = typeof raw === 'string' ? raw.trim() : (raw instanceof Error ? raw.message.trim() : '');
+  if (!detail) return null;
+  const lower = detail.toLowerCase();
+  if (/os keychain migration failed|token unavailable/.test(lower)) {
+    return {
+      message: '密钥库迁移失败，无法读取已保存的 Token。请点击下方「重置」生成新 Token，或重新输入后保存。',
+      action: 'regenerate-token',
+      detail,
+    };
+  }
+  if (/refuses non-loopback bind without explicit opt-in/.test(lower)) {
+    return {
+      message: '当前配置尝试监听非本机地址，但未显式允许远程访问。请将主机改回 127.0.0.1，或在 config.yaml 中设置 allowRemote=true。',
+      detail,
+    };
+  }
+  if (/requires a strong token/.test(lower)) {
+    return {
+      message: '远程访问需要至少 24 位的强 Token，请先在下方「Token 配置」设置强 Token。',
+      detail,
+    };
+  }
+  if (/port must be an integer/.test(lower)) {
+    return { message: '端口无效：请填写 1–65535 之间的整数。', detail };
+  }
+  if (/host is empty/.test(lower)) {
+    return { message: '主机地址为空，请检查服务的主机配置。', detail };
+  }
+  if (/token must be at least|token.*too short/.test(lower)) {
+    return { message: 'Token 长度不足：本机访问至少 8 位，远程访问至少 24 位。', detail };
+  }
+  if (/failed to start/.test(lower)) {
+    const label = service === 'webBridge' ? 'WebBridge' : service === 'mcp' ? 'MCP Server' : 'Control API';
+    return { message: `${label} 启动失败，请检查上方配置后重试。`, detail };
+  }
+  if (/[\u4e00-\u9fff]/.test(detail)) {
+    return { message: detail, detail };
+  }
+  const label = service === 'webBridge' ? 'WebBridge' : service === 'mcp' ? 'MCP Server' : 'Control API';
+  return { message: `${label} 配置异常：${detail}`, detail };
+}

@@ -42,8 +42,9 @@ export function buildSessionPane(
   sess: WorkSession,
   activeKey?: string | null,
   netSerialStatuses?: Record<string, { state?: string } | undefined> | null,
+  sessionStatuses?: Record<string, { state?: string } | undefined> | null,
 ): SessionPaneModel {
-  const status = sessionTabStatus(sess, netSerialStatuses);
+  const status = sessionTabStatus(sess, netSerialStatuses, sessionStatuses);
   return {
     key: sess.key,
     connId: sess.connId,

@@ -139,7 +139,11 @@ describe('Inspector capability tabs (§5.6)', () => {
     expect(inspectorStatusSummary(NET_SESSION, { 'net-1': { state: 'ready' } })).toEqual({ label: '已连接', tone: 'ok' });
     expect(inspectorStatusSummary(NET_SESSION, { 'net-1': { state: 'reconnecting' } })).toEqual({ label: '重连中', tone: 'warn' });
     expect(inspectorStatusSummary(NET_SESSION, { 'net-1': { state: 'error' } })).toEqual({ label: '连接失败', tone: 'err' });
-    expect(inspectorStatusSummary(SSH_SESSION, {})).toEqual({ label: '已连接', tone: 'ok' });
+    // M-1: unconfirmed SSH must not default to green; only live state is connected.
+    expect(inspectorStatusSummary(SSH_SESSION, {})).toEqual({ label: '未连接', tone: 'idle' });
+    expect(inspectorStatusSummary(SSH_SESSION, {}, { 'tab-1': { state: 'connecting' } })).toEqual({ label: '正在连接…', tone: 'warn' });
+    expect(inspectorStatusSummary(SSH_SESSION, {}, { 'tab-1': { state: 'connected' } })).toEqual({ label: '已连接', tone: 'ok' });
+    expect(inspectorStatusSummary(SSH_SESSION, {}, { 'tab-1': { state: 'error' } })).toEqual({ label: '连接失败', tone: 'err' });
     expect(inspectorStatusSummary(null)).toEqual({ label: '无会话', tone: 'idle' });
   });
 });
@@ -227,7 +231,7 @@ describe('SessionArea split model', () => {
   });
 
   it('builds pane models with endpoint/badge/status', () => {
-    const pane = buildSessionPane(SSH_SESSION, 's-ssh', {});
+    const pane = buildSessionPane(SSH_SESSION, 's-ssh', {}, { 'tab-1': { state: 'connected' } });
     expect(pane).toMatchObject({
       key: 's-ssh', kind: 'ssh', title: 'prod-web', endpoint: 'deploy@10.0.1.12:22',
       badge: 'ssh', icon: 'terminal', terminal: true, status: 'connected', active: true,

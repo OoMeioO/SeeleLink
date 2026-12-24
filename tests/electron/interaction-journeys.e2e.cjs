@@ -229,9 +229,9 @@ async function main() {
           xtermTail: xtermText.slice(-200),
         };
       });
-      check('J-SERIAL-COM-AUTOBAUD', 'clicking the fake COM port opens a serial session; auto-baud probe connects at 115200',
-        serialSess.pane && serialSess.status === 'connected' && /已连接/.test(serialSess.text) && serialSess.viewName.includes('seelelink-fake0'),
-        { status: 'connected', baud: 115200 }, serialSess);
+      check('J-SERIAL-COM-AUTOBAUD', 'clicking the fake COM port reuses the saved serial connection (saved name) and auto-baud probe connects at 115200',
+        serialSess.pane && serialSess.status === 'connected' && /已连接/.test(serialSess.text) && serialSess.viewName === '交互串口',
+        { status: 'connected', baud: 115200, viewName: '交互串口' }, serialSess);
 
       // serial presets configure + send
       const foldState = await win.locator('[data-testid="domain-fold-serial-presets"]').getAttribute('aria-expanded');

@@ -611,11 +611,17 @@ export function describeNetSerialState(state: SerialConnectionState | string | n
 export function isTerminalTabConnected(
   tab: { connId?: string; conn?: { type?: string } | null } | null | undefined,
   netSerialStatuses?: Record<string, { state?: string } | undefined> | null,
+  sessionStatuses?: Record<string, { state?: string } | undefined> | null,
 ): boolean {
-  if (tab && tab.conn && tab.conn.type === 'netserial') {
+  if (!tab || !tab.conn) return false;
+  if (tab.conn.type === 'netserial') {
     return netSerialStatuses?.[tab.connId || '']?.state === 'ready';
   }
-  return true;
+  const state = sessionStatuses?.[tab.connId || '']?.state;
+  if (tab.conn.type === 'powershell' || tab.conn.type === 'cmd') {
+    return state ? state === 'connected' : true;
+  }
+  return state === 'connected';
 }
 
 export function formatRetryDelay(ms: number | null | undefined): string {

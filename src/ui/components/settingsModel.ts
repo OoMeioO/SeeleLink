@@ -83,8 +83,8 @@ export interface LanguageOption {
 
 /** UI copy is Chinese-first (technical names stay English). */
 export const LANGUAGE_OPTIONS: LanguageOption[] = [
-  { value: 'zh-CN', label: '简体中文', note: '默认；界面文案以中文为主' },
-  { value: 'en-US', label: 'English', note: '保留中文为主，仅记录偏好（实验）' },
+  { value: 'zh-CN', label: '简体中文', note: '默认；界面文案以中文为主，技术专名保留英文' },
+  { value: 'en-US', label: 'English（界面开发中）', note: 'English 界面正在开发中：当前仅记录偏好，界面文案仍为简体中文' },
 ];
 
 export function isLightDesignTheme(theme: Pick<DesignTheme, 'id' | 'mode'> | null | undefined): boolean {
