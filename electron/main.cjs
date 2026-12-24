@@ -82,7 +82,11 @@ const { discoverTailnetPeers } = require('./tailnet-discovery.cjs');
 const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
 const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
 const { validateLanAllowlistEntry } = require('./lan-policy.cjs');
-const { findLocalIpForTarget, validateAndroidScanTarget } = require('./android-network.cjs');
+const {
+  findLocalIpForTarget,
+  validateAndroidScanTarget,
+  scanAndroidNetworkCore,
+} = require('./android-network.cjs');
 
 // B-01/B-02: in-process serial arbitration shared by Serial sessions, baud
 // probing and IR board probing (OS-level flock/exclusive via serialport lock).
@@ -11150,179 +11154,19 @@ async function scanAndroidNetwork(options = {}) {
   if (!Number.isInteger(scanPortNum) || scanPortNum < 1 || scanPortNum > 65535) {
     return { ok: false, error: 'port must be an integer 1-65535', devices: [], scanned: 0 };
   }
-  const { exec } = require('child_process');
-  const net = require('net');
-  const adbPath = cachedFindAdbPath();
-  const results = [];
-  const localIps = [];
-
-  // Step 1: Get local IPs to determine subnet(s)
   try {
-    const interfaces = os.networkInterfaces();
-    for (const [, addrs] of Object.entries(interfaces)) {
-      if (!addrs) continue;
-      for (const addr of addrs) {
-        if (addr.family === 'IPv4' && !addr.internal) {
-          localIps.push(addr.address);
-        }
-      }
-    }
-  } catch (e) { log('scanNetwork: failed to get interfaces:', e.message); }
-
-  if (localIps.length === 0) {
-    return { ok: false, error: 'No local IP found', devices: [] };
-  }
-
-  // Step 2: If a specific target IP is given, check that single IP
-  const subnetsToScan = [];
-  if (normalizedTargetIp) {
-    const parts = normalizedTargetIp.split('.').map(Number);
-    const subnet = parts.slice(0, 3).join('.');
-    subnetsToScan.push({ subnet, prefix: subnet + '.', start: parts[3], end: parts[3] });
-  } else {
-    // Collect unique subnets
-    for (const localIp of localIps) {
-      const parts = localIp.split('.').map(Number);
-      const subnet = parts.slice(0, 3).join('.');
-      if (!subnetsToScan.find(s => s.subnet === subnet)) {
-        subnetsToScan.push({ subnet, prefix: subnet + '.', start: 1, end: 254 });
-      }
-    }
-  }
-
-  // Step 3: TCP port scan for port 5555 on each subnet
-  const scanPort = (ip, portNum, timeoutMs) => {
-    return new Promise((resolve) => {
-      const socket = new net.Socket();
-      let resolved = false;
-      const timer = setTimeout(() => {
-        if (!resolved) { resolved = true; socket.destroy(); resolve(false); }
-      }, timeoutMs);
-      socket.connect(portNum, ip, () => {
-        if (!resolved) { resolved = true; clearTimeout(timer); socket.destroy(); resolve(true); }
-      });
-      socket.on('error', () => {
-        if (!resolved) { resolved = true; clearTimeout(timer); socket.destroy(); resolve(false); }
-      });
-      socket.on('timeout', () => {
-        if (!resolved) { resolved = true; clearTimeout(timer); socket.destroy(); resolve(false); }
-      });
+    return await scanAndroidNetworkCore({
+      timeout: parseInt(timeout) || 3000,
+      targetIp: normalizedTargetIp,
+      port: scanPortNum,
+      allowSubnetScan,
+      adbPath: cachedFindAdbPath(),
+      interfaces: os.networkInterfaces(),
+      log,
     });
-  };
-
-  // Step 4: For each potential device found, try adb connect
-  const tryConnect = (ip, portNum) => {
-    return new Promise((resolve) => {
-      exec(`"${adbPath}" connect ${ip}:${portNum}`, { timeout: 8000 }, (err, stdout, stderr) => {
-        if (err) {
-          // Timeout or network error - skip this IP, it's not a working ADB device
-          resolve({ ip, port: portNum, connected: false, skipped: true, error: err.message });
-          return;
-        }
-        const out = stdout.toLowerCase();
-        if (out.includes('connected') || out.includes('already connected')) {
-          resolve({ ip, port: portNum, connected: true, skipped: false });
-        } else if (out.includes('unauthorized')) {
-          // Device needs authorization - report as discovered but needs auth
-          resolve({ ip, port: portNum, connected: false, skipped: false, unauthorized: true, error: stdout.trim() });
-        } else {
-          // Other failure (e.g., "failed to authenticate", etc.) - skip
-          resolve({ ip, port: portNum, connected: false, skipped: true, error: stdout.trim() });
-        }
-      });
-    });
-  };
-
-  // Step 5: Get device info after successful connection
-  const getDeviceInfo = (deviceId) => {
-    return new Promise((resolve) => {
-      exec(`"${adbPath}" -s ${deviceId} shell getprop ro.product.model`, { timeout: 5000 }, (err, stdout) => {
-        const model = err ? null : stdout.trim() || null;
-        exec(`"${adbPath}" -s ${deviceId} shell getprop ro.product.manufacturer`, { timeout: 5000 }, (err2, stdout2) => {
-          const manufacturer = err2 ? null : stdout2.trim() || null;
-          exec(`"${adbPath}" -s ${deviceId} shell getprop ro.build.version.release`, { timeout: 5000 }, (err3, stdout3) => {
-            const version = err3 ? null : stdout3.trim() || null;
-            resolve({ model, manufacturer, version });
-          });
-        });
-      });
-    });
-  };
-
-  try {
-    const found = [];
-    const scanTimeout = parseInt(timeout) || 3000;
-    const scanCount = subnetsToScan.reduce((sum, s) => sum + (s.end - s.start + 1), 0);
-    log(`[AndroidScan] Scanning ${scanCount} IPs across ${subnetsToScan.length} subnet(s), timeout=${scanTimeout}ms`);
-
-    // Scan all IPs concurrently with a limit
-    // 50 → 128:自动轮询时 /24 网段扫描从 ~24s 降到 ~6-8s,
-    // 否则"正在更新"提示几乎一直挂着,反而像卡住。
-    const concurrency = 128;
-    for (const subnetInfo of subnetsToScan) {
-      const ips = [];
-      for (let i = subnetInfo.start; i <= subnetInfo.end; i++) {
-        ips.push(subnetInfo.prefix + i);
-      }
-
-      // Process in batches
-      for (let batch = 0; batch < ips.length; batch += concurrency) {
-        const batch_ips = ips.slice(batch, batch + concurrency);
-        const batchResults = await Promise.all(
-          batch_ips.map(ip => scanPort(ip, scanPortNum, scanTimeout))
-        );
-        for (let j = 0; j < batch_ips.length; j++) {
-          if (batchResults[j]) {
-            found.push(batch_ips[j]);
-          }
-        }
-      }
-    }
-
-    log(`[AndroidScan] Found ${found.length} IPs with port ${scanPortNum} open`);
-
-    // Step 6: Try adb connect on found IPs
-    const connectResults = await Promise.all(found.map(ip => tryConnect(ip, scanPortNum)));
-
-    // Step 7: Filter to successful connections and get device info
-    for (const result of connectResults) {
-      // Skip devices that couldn't connect (timeout, network error, etc.)
-      if (result.skipped) {
-        log(`[AndroidScan] Skipped ${result.ip}:${result.port} - ${result.error || 'connection failed'}`);
-        continue;
-      }
-      if (result.unauthorized) {
-        // Device found but needs authorization
-        results.push({
-          id: `${result.ip}:${result.port}`,
-          ip: result.ip,
-          port: result.port,
-          type: 'network',
-          status: 'unauthorized',
-          error: result.error,
-        });
-        continue;
-      }
-      if (result.connected) {
-        const deviceId = `${result.ip}:${result.port}`;
-        const info = await getDeviceInfo(deviceId);
-        results.push({
-          id: deviceId,
-          ip: result.ip,
-          port: result.port,
-          type: 'network',
-          status: 'discovered',
-          ...info,
-        });
-      }
-    }
-
-    log(`[AndroidScan] ${results.length} devices discovered`);
-    return { ok: true, devices: results, scanned: found.length };
-
   } catch (e) {
     log('android:scanNetwork error:', e.message);
-    return { ok: false, error: e.message, devices: [] };
+    return { ok: false, error: e.message, devices: [], scanned: 0 };
   }
 }
 
