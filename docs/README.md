@@ -80,6 +80,7 @@ npm run build          # 仅构建
 npm run dist:win       # Windows NSIS 安装包
 npm run dist:mac       # macOS pkg + dmg（arm64 + x64）
 npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份
+npm run mac:keychain:fix   # macOS 一次性为 safeStorage 条目加入 req:<DR> 分区（终端交互输入登录钥匙串密码）
 npm run mac:build:upgrade  # macOS 构建固定签名升级包（zip + sha256 + meta）
 npm run mac:upgrade -- <upgrade.zip>  # macOS 原地升级（保留 ~/.seelelink 与钥匙串）
 npm run test:unit      # Vitest 单测

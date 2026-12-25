@@ -120,25 +120,28 @@ npx electron-builder --win nsis --x64 -c.electronDist=/tmp/electron-win
 ### 为什么以前每次更新都要重输密码
 
 - 连接密码、WebBridge token、deviceToken 都用 Electron `safeStorage` 加密为 `safe:v1:` 存入 `~/.seelelink/config.yaml`；macOS 上密钥保存在登录钥匙串条目 `seelelink Safe Storage`（account `seelelink Key`）。
-- 钥匙串条目的 ACL 信任的是应用的 **designated requirement**。此前本地构建用 ad-hoc 签名（`codesign --sign -`），designated requirement 是 `cdhash H"..."`，每次重新编译 cdhash 都会变，钥匙串认为是不受信任的新应用：轻则弹授权框，重则解密失败/被标记 `passwordUnavailable`，表现为每次更新都要重新输入密码。
+- 此前本地构建用 ad-hoc 签名（`codesign --sign -`），designated requirement 是 `cdhash H"..."`，每次重新编译 cdhash 都会变，钥匙串认为是不受信任的新应用：轻则弹授权框，重则解密失败/被标记 `passwordUnavailable`，表现为每次更新都要重新输入密码。
 - 现在本地构建固定使用同一个代码签名身份（自签证书 `SeeleLink Local Signing`），designated requirement 稳定为：
 
   ```
   identifier "com.seelelink.app" and certificate leaf = H"<证书 SHA-1>"
   ```
 
-  只要证书不变，后续重建/升级的 designated requirement 完全一致，钥匙串 ACL 持续满足，无需重新授权，`safe:v1:` 密文继续可用。
+- **macOS 额外关键点（实测）**：钥匙串条目的 partition list 对非 Apple 签发的 Team ID 签名会回退为 `cdhash:<每次构建的哈希>`（自签证书没有 Team ID，即使把自签证书设为受信任也一样），所以仅固定签名身份仍会在每次重建时弹一次钥匙串授权。macOS 的 partition list 支持 `req:<code requirement>` 条目；因此需要**一次性**把上述稳定 designated requirement 以 `req:` 形式加入 `seelelink Safe Storage` 条目的 partition list（`npm run mac:keychain:fix`）。之后同一证书签名的所有升级都满足该 requirement，不再弹窗，`safe:v1:` 密文继续可用。
 
 ### 一次性准备（每台机器/每个用户一次）
 
 ```bash
 npm run mac:signing:setup
+npm run mac:keychain:fix   # 在交互式 Terminal 运行：macOS 会提示输入登录钥匙串密码
 ```
 
 - 在登录钥匙串创建自签代码签名证书 `SeeleLink Local Signing`（10 年有效），私钥 ACL 仅允许 Apple 的 `/usr/bin/codesign` 使用（不使用 `-A`，不添加系统/用户信任根，不导出私钥或证书到仓库）。
+- `mac:keychain:fix` 只修改现有 `seelelink Safe Storage` 条目的 partition list（设为 `apple-tool:,apple:,req:<designated requirement>`），**不改动条目里的密钥/密文**；`security` 会直接向 Owner 询问登录钥匙串密码，脚本不读取、不打印、不保存该密码。必须在交互式终端由 Owner 运行；自动化/非 TTY 环境会拒绝执行。
+- 如果暂时不运行 `mac:keychain:fix`：每次构建后首次启动仍会弹一次钥匙串授权（点「始终允许」只授权当次构建的 cdhash，下次重建还会再弹）；已保存密码在条目存在时可解密，但会重复弹窗。也可以改用 Apple Developer ID（带 Team ID）签名来获得原生稳定的 `teamid:` partition。
 - 脚本幂等；重复运行会输出已有身份的 SHA-1/SHA-256。证书/私钥只存在钥匙串中，**绝不写入仓库**（`.gitignore` 也已忽略 `*.pem` / `*.p12` 等）。
 - 可用 `SEELELINK_SIGNING_CN` / `SEELELINK_SIGNING_KEYCHAIN` 覆盖身份名与钥匙串路径。
-- 安全取舍：本地自签身份只用于本机受控升级，不改变正式发布链路；CI 正式 Release 仍要求 Developer ID 证书 + hardened runtime + Apple 公证。本地自签构建不启用 hardened runtime（自签证书没有 TeamIdentifier，开启后 Electron Framework 会被库校验拒绝），也不做公证。
+- 安全取舍：本地自签身份 + `req:` partition 只用于本机受控升级，不改变正式发布链路；CI 正式 Release 仍要求 Developer ID 证书 + hardened runtime + Apple 公证。本地自签构建不启用 hardened runtime（自签证书没有 TeamIdentifier，开启后 Electron Framework 会被库校验拒绝），也不做公证。`req:` partition 信任持有该本地证书私钥签出的 `com.seelelink.app` 二进制；私钥保存在登录钥匙串中（受登录密码保护），但同一 macOS 用户下的本地进程可调用 `codesign` 使用该身份——威胁模型与"本机同一用户"一致；需要更强隔离时应改用 Apple Developer ID Team ID 签名。
 
 ### 构建升级包
 
@@ -180,6 +183,7 @@ npm run mac:upgrade -- release/SeeleLink-<version>-mac-<arch>-upgrade.zip
 ### 从旧 ad-hoc 安装首次迁移 / 旧密文处理
 
 - **首次迁移**：当前 `/Applications/SeeleLink.app` 是 ad-hoc 签名；升级到固定证书签名后，**第一次启动**会弹一次钥匙串授权（`SeeleLink 想要使用钥匙串中的机密信息 "seelelink Safe Storage"`），点「始终允许」即可。之后同一证书签名的所有升级都不再弹窗，已保存密码继续可用。
+- 更推荐：升级后、首次启动前先运行一次 `npm run mac:keychain:fix`（Owner 在交互式 Terminal 输入登录钥匙串密码），把 `req:<designated requirement>` 加入 partition list；这样新版本首次启动也不会弹窗，后续升级同样不弹。
 - **旧 `safe:v1:` 密文**：只要本机登录钥匙串条目 `seelelink Safe Storage` 还在，授权一次后旧密文仍可解密（密钥未变，只是 ACL 增加新应用的 designated requirement）。如果钥匙串条目被删除，或 `config.yaml` 来自其它机器/用户，则旧密文不可恢复，只能重新输入密码（应用会标记 `passwordUnavailable` 并提示重新输入）。旧 Windows 的 legacy machine-AES 密文换机后同样不可恢复。
 - **升级后新保存的密码**：使用固定证书签名后写入的 `safe:v1:` 密文，后续用同一证书升级均可继续解密，不会再要求重输。
 

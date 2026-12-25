@@ -55,6 +55,7 @@ npm run test:offline    # 离线回环测试门禁
 npm run dist:win        # Windows 安装包（NSIS exe）
 npm run dist:mac        # macOS 安装包（pkg + dmg）
 npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份（私钥仅存登录钥匙串）
+npm run mac:keychain:fix   # macOS 一次性给钥匙串条目加入 req:<designated requirement> 分区（需在终端交互输入登录钥匙串密码）
 npm run mac:build:upgrade  # macOS 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json）
 npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # 原地升级 /Applications/SeeleLink.app，保留 ~/.seelelink 与钥匙串
 ```

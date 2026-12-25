@@ -55,6 +55,7 @@ npm run test:offline    # offline loopback test gate
 npm run dist:win       # Windows installer (NSIS exe)
 npm run dist:mac       # macOS installer (pkg + dmg, arm64 + x64)
 npm run mac:signing:setup  # one-time local stable code-signing identity (key stays in login Keychain)
+npm run mac:keychain:fix   # one-time: add req:<designated requirement> to the Keychain item partition list (interactive Owner prompt)
 npm run mac:build:upgrade  # build signed in-place upgrade zip (release/*-upgrade.zip + .sha256 + .meta.json)
 npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # upgrade /Applications/SeeleLink.app in place, keeping ~/.seelelink and Keychain
 ```

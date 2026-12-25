@@ -160,7 +160,7 @@ if [ -d "$TARGET" ]; then
   if [ "$OLD_DR" != "$NEW_DR" ]; then
     if [ "$OLD_SIGNATURE" = "adhoc" ] && [ "$ALLOW_IDENTITY_CHANGE" != "1" ]; then
       echo "notice=signing identity is migrating from ad-hoc to a stable certificate ($NEW_AUTHORITY)"
-      echo "notice=first launch of the upgraded app will ask for Keychain access to \"$KEYCHAIN_SERVICE\" once; click Always Allow. Existing safe:v1 blobs remain decryptable while the Keychain item exists."
+      echo "notice=run \"npm run mac:keychain:fix\" once in Terminal (Owner enters login keychain password) before launching, or macOS will prompt for Keychain access on every build because non-Apple-Team-ID signatures use a per-build cdhash partition. Existing safe:v1 blobs remain decryptable while the Keychain item exists."
     elif [ "$ALLOW_IDENTITY_CHANGE" != "1" ]; then
       die "signing identity changed unexpectedly (old DR: $OLD_DR; new DR: $NEW_DR). Rebuild with the same identity, or pass --allow-identity-change."
     fi

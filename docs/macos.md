@@ -34,13 +34,14 @@ macOS 本地更新不要手工 `rm -rf /Applications/SeeleLink.app` 重装，使
 
 ```bash
 npm run mac:signing:setup       # 每台机器/用户只需一次：在登录钥匙串创建自签代码签名身份
+npm run mac:keychain:fix        # 每台机器/用户只需一次：终端交互输入登录钥匙串密码，给 safeStorage 条目加入 req:<DR> 分区
 npm run mac:build:upgrade       # 构建 + 固定签名 + 校验 + 打包 release/SeeleLink-*-upgrade.zip
 npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip
 ```
 
-- 固定签名使 designated requirement 稳定为 `identifier "com.seelelink.app" and certificate leaf = H"<证书 SHA-1>"`，Electron safeStorage 的钥匙串 ACL 跨版本持续有效，`~/.seelelink/config.yaml` 中的 `safe:v1:` 密码/token 不会因升级失效。
+- 固定签名使 designated requirement 稳定为 `identifier "com.seelelink.app" and certificate leaf = H"<证书 SHA-1>"`。注意 macOS 对非 Apple Team ID 签名会用每次构建的 `cdhash` 作为钥匙串 partition；`npm run mac:keychain:fix` 一次性把 `req:<designated requirement>` 加入 `seelelink Safe Storage` 条目的 partition list（不改密钥/密文，需 Owner 在终端输入登录钥匙串密码），之后跨版本升级不再弹窗，`~/.seelelink/config.yaml` 中的 `safe:v1:` 密码/token 不会因升级失效。
 - 升级脚本先校验 zip 的 SHA-256 与代码签名，备份旧版到 `~/Library/Application Support/seelelink-backup/`，再同卷原地切换并校验，失败自动回滚；不会改动 `~/.seelelink` 或钥匙串条目。
-- 从旧的 ad-hoc 签名版本首次迁移到固定证书时，第一次启动会弹一次钥匙串授权，点「始终允许」后即可继续解密旧密码；此后每次升级都不再弹窗。若钥匙串条目已丢失或配置来自其它机器/用户，旧密文不可恢复，需要重新输入密码。
+- 从旧的 ad-hoc 签名版本首次迁移到固定证书时：建议先运行 `npm run mac:keychain:fix`，再启动新版，即不弹窗；若直接启动，会弹一次钥匙串授权，点「始终允许」可解密旧密码，但下次重建仍会再弹（直到运行 `mac:keychain:fix` 或改用 Apple Developer ID Team ID 签名）。若钥匙串条目已丢失或配置来自其它机器/用户，旧密文不可恢复，需要重新输入密码。
 - 详细说明与安全取舍见 [RELEASE.md](RELEASE.md#macos-升级式更新固定签名身份不丢密码)。
 
 ## 权限

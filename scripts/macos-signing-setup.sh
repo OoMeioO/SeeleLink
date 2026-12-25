@@ -55,12 +55,12 @@ command -v security >/dev/null 2>&1 || die "security not found"
 
 cert_sha1() {
   security find-certificate -a -c "$CN" -Z "$KEYCHAIN" 2>/dev/null \
-    | awk '/SHA-1 hash:/{print $3; exit}'
+    | awk '/SHA-1 hash:/ && !found {print $3; found = 1}'
 }
 
 cert_sha256() {
   security find-certificate -a -c "$CN" -Z "$KEYCHAIN" 2>/dev/null \
-    | awk '/SHA-256 hash:/{print $3; exit}'
+    | awk '/SHA-256 hash:/ && !found {print $3; found = 1}'
 }
 
 identity_sha1() {
@@ -71,7 +71,7 @@ identity_sha1() {
         sub(/^[[:space:]]*[0-9]+\)[[:space:]]+/, "", line)
         hash = substr(line, 1, 40)
         rest = substr(line, 41)
-        if (index(rest, "\"" cn "\"") > 0) { print hash; exit }
+        if (index(rest, "\"" cn "\"") > 0 && !found) { print hash; found = 1 }
       }'
 }
 
