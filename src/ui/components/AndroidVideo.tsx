@@ -81,14 +81,19 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
 export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession, onStats, onError, onFirstFrame }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
+  const codecRef = useRef<string | null>(null);
   const configRef = useRef<Uint8Array | null>(null);
   const needKeyframeRef = useRef(true);
   const gotKeyframeRef = useRef(false);
   const firstFrameRef = useRef(false);
   const sizeRef = useRef({ width: 0, height: 0 });
   const framesRef = useRef(0);
+  const droppedRef = useRef(0);
+  const decodeErrorTimesRef = useRef<number[]>([]);
   const scrollAccumRef = useRef({ x: 0, y: 0 });
   const pointersRef = useRef<Set<number>>(new Set());
+  const pendingMoveRef = useRef<AndroidControlEvent | null>(null);
+  const moveRafRef = useRef<number | null>(null);
   const cbRef = useRef({ onSession, onStats, onError, onFirstFrame });
   cbRef.current = { onSession, onStats, onError, onFirstFrame };
 
@@ -134,10 +139,12 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
         try { decoderRef.current.close(); } catch (e) { /* ignore */ }
         decoderRef.current = null;
       }
+      codecRef.current = null;
     };
 
     const ensureDecoder = (codec: string): VideoDecoder => {
-      if (decoderRef.current) return decoderRef.current;
+      if (decoderRef.current && codecRef.current === codec) return decoderRef.current;
+      if (decoderRef.current) destroyDecoder();
       const decoder = new VideoDecoder({
         output: (frame) => {
           try {
@@ -159,11 +166,21 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
             frame.close();
           }
         },
-        error: (e) => cbRef.current.onError?.('解码失败: ' + e.message),
+        error: (e) => {
+          // 解码器错误不立刻停流: 关闭后等下一个关键帧重建, 连续失败才上报。
+          destroyDecoder();
+          needKeyframeRef.current = true;
+          const now = Date.now();
+          decodeErrorTimesRef.current = [...decodeErrorTimesRef.current.filter(t => now - t < 5000), now];
+          if (decodeErrorTimesRef.current.length >= 3) {
+            cbRef.current.onError?.('解码失败: ' + e.message);
+          }
+        },
       });
       // TS 5.4 的 lib.dom 还没有 avc 字段, 运行时 Chromium 支持 annexb
       decoder.configure({ codec, avc: { format: 'annexb' }, optimizeForLatency: true } as any);
       decoderRef.current = decoder;
+      codecRef.current = codec;
       return decoder;
     };
 
@@ -188,6 +205,10 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
       if (ev.type === 'config') {
         configRef.current = ev.data;
         needKeyframeRef.current = true;
+        // 分辨率/编码 profile 变化时重建解码器
+        if (decoderRef.current && ev.codec && codecRef.current && ev.codec !== codecRef.current) {
+          destroyDecoder();
+        }
         return;
       }
 
@@ -202,11 +223,17 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
         }
         let data = ev.data;
         if (ev.keyframe && configRef.current) {
-          // SPS/PPS 和关键帧一起喂, 保证解码器拿到参数集
+          // SPS/PPS 和关键帧一起喂, 保证解码器拿到参数集。
+          // configRef 保留不置空: 解码器重建/分辨率变化后还能再用。
           data = concatBytes(configRef.current, ev.data);
-          configRef.current = null;
         }
         try {
+          // 渲染端解码落后时不无限堆积 delta 帧(延迟会越积越大),
+          // 丢弃非关键帧, 等下一个关键帧恢复低延迟。
+          if (!ev.keyframe && decoder.decodeQueueSize > 4) {
+            droppedRef.current += 1;
+            return;
+          }
           decoder.decode(new EncodedVideoChunk({
             type: ev.keyframe ? 'key' : 'delta',
             timestamp: ev.pts,
@@ -216,7 +243,10 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
             needKeyframeRef.current = false;
             gotKeyframeRef.current = true;
           }
-        } catch (e) { /* 解码队列满/关闭时忽略 */ }
+        } catch (e) {
+          destroyDecoder();
+          needKeyframeRef.current = true;
+        }
         return;
       }
 
@@ -249,6 +279,11 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
     return () => {
       unsubscribe?.();
       clearInterval(statsTimer);
+      if (moveRafRef.current != null) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
+      }
+      pendingMoveRef.current = null;
       destroyDecoder();
       pointersRef.current.clear();
     };
@@ -305,7 +340,8 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
     const p = mapPoint(e.clientX, e.clientY);
     if (!p) return;
     const isMouse = e.pointerType === 'mouse';
-    send({
+    // 合并到每帧最多发一次: 高频 pointermove 不淹没 IPC/控制 socket
+    pendingMoveRef.current = {
       type: 'touch',
       action: 2,
       pointerId: isMouse ? -1 : e.pointerId,
@@ -313,12 +349,25 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
       pressure: 1,
       actionButton: 0,
       buttons: isMouse ? e.buttons : 1,
-    });
+    };
+    if (moveRafRef.current == null) {
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        const msg = pendingMoveRef.current;
+        pendingMoveRef.current = null;
+        if (msg) send(msg);
+      });
+    }
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pointersRef.current.has(e.pointerId)) return;
     pointersRef.current.delete(e.pointerId);
+    if (moveRafRef.current != null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
+    }
+    pendingMoveRef.current = null;
     const p = mapPoint(e.clientX, e.clientY);
     if (!p) return;
     const isMouse = e.pointerType === 'mouse';

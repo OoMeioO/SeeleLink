@@ -135,6 +135,10 @@ export interface ElectronAPI {
     ok: boolean;
     devices: { id: string; ip: string; port: number; type: 'network'; status: string; model?: string; manufacturer?: string; version?: string; error?: string }[];
     scanned?: number;
+    openPorts?: number;
+    mdnsServices?: number;
+    timeouts?: number;
+    hint?: string;
     error?: string;
   }>;
   onAndroidData:        (connId: string, cb: (data: string) => void) => void;

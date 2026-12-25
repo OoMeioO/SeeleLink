@@ -13,6 +13,7 @@
  *   FAKE_ADB_FAIL_CONNECT_PATTERN  regex; matching addresses fail to connect
  *                                (FAKE_ADB_CONNECT_FAIL_PATTERN alias accepted)
  *   FAKE_ADB_CONNECT_NO_LIST=1   `connect` prints success but does not appear in `devices`
+ *   FAKE_ADB_MDNS_FILE           extra `adb mdns services` lines
  *   FAKE_ADB_PNG                 png file returned by `exec-out screencap -p`
  *   FAKE_ADB_SCREENSHOT_FAIL=1   screencap exits 2
  */
@@ -83,7 +84,18 @@ if (first === 'disconnect') {
   process.stdout.write(`disconnected ${addr}\n`);
   process.exit(0);
 }
-if (first === 'start-server' || first === 'kill-server' || first === 'mdns' || first === 'root' || first === 'wait-for-device') {
+if (first === 'mdns') {
+  if (args[1] === 'services') {
+    let lines = [];
+    const mdnsFile = process.env.FAKE_ADB_MDNS_FILE;
+    if (mdnsFile && fs.existsSync(mdnsFile)) {
+      lines = fs.readFileSync(mdnsFile, 'utf8').split('\n').map(s => s.trim()).filter(Boolean);
+    }
+    process.stdout.write('List of discovered mdns services\n' + (lines.length ? lines.join('\n') + '\n' : ''));
+  }
+  process.exit(0);
+}
+if (first === 'start-server' || first === 'kill-server' || first === 'root' || first === 'wait-for-device') {
   process.exit(0);
 }
 if (first === 'get-state') {
@@ -95,6 +107,16 @@ if (first === 'get-state') {
 let rest = args;
 if (first === '-s' && args.length >= 2) rest = args.slice(2);
 const joined = rest.join(' ');
+if (rest[0] === 'get-state') {
+  const id = args[1];
+  const known = id === 'MOCK123' || readConnected().includes(id);
+  if (known) {
+    process.stdout.write('device\n');
+    process.exit(0);
+  }
+  process.stderr.write(`error: device '${id}' not found\n`);
+  process.exit(1);
+}
 if (joined.includes('exec-out') && joined.includes('screencap')) {
   if (process.env.FAKE_ADB_SCREENSHOT_FAIL === '1') process.exit(2);
   const png = process.env.FAKE_ADB_PNG;

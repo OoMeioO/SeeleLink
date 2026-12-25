@@ -18,6 +18,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const { EventEmitter } = require('events');
 const proto = require('./protocol.cjs');
+const { AdbInputController, parseWmSize } = require('./adb-input.cjs');
+const { ScreenRecordSession } = require('./screenrecord.cjs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -177,6 +179,8 @@ class ScrcpySession extends EventEmitter {
     this.videoSocket = null;
     this.videoReader = null;
     this.controlSocket = null;
+    this._fallbackInput = null;
+    this._screenSize = null;
     this.started = false;
     this.stopping = false;
     this.info = null;
@@ -263,7 +267,7 @@ class ScrcpySession extends EventEmitter {
       for (const line of text.split(/\r?\n/)) {
         if (!line.trim()) continue;
         this._serverLines.push(line);
-        if (this._serverLines.length > 20) this._serverLines.shift();
+        if (this._serverLines.length > 60) this._serverLines.shift();
         this._log('server:', line);
       }
     };
@@ -273,7 +277,11 @@ class ScrcpySession extends EventEmitter {
     this.proc.on('exit', (code) => {
       if (this.stopping) return;
       const tail = this._serverLines.slice(-3).join(' | ');
-      this._fail(new Error(`scrcpy server 退出 (code ${code})${tail ? ': ' + tail : ''}`));
+      const all = this._serverLines.join('\n');
+      const hint = /failed to set system property/i.test(all)
+        ? ' [MediaCodec failed to set system property]'
+        : '';
+      this._fail(new Error(`scrcpy server 退出 (code ${code})${hint}${tail ? ': ' + tail : ''}`));
     });
   }
 
@@ -286,6 +294,7 @@ class ScrcpySession extends EventEmitter {
       let socket;
       try {
         socket = await connectTcp(this.forwardPort, 3000);
+        try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
         const reader = new ByteReader(socket);
         try {
           // dummy byte: adb forward 的本地连接会立即成功, 收到它才说明
@@ -311,7 +320,11 @@ class ScrcpySession extends EventEmitter {
 
   async _connectControl() {
     const socket = await connectTcp(this.forwardPort, 5000);
+    try { socket.setNoDelay(true); } catch (e) { /* ignore */ }
     socket.on('error', (e) => this._log('control socket error:', e.message));
+    socket.on('close', () => {
+      if (!this.stopping) this._log('control socket closed');
+    });
     this._log('control socket ready');
     return socket;
   }
@@ -398,9 +411,31 @@ class ScrcpySession extends EventEmitter {
       throw new Error('已取消');
     }
 
-    const nameBuf = await this._readVideo(64, 8000);
+    let nameBuf;
+    try {
+      nameBuf = await this._readVideo(64, 8000);
+    } catch (e) {
+      // Server may have crashed in MediaCodec after accepting the sockets.
+      // Wait briefly for its stderr lines so the caller gets a useful reason.
+      await sleep(150);
+      const all = this._serverLines.join('\n');
+      if (/failed to set system property/i.test(all)) {
+        throw new Error('设备 MediaCodec 限制: failed to set system property');
+      }
+      throw e;
+    }
     const deviceName = proto.parseDeviceName(nameBuf);
-    const codecBuf = await this._readVideo(4, 8000);
+    let codecBuf;
+    try {
+      codecBuf = await this._readVideo(4, 8000);
+    } catch (e) {
+      await sleep(150);
+      const all = this._serverLines.join('\n');
+      if (/failed to set system property/i.test(all)) {
+        throw new Error('设备 MediaCodec 限制: failed to set system property');
+      }
+      throw e;
+    }
     const codecId = codecBuf.readUInt32BE(0);
     const codec = proto.codecName(codecId) || 'unknown';
     this._log('device', deviceName, 'codec', codec);
@@ -414,7 +449,7 @@ class ScrcpySession extends EventEmitter {
 
     if (this.stopping) throw new Error('已取消');
     this.started = true;
-    this.info = { deviceName, codec, width: size.width, height: size.height };
+    this.info = { deviceName, codec, width: size.width, height: size.height, mode: 'scrcpy' };
     return this.info;
   }
 
@@ -429,26 +464,44 @@ class ScrcpySession extends EventEmitter {
   }
 
   sendControl(msg) {
-    if (!this.controlSocket || this.controlSocket.destroyed) {
-      return { ok: false, error: 'control socket not connected' };
-    }
-    let buf;
-    try {
-      switch (msg && msg.type) {
-        case 'touch': buf = proto.encodeTouch(msg); break;
-        case 'key': buf = proto.encodeKey(msg); break;
-        case 'scroll': buf = proto.encodeScroll(msg); break;
-        case 'backOrScreenOn': buf = proto.encodeBackOrScreenOn(msg.action || 0); break;
-        case 'power': buf = proto.encodeSetDisplayPower(!!msg.on); break;
-        case 'rotate': buf = proto.encodeRotateDevice(); break;
-        case 'text': buf = proto.encodeText(msg.text || ''); break;
-        default: return { ok: false, error: 'unknown control message: ' + (msg && msg.type) };
+    if (this.controlSocket && !this.controlSocket.destroyed && this.controlSocket.writable) {
+      let buf;
+      try {
+        switch (msg && msg.type) {
+          case 'touch': buf = proto.encodeTouch(msg); break;
+          case 'key': buf = proto.encodeKey(msg); break;
+          case 'scroll': buf = proto.encodeScroll(msg); break;
+          case 'backOrScreenOn': buf = proto.encodeBackOrScreenOn(msg.action || 0); break;
+          case 'power': buf = proto.encodeSetDisplayPower(!!msg.on); break;
+          case 'rotate': buf = proto.encodeRotateDevice(); break;
+          case 'text': buf = proto.encodeText(msg.text || ''); break;
+          default: return { ok: false, error: 'unknown control message: ' + (msg && msg.type) };
+        }
+        this.controlSocket.write(buf);
+        return { ok: true };
+      } catch (e) {
+        this._log('control write failed, falling back to adb input:', e.message);
       }
-      this.controlSocket.write(buf);
-      return { ok: true };
-    } catch (e) {
-      return { ok: false, error: e.message };
     }
+    // Control socket broken/missing: transparent adb input fallback so key
+    // presses and taps still work instead of silently disappearing.
+    if (!this._fallbackInput) {
+      this._fallbackInput = new AdbInputController({
+        adbPath: this.adbPath,
+        serial: this.serial,
+        resolveScreenSize: async () => {
+          if (this._screenSize) return this._screenSize;
+          try {
+            const out = await this._adb(['shell', 'wm', 'size'], 5000);
+            this._screenSize = parseWmSize(out);
+          } catch (e) { /* ignore */ }
+          return this._screenSize;
+        },
+        log: this.log,
+      });
+    }
+    this._fallbackInput.handle(msg).catch((e) => this._log('adb input fallback error:', e.message));
+    return { ok: true, fallback: true };
   }
 
   async stop(options = {}) {
@@ -493,12 +546,32 @@ class ScrcpySession extends EventEmitter {
 }
 
 class ScrcpyManager {
-  constructor({ getAdbPath, getServerPath, log, onEvent }) {
+  constructor({ getAdbPath, getServerPath, log, onEvent, createSession, createFallbackSession }) {
     this.getAdbPath = getAdbPath;
     this.getServerPath = getServerPath;
     this.log = log || (() => {});
     this.onEvent = onEvent || (() => {});
+    this.createSession = createSession || null;
+    this.createFallbackSession = createFallbackSession || null;
     this.sessions = new Map();
+  }
+
+  _attach(deviceId, session) {
+    // Do not forward events until the session is actually chosen/started:
+    // a failed scrcpy attempt must not push an error frame to the renderer
+    // right before the screenrecord fallback succeeds.
+    session._forwardEvents = false;
+    this.sessions.set(deviceId, session);
+    session.on('event', (ev) => {
+      // 会话已经停止/被替换时不再向外发
+      if (this.sessions.get(deviceId) !== session) return;
+      if (session._forwardEvents !== false) this.onEvent(deviceId, ev);
+      if (ev.type === 'error' || ev.type === 'closed') {
+        // 旧会话被新会话替换后,它的 closed/error 不能把新会话从 map 里删掉
+        if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
+      }
+    });
+    return () => { session._forwardEvents = true; };
   }
 
   async start(deviceId, options = {}) {
@@ -512,32 +585,26 @@ class ScrcpyManager {
       return { ok: false, error: 'scrcpy-server 不存在: ' + (serverPath || '(empty)') };
     }
 
-    const session = new ScrcpySession({
+    const sessionOptions = {
+      maxSize: Number(options.maxSize) || 0,
+      maxFps: Number(options.maxFps) || 0,
+      videoBitRate: Number(options.videoBitRate) || 0,
+      videoCodec: options.videoCodec || 'h264',
+      logLevel: options.logLevel || 'info',
+      displayId: options.displayId !== undefined && options.displayId !== null
+        ? Number(options.displayId)
+        : undefined,
+    };
+    const session = this.createSession
+      ? this.createSession({ adbPath, serial: deviceId, serverPath, options: sessionOptions, log: this.log })
+      : new ScrcpySession({
       adbPath,
       serial: deviceId,
       serverPath,
-      options: {
-        maxSize: Number(options.maxSize) || 0,
-        maxFps: Number(options.maxFps) || 0,
-        videoBitRate: Number(options.videoBitRate) || 0,
-        videoCodec: options.videoCodec || 'h264',
-        logLevel: options.logLevel || 'info',
-        displayId: options.displayId !== undefined && options.displayId !== null
-          ? Number(options.displayId)
-          : undefined,
-      },
+      options: sessionOptions,
       log: this.log,
     });
-    this.sessions.set(deviceId, session);
-    session.on('event', (ev) => {
-      // 会话已经停止/被替换时不再向外发
-      if (this.sessions.get(deviceId) !== session) return;
-      this.onEvent(deviceId, ev);
-      if (ev.type === 'error' || ev.type === 'closed') {
-        // 旧会话被新会话替换后,它的 closed/error 不能把新会话从 map 里删掉
-        if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
-      }
-    });
+    const enableForward = this._attach(deviceId, session);
 
     try {
       const info = await session.start();
@@ -546,11 +613,42 @@ class ScrcpyManager {
         try { await session.stop(); } catch (err) { /* ignore */ }
         return { ok: false, error: '投屏会话已被新的启动请求替换' };
       }
-      return { ok: true, ...info };
+      enableForward();
+      return { ok: true, ...info, mode: info.mode || 'scrcpy' };
     } catch (e) {
       if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
       try { await session.stop(); } catch (err) { /* ignore */ }
-      return { ok: false, error: e.message };
+      const scrcpyError = e.message || String(e);
+      const noFallback = options.fallback === false
+        || /已取消|deviceId required|找不到 adb|scrcpy-server 不存在|已被新的启动请求替换/.test(scrcpyError);
+      if (noFallback) return { ok: false, error: scrcpyError };
+
+      // scrcpy video failed (e.g. Hisense VIDAA MediaCodec property crash):
+      // fall back to screenrecord raw H.264 + control-only scrcpy/adb input.
+      this.log('[scrcpy] full session failed, trying screenrecord fallback:', scrcpyError);
+      const fallback = this.createFallbackSession
+        ? this.createFallbackSession({ adbPath, serial: deviceId, serverPath, options: sessionOptions, log: this.log })
+        : new ScreenRecordSession({
+            adbPath,
+            serial: deviceId,
+            serverPath,
+            options: sessionOptions,
+            log: this.log,
+          });
+      const enableFallbackForward = this._attach(deviceId, fallback);
+      try {
+        const info = await fallback.start();
+        if (this.sessions.get(deviceId) !== fallback) {
+          try { await fallback.stop(); } catch (err) { /* ignore */ }
+          return { ok: false, error: '投屏会话已被新的启动请求替换' };
+        }
+        enableFallbackForward();
+        return { ok: true, ...info, mode: info.mode || 'screenrecord', fallbackReason: scrcpyError };
+      } catch (e2) {
+        if (this.sessions.get(deviceId) === fallback) this.sessions.delete(deviceId);
+        try { await fallback.stop(); } catch (err) { /* ignore */ }
+        return { ok: false, error: `scrcpy 失败: ${scrcpyError}; screenrecord 回退失败: ${e2.message}` };
+      }
     }
   }
 
@@ -577,7 +675,7 @@ class ScrcpyManager {
   status(deviceId) {
     const session = this.sessions.get(deviceId);
     return session && session.info
-      ? { ok: true, streaming: true, ...session.info }
+      ? { ok: true, streaming: true, ...session.info, mode: session.info.mode || 'scrcpy' }
       : { ok: true, streaming: false };
   }
 

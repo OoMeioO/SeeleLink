@@ -71,4 +71,35 @@ describe('androidStore startStream 竞态', () => {
     // stopStream 一次 + 迟到结果清理一次
     expect(androidStreamStop).toHaveBeenCalled();
   });
+
+  it('按画质预设传参并记录兼容投屏模式', async () => {
+    const androidStreamStart = vi.fn(async () => ({
+      ok: true, width: 1280, height: 720, deviceName: 'VIDAA_TV', mode: 'screenrecord',
+    }));
+    const androidStreamStop = vi.fn(async () => ({ ok: true }));
+    vi.stubGlobal('window', { electronAPI: { androidStreamStart, androidStreamStop } });
+
+    const { useAndroidStore } = await import('../../src/ui/store/androidStore');
+    useAndroidStore.setState({
+      tabs: [{ id: 't1', deviceId: '192.0.2.10:5555', connected: true, screenshot: '', streaming: false } as any],
+      streamQuality: 'smooth',
+    });
+
+    await useAndroidStore.getState().startStream('t1');
+    expect(androidStreamStart).toHaveBeenCalledWith('192.0.2.10:5555', {
+      maxSize: 1280, maxFps: 30, videoBitRate: 4000000,
+    });
+    let tab = useAndroidStore.getState().tabs[0] as any;
+    expect(tab.streamMode).toBe('screenrecord');
+    expect(tab.streamQuality).toBe('smooth');
+
+    useAndroidStore.setState({
+      tabs: [{ id: 't1', deviceId: '192.0.2.10:5555', connected: true, screenshot: '', streaming: false } as any],
+    });
+    useAndroidStore.getState().setStreamQuality('high');
+    await useAndroidStore.getState().startStream('t1');
+    expect(androidStreamStart).toHaveBeenLastCalledWith('192.0.2.10:5555', {
+      maxSize: 1920, maxFps: 60, videoBitRate: 8000000,
+    });
+  });
 });

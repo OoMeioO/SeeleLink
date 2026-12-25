@@ -20,7 +20,8 @@ import {
   RefreshCw, Cable, Wifi, Smartphone, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
   CornerDownLeft, Home, LayoutGrid, Download, ChevronDown, ChevronRight, Power, Loader,
 } from 'lucide-react';
-import { useAndroidStore } from '../store/androidStore';
+import { useAndroidStore, ANDROID_STREAM_PRESETS } from '../store/androidStore';
+import type { AndroidStreamQuality } from '../store/androidStore';
 import { QuickKeys } from './QuickKeys';
 import { AndroidVideo } from './AndroidVideo';
 
@@ -49,6 +50,8 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
   const startStream = useAndroidStore(s => s.startStream);
   const stopStream = useAndroidStore(s => s.stopStream);
   const setStreamStats = useAndroidStore(s => s.setStreamStats);
+  const streamQuality = useAndroidStore(s => s.streamQuality);
+  const setStreamQuality = useAndroidStore(s => s.setStreamQuality);
   const execAdb = useAndroidStore(s => s.execAdb);
 
   const activeTab = tabs.find(t => t.id === activeTabId) || null;
@@ -128,13 +131,18 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
   useEffect(() => {
     if (!activeTab) return;
     const shouldStream = visible && liveEnabled && activeTab.connected !== false;
+    // 画质切换: 先停旧流, 下一轮 effect 用新参数重新起流
+    if (shouldStream && activeTab.streaming && activeTab.streamQuality && activeTab.streamQuality !== streamQuality) {
+      stopStream(activeTab.id);
+      return;
+    }
     if (shouldStream && !activeTab.streaming && !activeTab.streamError) {
       startStream(activeTab.id);
     } else if (!shouldStream) {
       // 包括"启动中还没变 streaming"的情况:stopStream 会让这次启动结果失效
       stopStream(activeTab.id);
     }
-  }, [activeTab?.id, activeTab?.connected, activeTab?.streaming, activeTab?.streamError, visible, liveEnabled, startStream, stopStream]);
+  }, [activeTab?.id, activeTab?.connected, activeTab?.streaming, activeTab?.streamError, activeTab?.streamQuality, visible, liveEnabled, streamQuality, startStream, stopStream]);
 
   // QuickKeys 折叠状态(记住上次选择)
   const [qkOpen, setQkOpen] = useState(() => localStorage.getItem('seelelink-android-qk') !== '0');
@@ -326,12 +334,24 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
                 borderRadius: 4, cursor: 'pointer', fontSize: 12,
               }}
             >
-              {liveEnabled ? '实时: 开' : '实时: 关'}
+            {liveEnabled ? '实时: 开' : '实时: 关'}
             </button>
+            <select
+              data-testid="android-quality"
+              value={streamQuality}
+              onChange={e => setStreamQuality(e.target.value as AndroidStreamQuality)}
+              title="投屏画质/帧率（切换后自动重连；高帧 = 旧版 1080p60/8Mbps）"
+              style={{ padding: 6, background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`, borderRadius: 4 }}
+            >
+              {(Object.keys(ANDROID_STREAM_PRESETS) as AndroidStreamQuality[]).map(q => (
+                <option key={q} value={q}>{ANDROID_STREAM_PRESETS[q].label}</option>
+              ))}
+            </select>
             {activeTab.streaming && (
               <span style={{ fontSize: 11, color: colors.success }}>
                 {activeTab.videoWidth && activeTab.videoHeight ? `${activeTab.videoWidth}×${activeTab.videoHeight}` : ''}
                 {activeTab.videoFps ? ` · ${activeTab.videoFps}fps` : ''}
+                {activeTab.streamMode === 'screenrecord' ? ' · 兼容投屏' : ''}
               </span>
             )}
             {streamStalled && !activeTab.streamError && (
