@@ -4231,7 +4231,7 @@ function UpdateSettings() {
                 data-testid="update-manifest-url"
                 value={manifestUrl}
                 onChange={(e) => { setManifestUrl(e.target.value); setManifestMsg(null); }}
-                placeholder="留空使用默认更新清单（Gitee raw main / GitHub Release）"
+                placeholder="留空使用默认更新清单（106 主源 / 177 镜像 / Gitee raw / GitHub Release）"
                 style={{ flex: 1, minWidth: 180, padding: '4px 8px', fontSize: 11, borderRadius: 4, border: `1px solid ${colors.border}`, background: colors.bg, color: colors.text }}
               />
               <button type="button" data-testid="update-manifest-url-save" style={btn()} onClick={saveManifestUrl}>保存</button>
@@ -4240,7 +4240,7 @@ function UpdateSettings() {
               )}
             </div>
             <div style={{ fontSize: 10, color: colors.textTertiary }}>
-              默认读取 Gitee 仓库 main 分支的 update-manifest.json；也可填入内网/本地静态目录的清单地址（https，或回环/内网 http）。升级包会同时校验清单 SHA-256 与固定代码签名身份。
+              默认按顺序尝试 106（10.18.224.106:8088）、177（10.18.224.177:8088）内网只读静态服务与 Gitee 仓库 main 分支的 update-manifest.json，再回退 GitHub Release；清单内多个资产镜像/分卷会逐个尝试并校验 SHA-256 与固定代码签名身份。也可填入自定义清单地址（https，或回环/内网 http）。
             </div>
             <button type="button" data-testid="update-auto-check" onClick={toggleAuto}
               style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '4px 0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>

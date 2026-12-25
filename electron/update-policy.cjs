@@ -32,12 +32,24 @@ const ALLOWED_RELEASE_HOSTS = new Set([
 ]);
 const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
 
-// Default macOS OTA manifest sources (public, no auth). The Gitee raw URL is
-// primary because it is reachable from mainland China; GitHub is a fallback.
+// Default macOS OTA manifest sources (no auth). Order:
+//   1. 106 intranet mirror (primary, fast, unlimited traffic)
+//   2. 177 intranet mirror (secondary)
+//   3. Gitee raw main (public fallback; reachable from mainland China)
+//   4. GitHub Release (last-resort fallback)
+// Unreachable intranet hosts fail fast (see mirrorTimeoutMs) so off-LAN
+// clients fall through to Gitee quickly.
 const DEFAULT_MANIFEST_URLS = Object.freeze([
+  'http://10.18.224.106:8088/update-manifest.json',
+  'http://10.18.224.177:8088/update-manifest.json',
   'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
   'https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json',
 ]);
+
+// Default mirror timeouts: intranet hosts fail fast when off-LAN; public
+// sources get a normal connect timeout.
+const DEFAULT_PRIVATE_TIMEOUT_MS = 3000;
+const DEFAULT_PUBLIC_TIMEOUT_MS = 15000;
 
 // Pinned local code-signing identity (created by scripts/macos-signing-setup.sh).
 // Update manifests and candidate app bundles must both match this identity.
@@ -270,15 +282,89 @@ function pickManifestAsset(manifest, { platform, arch }) {
     raw = {
       name: manifest.name,
       url: manifest.url,
+      urls: manifest.urls,
       sha256: manifest.sha256,
       size: manifest.size,
       asarSha256: manifest.asarSha256,
+      parts: manifest.parts,
     };
   }
   if (!raw || typeof raw !== 'object') {
     throw new Error(`更新清单没有适用于 ${platform}-${arch} 的安装包`);
   }
   return raw;
+}
+
+function resolveAssetUrl(raw, manifestUrl, { allowInsecureAssetHttp = false } = {}) {
+  const rawUrl = typeof raw === 'string' ? raw.trim() : '';
+  if (!rawUrl) throw new Error('更新清单缺少安装包下载地址');
+  let resolved;
+  try {
+    resolved = manifestUrl ? new URL(rawUrl, manifestUrl) : new URL(rawUrl);
+  } catch {
+    throw new Error('更新清单中的安装包下载地址无效');
+  }
+  if (resolved.username || resolved.password) throw new Error('安装包下载地址不得包含凭据');
+  if (resolved.hash) throw new Error('安装包下载地址不得包含 fragment');
+  if (resolved.protocol !== 'https:') {
+    const httpOk = resolved.protocol === 'http:'
+      && (isLoopbackHostname(resolved.hostname) || (allowInsecureAssetHttp && isPrivateHostname(resolved.hostname)));
+    if (!httpOk) throw new Error('安装包下载地址必须使用 https://（http 仅允许本机回环或显式配置的内网地址）');
+  }
+  return resolved.href;
+}
+
+/** Collect ordered, de-duplicated mirror URLs from `url` (primary) + `urls` (mirrors). */
+function collectAssetUrls(rawAsset, manifestUrl, { allowInsecureAssetHttp = false } = {}) {
+  const candidates = [];
+  if (typeof rawAsset.url === 'string' && rawAsset.url.trim()) candidates.push(rawAsset.url);
+  if (Array.isArray(rawAsset.urls)) {
+    for (const u of rawAsset.urls) {
+      if (typeof u === 'string' && u.trim()) candidates.push(u);
+    }
+  }
+  if (!candidates.length) throw new Error('更新清单缺少安装包下载地址');
+  const urls = [];
+  for (const candidate of candidates) {
+    const href = resolveAssetUrl(candidate, manifestUrl, { allowInsecureAssetHttp });
+    if (!urls.includes(href)) urls.push(href);
+  }
+  return urls;
+}
+
+function normalizeAssetSize(rawSize, label) {
+  if (rawSize === undefined || rawSize === null) return null;
+  const n = Number(rawSize);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > MAX_ASSET_BYTES) {
+    throw new Error(label);
+  }
+  return n;
+}
+
+function normalizeAssetParts(rawAsset, manifestUrl, { allowInsecureAssetHttp = false } = {}) {
+  if (rawAsset.parts === undefined || rawAsset.parts === null) return null;
+  if (!Array.isArray(rawAsset.parts) || rawAsset.parts.length === 0) {
+    throw new Error('更新清单中的分卷列表（parts）无效');
+  }
+  const seenNames = new Set();
+  return rawAsset.parts.map((part, idx) => {
+    const n = idx + 1;
+    if (!part || typeof part !== 'object' || Array.isArray(part)) {
+      throw new Error(`更新清单第 ${n} 个分卷格式无效`);
+    }
+    const sha256 = normalizeSha256(part.sha256);
+    if (!sha256) throw new Error(`更新清单第 ${n} 个分卷缺少有效的 SHA-256 校验值`);
+    const size = normalizeAssetSize(part.size, `更新清单第 ${n} 个分卷大小无效`);
+    if (!size) throw new Error(`更新清单第 ${n} 个分卷缺少有效的大小`);
+    const urls = collectAssetUrls(part, manifestUrl, { allowInsecureAssetHttp });
+    const rawName = typeof part.name === 'string' && part.name.trim()
+      ? part.name.trim()
+      : (urls[0].split('/').pop() || `part${n}`);
+    const name = rawName.replace(/[\\/]/g, '_');
+    if (seenNames.has(name)) throw new Error(`更新清单分卷名称重复：${name}`);
+    seenNames.add(name);
+    return { name, size, sha256, url: urls[0], urls };
+  });
 }
 
 /**
@@ -309,46 +395,29 @@ function validateManifest(manifest, {
   const publishedAt = typeof manifest.publishedAt === 'string' ? manifest.publishedAt : null;
   const signing = normalizeSigning(manifest.signing, expectedSigning);
   const rawAsset = pickManifestAsset(manifest, { platform, arch });
-
-  const rawUrl = typeof rawAsset.url === 'string' ? rawAsset.url.trim() : '';
-  if (!rawUrl) throw new Error('更新清单缺少安装包下载地址');
-  let resolved;
-  try {
-    resolved = manifestUrl ? new URL(rawUrl, manifestUrl) : new URL(rawUrl);
-  } catch {
-    throw new Error('更新清单中的安装包下载地址无效');
-  }
-  if (resolved.username || resolved.password) throw new Error('安装包下载地址不得包含凭据');
-  if (resolved.hash) throw new Error('安装包下载地址不得包含 fragment');
-  if (resolved.protocol !== 'https:') {
-    const httpOk = resolved.protocol === 'http:'
-      && (isLoopbackHostname(resolved.hostname) || (allowInsecureAssetHttp && isPrivateHostname(resolved.hostname)));
-    if (!httpOk) throw new Error('安装包下载地址必须使用 https://（http 仅允许本机回环或显式配置的内网地址）');
-  }
+  const urls = collectAssetUrls(rawAsset, manifestUrl, { allowInsecureAssetHttp });
   const sha256 = normalizeSha256(rawAsset.sha256);
   if (!sha256) throw new Error('更新清单缺少有效的 SHA-256 校验值，拒绝下载安装');
-  let size = null;
-  if (rawAsset.size !== undefined && rawAsset.size !== null) {
-    const n = Number(rawAsset.size);
-    if (!Number.isSafeInteger(n) || n <= 0 || n > MAX_ASSET_BYTES) {
-      throw new Error('更新清单中的安装包大小无效');
-    }
-    size = n;
-  }
+  const size = normalizeAssetSize(rawAsset.size, '更新清单中的安装包大小无效');
   let asarSha256 = null;
   if (rawAsset.asarSha256 !== undefined && rawAsset.asarSha256 !== null && rawAsset.asarSha256 !== '') {
     asarSha256 = normalizeSha256(rawAsset.asarSha256);
     if (!asarSha256) throw new Error('更新清单中的 app.asar SHA-256 无效');
   }
+  const parts = normalizeAssetParts(rawAsset, manifestUrl, { allowInsecureAssetHttp });
+  if (parts && size) {
+    const sum = parts.reduce((acc, p) => acc + p.size, 0);
+    if (sum !== size) throw new Error('更新清单分卷大小之和与安装包大小不一致');
+  }
   const name = typeof rawAsset.name === 'string' && rawAsset.name.trim()
     ? rawAsset.name.trim()
-    : (resolved.pathname.split('/').pop() || 'SeeleLink-upgrade.zip');
+    : (new URL(urls[0]).pathname.split('/').pop() || 'SeeleLink-upgrade.zip');
   return {
     version,
     notes,
     publishedAt,
     signing,
-    asset: { name, url: resolved.href, sha256, size, asarSha256 },
+    asset: { name, url: urls[0], urls, sha256, size, asarSha256, parts },
   };
 }
 
@@ -428,6 +497,41 @@ function validateUpgradeIdentity(oldInfo, newInfo, { expectedSigning = PINNED_SI
   throw new Error('签名身份不一致，拒绝安装（请使用同一固定签名身份构建更新包）');
 }
 
+function urlOrigin(raw) {
+  try {
+    return new URL(String(raw)).origin;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Order asset mirrors so the mirror on the same origin as the manifest that
+ * was fetched is tried first, then the remaining mirrors in manifest order.
+ */
+function orderMirrors(urls, manifestUrl) {
+  const list = [];
+  for (const u of Array.isArray(urls) ? urls : []) {
+    if (typeof u === 'string' && u && !list.includes(u)) list.push(u);
+  }
+  const preferred = urlOrigin(manifestUrl);
+  if (!preferred) return list;
+  const same = [];
+  const other = [];
+  for (const u of list) (urlOrigin(u) === preferred ? same : other).push(u);
+  return [...same, ...other];
+}
+
+/** Shorter connect timeout for intranet hosts so off-LAN clients fail over fast. */
+function mirrorTimeoutMs(url, { privateMs = DEFAULT_PRIVATE_TIMEOUT_MS, publicMs = DEFAULT_PUBLIC_TIMEOUT_MS } = {}) {
+  try {
+    const host = new URL(String(url)).hostname;
+    return isPrivateHostname(host) ? privateMs : publicMs;
+  } catch {
+    return publicMs;
+  }
+}
+
 function resolveUpdateConfig(env = process.env, isPackaged = true, options = {}) {
   const overridesAllowed = isOverrideAllowed(env, isPackaged);
   const ignoredOverrides = [];
@@ -455,15 +559,18 @@ function resolveUpdateConfig(env = process.env, isPackaged = true, options = {})
 
   const manifestEnvRaw = takeOverride('SEELELINK_UPDATE_MANIFEST_URL');
   let manifestUrl = null;
+  let manifestUrls = [...DEFAULT_MANIFEST_URLS];
   let manifestUrlSource = 'default';
   if (manifestEnvRaw) {
-    manifestUrl = normalizeManifestUrl(manifestEnvRaw, 'SEELELINK_UPDATE_MANIFEST_URL', { allowInsecurePrivate: overridesAllowed });
+    const list = manifestEnvRaw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+    manifestUrls = list.map((u) => normalizeManifestUrl(u, 'SEELELINK_UPDATE_MANIFEST_URL', { allowInsecurePrivate: overridesAllowed }));
+    manifestUrl = manifestUrls[0];
     manifestUrlSource = 'env';
   } else if (options && typeof options.manifestUrl === 'string' && options.manifestUrl.trim()) {
     manifestUrl = normalizeManifestUrl(options.manifestUrl, '自定义更新源地址', { allowInsecurePrivate: true });
+    manifestUrls = [manifestUrl];
     manifestUrlSource = 'config';
   }
-  const manifestUrls = manifestUrl ? [manifestUrl] : [...DEFAULT_MANIFEST_URLS];
 
   return {
     repo,
@@ -483,6 +590,8 @@ module.exports = {
   DEFAULT_API_BASE,
   ALLOWED_RELEASE_HOSTS,
   DEFAULT_MANIFEST_URLS,
+  DEFAULT_PRIVATE_TIMEOUT_MS,
+  DEFAULT_PUBLIC_TIMEOUT_MS,
   PINNED_SIGNING,
   isLoopbackHostname,
   isPrivateHostname,
@@ -499,10 +608,15 @@ module.exports = {
   isNewerVersion,
   isDowngradeVersion,
   normalizeSigning,
+  resolveAssetUrl,
+  collectAssetUrls,
+  normalizeAssetParts,
   validateManifest,
   parseCodesignDv,
   parseDesignatedRequirement,
   validateCandidateIdentity,
   validateUpgradeIdentity,
+  orderMirrors,
+  mirrorTimeoutMs,
   resolveUpdateConfig,
 };

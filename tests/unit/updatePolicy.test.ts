@@ -144,19 +144,25 @@ describe('update-policy: helpers', () => {
 });
 
 describe('update-policy: manifest source config', () => {
-  it('uses default Gitee raw manifest (with GitHub fallback) in packaged builds', () => {
+  it('uses default manifest order 106 -> 177 -> Gitee raw -> GitHub in packaged builds', () => {
     const cfg = policy.resolveUpdateConfig({}, true);
     expect(cfg.manifestUrl).toBeNull();
     expect(cfg.manifestUrlSource).toBe('default');
-    expect(cfg.manifestUrls[0]).toBe('https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json');
-    expect(cfg.manifestUrls.some((u: string) => u.includes('github.com'))).toBe(true);
+    expect(cfg.manifestUrls).toEqual([
+      'http://10.18.224.106:8088/update-manifest.json',
+      'http://10.18.224.177:8088/update-manifest.json',
+      'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
+      'https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json',
+    ]);
+    expect(policy.mirrorTimeoutMs(cfg.manifestUrls[0])).toBe(3000);
+    expect(policy.mirrorTimeoutMs(cfg.manifestUrls[2])).toBe(15000);
   });
 
   it('ignores SEELELINK_UPDATE_MANIFEST_URL in packaged builds without opt-in', () => {
     const cfg = policy.resolveUpdateConfig({ SEELELINK_UPDATE_MANIFEST_URL: 'https://evil.example/update.json' }, true);
     expect(cfg.manifestUrl).toBeNull();
     expect(cfg.ignoredOverrides).toContain('SEELELINK_UPDATE_MANIFEST_URL');
-    expect(cfg.manifestUrls[0]).toContain('gitee.com');
+    expect(cfg.manifestUrls[0]).toContain('10.18.224.106:8088');
   });
 
   it('honours manifest URL override in dev / controlled env including loopback http', () => {
@@ -168,6 +174,14 @@ describe('update-policy: manifest source config', () => {
       SEELELINK_UPDATE_MANIFEST_URL: 'https://updates.example/update-manifest.json',
     }, true);
     expect(controlled.manifestUrl).toBe('https://updates.example/update-manifest.json');
+  });
+
+  it('accepts multiple manifest URLs (comma/space separated) from the env override', () => {
+    const dev = policy.resolveUpdateConfig({
+      SEELELINK_UPDATE_MANIFEST_URL: 'http://127.0.0.1:9099/m.json, https://updates.example/m.json',
+    }, false);
+    expect(dev.manifestUrls).toEqual(['http://127.0.0.1:9099/m.json', 'https://updates.example/m.json']);
+    expect(dev.manifestUrl).toBe('http://127.0.0.1:9099/m.json');
   });
 
   it('accepts explicit config manifest URL (https or private LAN http) and rejects public http', () => {
@@ -189,6 +203,19 @@ describe('update-policy: manifest source config', () => {
     for (const h of ['example.com', '8.8.8.8', ip('172', '32', '0', '1'), ip('192', '169', '1', '1')]) {
       expect(policy.isPrivateHostname(h)).toBe(false);
     }
+  });
+
+  it('orders asset mirrors with the manifest origin first', () => {
+    const mirrors = [
+      'http://10.18.224.106:8088/a.zip',
+      'http://10.18.224.177:8088/a.zip',
+      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/a.zip',
+    ];
+    expect(policy.orderMirrors(mirrors, 'http://10.18.224.177:8088/update-manifest.json')[0])
+      .toBe('http://10.18.224.177:8088/a.zip');
+    expect(policy.orderMirrors(mirrors, 'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json')[0])
+      .toBe('https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/a.zip');
+    expect(policy.orderMirrors(mirrors, 'https://example.com/m.json')).toEqual(mirrors);
   });
 });
 
@@ -283,6 +310,75 @@ describe('update-policy: manifest validation', () => {
     expect(policy.isDowngradeVersion('0.1.0', '0.2.0')).toBe(true);
     expect(policy.compareVersions('1.0.0', '1.0.0-beta.1')).toBe(1);
     expect(policy.compareVersions('1.0.0-beta.1', '1.0.0')).toBe(-1);
+  });
+
+  it('accepts ordered asset mirrors (url + urls) and de-duplicates them', () => {
+    const m = baseManifest();
+    (m as any).urls = [
+      'http://10.18.224.177:8088/a.zip',
+      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/a.zip',
+    ];
+    const out = policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      allowInsecureAssetHttp: true,
+    });
+    expect(out.asset.url).toBe('http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip');
+    expect(out.asset.urls).toEqual([
+      'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+      'http://10.18.224.177:8088/a.zip',
+      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/a.zip',
+    ]);
+    const badMirror = baseManifest();
+    (badMirror as any).urls = ['http://updates.example/a.zip'];
+    expect(() => policy.validateManifest(badMirror, {
+      manifestUrl: 'https://x.example/m.json',
+      allowInsecureAssetHttp: true,
+    })).toThrow(/https/);
+  });
+
+  it('validates split parts (per-part url/urls/sha256/size) and rejects malformed parts', () => {
+    const shaA = 'a'.repeat(64);
+    const shaB = 'b'.repeat(64);
+    const m = baseManifest();
+    (m as any).size = 300;
+    (m as any).parts = [
+      { name: 'pkg.zip.part1', size: 200, sha256: shaA, urls: ['http://10.18.224.106:8088/pkg.zip.part1', 'http://10.18.224.177:8088/pkg.zip.part1'] },
+      { name: 'pkg.zip.part2', size: 100, sha256: shaB, url: 'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/pkg.zip.part2' },
+    ];
+    const out = policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      allowInsecureAssetHttp: true,
+    });
+    expect(out.asset.parts).toHaveLength(2);
+    expect(out.asset.parts![0].urls).toEqual([
+      'http://10.18.224.106:8088/pkg.zip.part1',
+      'http://10.18.224.177:8088/pkg.zip.part1',
+    ]);
+    expect(out.asset.parts![1].url).toBe('https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/pkg.zip.part2');
+    expect(out.asset.parts![0].sha256).toBe(shaA);
+
+    const sumMismatch = baseManifest();
+    (sumMismatch as any).size = 999;
+    (sumMismatch as any).parts = [{ name: 'p1', size: 200, sha256: shaA, url: 'https://x.example/p1' }];
+    expect(() => policy.validateManifest(sumMismatch, { manifestUrl: 'https://x.example/m.json' })).toThrow(/分卷大小之和/);
+
+    const noSha = baseManifest();
+    (noSha as any).size = 200;
+    (noSha as any).parts = [{ name: 'p1', size: 200, url: 'https://x.example/p1' }];
+    expect(() => policy.validateManifest(noSha, { manifestUrl: 'https://x.example/m.json' })).toThrow(/分卷.*SHA-256/);
+
+    const noSize = baseManifest();
+    (noSize as any).size = 200;
+    (noSize as any).parts = [{ name: 'p1', sha256: shaA, url: 'https://x.example/p1' }];
+    expect(() => policy.validateManifest(noSize, { manifestUrl: 'https://x.example/m.json' })).toThrow(/分卷.*大小/);
+
+    const dup = baseManifest();
+    (dup as any).size = 200;
+    (dup as any).parts = [
+      { name: 'p1', size: 100, sha256: shaA, url: 'https://x.example/p1' },
+      { name: 'p1', size: 100, sha256: shaB, url: 'https://x.example/p1b' },
+    ];
+    expect(() => policy.validateManifest(dup, { manifestUrl: 'https://x.example/m.json' })).toThrow(/重复/);
   });
 });
 

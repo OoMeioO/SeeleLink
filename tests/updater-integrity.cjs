@@ -12,6 +12,10 @@
  *   5. asset whose content does not match the digest is rejected and removed;
  *   6. a verified dummy zip that is not a valid .app fails install with a
  *      Chinese error and leaves the current installation untouched.
+ *   7. multi-source manifest failover (404 -> next manifest source);
+ *   8. multi-mirror asset failover (404 -> next mirror);
+ *   9. split parts (part1 mirror 404, part2 mirror hash mismatch) merge and
+ *      verify whole-package SHA-256; all mirrors failing yields Chinese error.
  *
  * Windows uses electron-updater/latest.yml instead of the macOS manifest OTA
  * path, so this test skips on win32.
@@ -32,6 +36,9 @@ if (process.platform === 'win32') {
 
 const PAYLOAD = Buffer.from('SeeleLink mock upgrade zip payload (not a real zip)\n'.repeat(64));
 const PAYLOAD_SHA = crypto.createHash('sha256').update(PAYLOAD).digest('hex');
+const PART1 = PAYLOAD.subarray(0, Math.floor(PAYLOAD.length / 2));
+const PART2 = PAYLOAD.subarray(PART1.length);
+const sha256 = (buf) => crypto.createHash('sha256').update(buf).digest('hex');
 const TEST_VERSION = '9.9.9';
 
 let mode = 'valid';
@@ -56,6 +63,30 @@ function manifestJson() {
   if (mode !== 'missing-sha') {
     asset.sha256 = mode === 'mismatch' ? '0'.repeat(64) : PAYLOAD_SHA;
   }
+  let urls = null;
+  let parts = null;
+  if (mode === 'multi-mirror-404') {
+    urls = [`http://127.0.0.1:${port}/missing.zip`, `http://127.0.0.1:${port}/asset.zip`];
+  } else if (mode === 'all-mirrors-fail') {
+    urls = [`http://127.0.0.1:${port}/missing-a.zip`, `http://127.0.0.1:${port}/missing-b.zip`];
+  } else if (mode === 'parts') {
+    urls = [`http://127.0.0.1:${port}/missing.zip`, `http://127.0.0.1:${port}/asset.zip`];
+    parts = [
+      {
+        name: 'mock.zip.part1',
+        size: PART1.length,
+        sha256: sha256(PART1),
+        urls: [`http://127.0.0.1:${port}/missing-part1`, `http://127.0.0.1:${port}/part1`],
+      },
+      {
+        name: 'mock.zip.part2',
+        size: PART2.length,
+        sha256: sha256(PART2),
+        urls: [`http://127.0.0.1:${port}/bad-part2`, `http://127.0.0.1:${port}/part2`],
+      },
+    ];
+  }
+  if (urls) asset.url = urls[0];
   return JSON.stringify({
     schema: 1,
     app: 'SeeleLink',
@@ -64,8 +95,10 @@ function manifestJson() {
     publishedAt: new Date().toISOString(),
     signing,
     url: asset.url,
+    urls: urls || undefined,
     sha256: asset.sha256,
     size: asset.size,
+    parts: parts || undefined,
   });
 }
 
@@ -80,6 +113,22 @@ function startServer() {
       if (req.url === '/asset.zip') {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': PAYLOAD.length });
         res.end(PAYLOAD);
+        return;
+      }
+      if (req.url === '/part1') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': PART1.length });
+        res.end(PART1);
+        return;
+      }
+      if (req.url === '/part2') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': PART2.length });
+        res.end(PART2);
+        return;
+      }
+      if (req.url === '/bad-part2') {
+        const bad = Buffer.alloc(PART2.length, 0x58);
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bad.length });
+        res.end(bad);
         return;
       }
       res.writeHead(404);
@@ -154,6 +203,44 @@ app.whenReady().then(async () => {
     assert(c5.status === 'available', 'mismatch release reported available', failures);
     const d5 = await u5.download();
     assert(d5.status === 'error' && /SHA-256/.test(d5.error || ''), 'sha256 mismatch is rejected', failures);
+
+    // 7) manifest multi-source failover: first source 404 -> second source works
+    mode = 'valid';
+    const savedManifestUrl = process.env.SEELELINK_UPDATE_MANIFEST_URL;
+    process.env.SEELELINK_UPDATE_MANIFEST_URL = [
+      `http://127.0.0.1:${port}/missing-manifest.json`,
+      `http://127.0.0.1:${port}/update-manifest.json`,
+    ].join(',');
+    const u6 = makeUpdater();
+    const c6 = await u6.check();
+    assert(c6.status === 'available' && c6.latestVersion === TEST_VERSION,
+      'manifest source 404 falls through to next manifest source', failures);
+    process.env.SEELELINK_UPDATE_MANIFEST_URL = savedManifestUrl;
+
+    // 8) asset mirror failover: first mirror 404 -> second mirror works
+    mode = 'multi-mirror-404';
+    const u7 = makeUpdater();
+    const c7 = await u7.check();
+    assert(c7.status === 'available', 'multi-mirror manifest reported available', failures);
+    const d7 = await u7.download();
+    assert(d7.status === 'downloaded' && d7.progress === 100, 'asset mirror 404 falls through to next mirror', failures);
+
+    // 9) split parts: per-part mirror failover (404 / SHA-256 mismatch) + merge + whole hash
+    mode = 'parts';
+    const u8 = makeUpdater();
+    const c8 = await u8.check();
+    assert(c8.status === 'available', 'split-parts manifest reported available', failures);
+    const d8 = await u8.download();
+    assert(d8.status === 'downloaded' && d8.progress === 100, 'split parts download, merge and verify whole SHA-256', failures);
+
+    // 10) all asset mirrors fail -> Chinese error listing mirrors
+    mode = 'all-mirrors-fail';
+    const u9 = makeUpdater();
+    const c9 = await u9.check();
+    assert(c9.status === 'available', 'all-mirrors-fail manifest reported available', failures);
+    const d9 = await u9.download();
+    assert(d9.status === 'error' && /更新包下载失败（已尝试 2 个镜像）/.test(d9.error || ''),
+      'all asset mirrors failing returns Chinese error', failures);
 
     // 6) internal helper: findAppBundleFromExecPath on dev Electron binary
     const bundle = require('../electron/updater.cjs')._internal.findAppBundleFromExecPath(app.getPath('exe'));
