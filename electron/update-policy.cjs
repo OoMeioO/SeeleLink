@@ -11,10 +11,12 @@
  *   - SEELELINK_FORCE_UPDATE is honoured only in unpackaged development runs.
  *
  * macOS in-app OTA (manifest + zip):
- *   - A small JSON manifest (version, notes, signing info, per-arch zip URL +
- *     SHA-256) is fetched from the default Gitee raw manifest URL, or from a
- *     user-configured URL (https, or http on loopback/private LAN for
- *     self-hosted/intranet static directories).
+ *   - A small JSON manifest (version, notes, signing info, per-platform zip
+ *     URLs + SHA-256) is fetched from the default 106/177 intranet static
+ *     services, then Gitee raw main (manifest + SHA256SUMS only; Gitee Release
+ *     never hosts packages), then optionally GitHub Release as a last resort,
+ *     or from a user-configured URL (https, or http on loopback/private LAN
+ *     for self-hosted/intranet static directories).
  *   - The manifest's signing block and the extracted app's code signature must
  *     both match the pinned local signing identity (bundle id + certificate
  *     SHA-1 + designated requirement). Ad-hoc packages are rejected.
@@ -32,11 +34,12 @@ const ALLOWED_RELEASE_HOSTS = new Set([
 ]);
 const MAX_ASSET_BYTES = 2 * 1024 * 1024 * 1024;
 
-// Default macOS OTA manifest sources (no auth). Order:
+// Default OTA manifest sources (no auth). Order:
 //   1. 106 intranet mirror (primary, fast, unlimited traffic)
 //   2. 177 intranet mirror (secondary)
-//   3. Gitee raw main (public fallback; reachable from mainland China)
-//   4. GitHub Release (last-resort fallback)
+//   3. Gitee raw main (public manifest + SHA256SUMS fallback; no package
+//      attachments on Gitee Release — packages stay on 106/177)
+//   4. GitHub Release (optional last-resort fallback)
 // Unreachable intranet hosts fail fast (see mirrorTimeoutMs) so off-LAN
 // clients fall through to Gitee quickly.
 const DEFAULT_MANIFEST_URLS = Object.freeze([
@@ -45,6 +48,13 @@ const DEFAULT_MANIFEST_URLS = Object.freeze([
   'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
   'https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json',
 ]);
+
+// Reserved platform keys for the three-platform release layout (macOS built
+// locally, Linux on 106, Windows by Bronya on the LAN). A manifest may carry
+// real assets for some keys and placeholder entries for the rest; the updater
+// only ever selects the key matching the current platform/arch and ignores the
+// other platforms.
+const SUPPORTED_PLATFORMS = Object.freeze(['darwin-arm64', 'linux-x64', 'win32-x64']);
 
 // Default mirror timeouts: intranet hosts fail fast when off-LAN; public
 // sources get a normal connect timeout.
@@ -267,18 +277,40 @@ function normalizeSigning(signing, expected = PINNED_SIGNING) {
   };
 }
 
+function isPlaceholderAsset(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  if (raw.placeholder === true) return true;
+  const status = typeof raw.status === 'string' ? raw.status.trim().toLowerCase() : '';
+  return status === 'placeholder';
+}
+
+/**
+ * Pick the asset for the current platform/arch.
+ *
+ * Multi-platform manifests use an `assets` object keyed by `platform-arch`
+ * (e.g. `darwin-arm64`, `linux-x64`, `win32-x64`). Non-current platform keys
+ * are ignored. When `assets` is present but has no entry for the current
+ * platform, we throw instead of falling back to the flattened top-level asset
+ * (which belongs to another platform). The flattened top-level fields are only
+ * used as a legacy fallback for manifests without an `assets` map.
+ */
 function pickManifestAsset(manifest, { platform, arch }) {
+  const key = `${platform}-${arch}`;
   const assets = manifest.assets;
   let raw = null;
+  let hasAssetsMap = false;
   if (assets && typeof assets === 'object' && !Array.isArray(assets)) {
-    raw = assets[`${platform}-${arch}`] || assets[arch] || null;
+    hasAssetsMap = Object.keys(assets).length > 0;
+    if (Object.prototype.hasOwnProperty.call(assets, key)) raw = assets[key];
+    else if (Object.prototype.hasOwnProperty.call(assets, arch)) raw = assets[arch];
   } else if (Array.isArray(assets)) {
+    hasAssetsMap = assets.length > 0;
     raw = assets.find((a) => a && a.platform === platform && a.arch === arch)
       || assets.find((a) => a && !a.platform && a.arch === arch)
-      || (assets.length === 1 ? assets[0] : null)
+      || (assets.length === 1 && assets[0] && !assets[0].platform ? assets[0] : null)
       || null;
   }
-  if (!raw && manifest.url) {
+  if (!raw && !hasAssetsMap && manifest.url) {
     raw = {
       name: manifest.name,
       url: manifest.url,
@@ -289,8 +321,12 @@ function pickManifestAsset(manifest, { platform, arch }) {
       parts: manifest.parts,
     };
   }
-  if (!raw || typeof raw !== 'object') {
-    throw new Error(`更新清单没有适用于 ${platform}-${arch} 的安装包`);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`更新清单没有适用于 ${key} 的安装包`);
+  }
+  if (isPlaceholderAsset(raw)) {
+    const note = typeof raw.note === 'string' && raw.note.trim() ? `（${raw.note.trim()}）` : '';
+    throw new Error(`更新清单中 ${key} 安装包为占位/外部交付，当前版本暂无可用安装包${note}`);
   }
   return raw;
 }
@@ -590,6 +626,7 @@ module.exports = {
   DEFAULT_API_BASE,
   ALLOWED_RELEASE_HOSTS,
   DEFAULT_MANIFEST_URLS,
+  SUPPORTED_PLATFORMS,
   DEFAULT_PRIVATE_TIMEOUT_MS,
   DEFAULT_PUBLIC_TIMEOUT_MS,
   PINNED_SIGNING,
@@ -608,6 +645,8 @@ module.exports = {
   isNewerVersion,
   isDowngradeVersion,
   normalizeSigning,
+  isPlaceholderAsset,
+  pickManifestAsset,
   resolveAssetUrl,
   collectAssetUrls,
   normalizeAssetParts,

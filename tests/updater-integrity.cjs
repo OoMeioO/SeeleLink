@@ -16,6 +16,10 @@
  *   8. multi-mirror asset failover (404 -> next mirror);
  *   9. split parts (part1 mirror 404, part2 mirror hash mismatch) merge and
  *      verify whole-package SHA-256; all mirrors failing yields Chinese error.
+ *  10. multi-platform assets map (darwin-arm64 / linux-x64 / win32-x64):
+ *      updater picks only the current platform, ignores other platforms and
+ *      placeholders, rejects a placeholder current platform, and never falls
+ *      back to another platform's top-level asset.
  *
  * Windows uses electron-updater/latest.yml instead of the macOS manifest OTA
  * path, so this test skips on win32.
@@ -87,7 +91,7 @@ function manifestJson() {
     ];
   }
   if (urls) asset.url = urls[0];
-  return JSON.stringify({
+  const manifest = {
     schema: 1,
     app: 'SeeleLink',
     version,
@@ -99,7 +103,40 @@ function manifestJson() {
     sha256: asset.sha256,
     size: asset.size,
     parts: parts || undefined,
-  });
+  };
+  const currentKey = `darwin-${process.arch}`;
+  const otherRealAsset = {
+    name: `SeeleLink-${version}-linux-x64-upgrade.zip`,
+    url: `http://127.0.0.1:${port}/asset.zip`,
+    urls: [`http://127.0.0.1:${port}/asset.zip`],
+    sha256: PAYLOAD_SHA,
+    size: PAYLOAD.length,
+  };
+  if (mode === 'multi-platform') {
+    manifest.assets = {
+      [currentKey]: {
+        name: asset.name,
+        url: asset.url,
+        urls: urls || [asset.url],
+        sha256: asset.sha256,
+        size: asset.size,
+      },
+      'linux-x64': { status: 'placeholder', delivery: 'external', note: 'Linux 预留' },
+      'win32-x64': { status: 'placeholder', delivery: 'external', note: 'Windows 预留' },
+    };
+  } else if (mode === 'missing-platform') {
+    // Top-level asset is valid, but the assets map has no current-platform key:
+    // updater must reject instead of installing another platform's package.
+    manifest.assets = {
+      'linux-x64': otherRealAsset,
+    };
+  } else if (mode === 'placeholder-platform') {
+    manifest.assets = {
+      [currentKey]: { status: 'placeholder', delivery: 'external', note: '当前平台预留' },
+      'linux-x64': otherRealAsset,
+    };
+  }
+  return JSON.stringify(manifest);
 }
 
 function startServer() {
@@ -245,6 +282,30 @@ app.whenReady().then(async () => {
     // 6) internal helper: findAppBundleFromExecPath on dev Electron binary
     const bundle = require('../electron/updater.cjs')._internal.findAppBundleFromExecPath(app.getPath('exe'));
     assert(/\.app$/.test(bundle), 'findAppBundleFromExecPath resolves .app bundle', failures);
+
+    // 11) multi-platform manifest: current platform selected, other platforms/placeholders ignored
+    mode = 'multi-platform';
+    const u10 = makeUpdater();
+    const c10 = await u10.check();
+    assert(c10.status === 'available' && c10.latestVersion === TEST_VERSION && c10.asset && /upgrade\.zip$/.test(c10.asset.name),
+      'multi-platform manifest selects current platform and ignores other platforms', failures);
+    const d10 = await u10.download();
+    assert(d10.status === 'downloaded' && d10.progress === 100,
+      'multi-platform manifest downloads current platform asset', failures);
+
+    // 12) assets map without current platform -> rejected (no wrong-platform fallback)
+    mode = 'missing-platform';
+    const u11 = makeUpdater();
+    const c11 = await u11.check();
+    assert(c11.status === 'error' && /没有适用于/.test(c11.error || ''),
+      'manifest missing current platform key is rejected without top-level fallback', failures);
+
+    // 13) placeholder current platform -> clear Chinese error
+    mode = 'placeholder-platform';
+    const u12 = makeUpdater();
+    const c12 = await u12.check();
+    assert(c12.status === 'error' && /占位\/外部交付/.test(c12.error || ''),
+      'placeholder current platform is rejected with Chinese error', failures);
   } catch (e) {
     failures.push('EXCEPTION: ' + (e && e.stack ? e.stack : e));
     console.log('[FAIL] EXCEPTION', e && e.stack ? e.stack : e);

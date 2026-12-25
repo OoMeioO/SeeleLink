@@ -154,6 +154,14 @@ describe('update-policy: manifest source config', () => {
       'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
       'https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json',
     ]);
+    // Owner decision: first three sources must be 106 -> 177 -> Gitee raw;
+    // Gitee only serves manifest/checksum, never Release package bodies.
+    expect(cfg.manifestUrls.slice(0, 3)).toEqual([
+      'http://10.18.224.106:8088/update-manifest.json',
+      'http://10.18.224.177:8088/update-manifest.json',
+      'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
+    ]);
+    expect(cfg.manifestUrls.some((u: string) => /gitee\.com.*releases\/download/.test(u))).toBe(false);
     expect(policy.mirrorTimeoutMs(cfg.manifestUrls[0])).toBe(3000);
     expect(policy.mirrorTimeoutMs(cfg.manifestUrls[2])).toBe(15000);
   });
@@ -209,12 +217,13 @@ describe('update-policy: manifest source config', () => {
     const mirrors = [
       'http://10.18.224.106:8088/a.zip',
       'http://10.18.224.177:8088/a.zip',
-      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/a.zip',
     ];
     expect(policy.orderMirrors(mirrors, 'http://10.18.224.177:8088/update-manifest.json')[0])
       .toBe('http://10.18.224.177:8088/a.zip');
     expect(policy.orderMirrors(mirrors, 'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json')[0])
-      .toBe('https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/a.zip');
+      .toBe('http://10.18.224.106:8088/a.zip');
+    expect(policy.orderMirrors(mirrors, 'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json'))
+      .toEqual(mirrors);
     expect(policy.orderMirrors(mirrors, 'https://example.com/m.json')).toEqual(mirrors);
   });
 });
@@ -316,7 +325,7 @@ describe('update-policy: manifest validation', () => {
     const m = baseManifest();
     (m as any).urls = [
       'http://10.18.224.177:8088/a.zip',
-      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/a.zip',
+      'http://10.18.224.106:8088/a.zip',
     ];
     const out = policy.validateManifest(m, {
       manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
@@ -326,7 +335,7 @@ describe('update-policy: manifest validation', () => {
     expect(out.asset.urls).toEqual([
       'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
       'http://10.18.224.177:8088/a.zip',
-      'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/a.zip',
+      'http://10.18.224.106:8088/a.zip',
     ]);
     const badMirror = baseManifest();
     (badMirror as any).urls = ['http://updates.example/a.zip'];
@@ -343,7 +352,7 @@ describe('update-policy: manifest validation', () => {
     (m as any).size = 300;
     (m as any).parts = [
       { name: 'pkg.zip.part1', size: 200, sha256: shaA, urls: ['http://10.18.224.106:8088/pkg.zip.part1', 'http://10.18.224.177:8088/pkg.zip.part1'] },
-      { name: 'pkg.zip.part2', size: 100, sha256: shaB, url: 'https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/pkg.zip.part2' },
+      { name: 'pkg.zip.part2', size: 100, sha256: shaB, url: 'http://10.18.224.177:8088/pkg.zip.part2' },
     ];
     const out = policy.validateManifest(m, {
       manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
@@ -354,7 +363,7 @@ describe('update-policy: manifest validation', () => {
       'http://10.18.224.106:8088/pkg.zip.part1',
       'http://10.18.224.177:8088/pkg.zip.part1',
     ]);
-    expect(out.asset.parts![1].url).toBe('https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.2.0/pkg.zip.part2');
+    expect(out.asset.parts![1].url).toBe('http://10.18.224.177:8088/pkg.zip.part2');
     expect(out.asset.parts![0].sha256).toBe(shaA);
 
     const sumMismatch = baseManifest();
@@ -379,6 +388,139 @@ describe('update-policy: manifest validation', () => {
       { name: 'p1', size: 100, sha256: shaB, url: 'https://x.example/p1b' },
     ];
     expect(() => policy.validateManifest(dup, { manifestUrl: 'https://x.example/m.json' })).toThrow(/重复/);
+  });
+});
+
+describe('update-policy: multi-platform assets (three-platform reservation)', () => {
+  const sha = 'a'.repeat(64);
+  const linuxSha = 'b'.repeat(64);
+  const signing = {
+    bundleId: policy.PINNED_SIGNING.bundleId,
+    identityName: policy.PINNED_SIGNING.identityName,
+    authority: policy.PINNED_SIGNING.authority,
+    certificateSha1: policy.PINNED_SIGNING.certificateSha1,
+    designatedRequirement: policy.PINNED_SIGNING.designatedRequirement,
+  };
+  const base = () => ({
+    schema: 1,
+    app: 'SeeleLink',
+    version: '0.2.0',
+    notes: 'multi-platform',
+    publishedAt: '2026-12-25T00:00:00.000Z',
+    signing,
+    url: 'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+    urls: [
+      'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+      'http://10.18.224.177:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+    ],
+    sha256: sha,
+    size: 1234,
+    assets: {
+      'darwin-arm64': {
+        name: 'SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+        url: 'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+        urls: [
+          'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+          'http://10.18.224.177:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+        ],
+        sha256: sha,
+        size: 1234,
+      },
+      'linux-x64': { status: 'placeholder', delivery: 'external', note: 'Linux 预留' },
+      'win32-x64': { status: 'placeholder', delivery: 'external', note: 'Windows 预留' },
+    },
+  });
+
+  it('exposes the three reserved platform keys', () => {
+    expect(policy.SUPPORTED_PLATFORMS).toEqual(['darwin-arm64', 'linux-x64', 'win32-x64']);
+  });
+
+  it('selects only the current platform and ignores other platforms/placeholders', () => {
+    const m = base();
+    const out = policy.validateManifest(m, {
+      manifestUrl: 'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
+      platform: 'darwin',
+      arch: 'arm64',
+      allowInsecureAssetHttp: true,
+    });
+    expect(out.asset.name).toBe('SeeleLink-0.2.0-mac-arm64-upgrade.zip');
+    // Manifest came from Gitee; asset mirrors stay 106 -> 177 (no Gitee Release).
+    expect(out.asset.urls).toEqual([
+      'http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+      'http://10.18.224.177:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+    ]);
+    expect(policy.isPlaceholderAsset((m.assets as any)['win32-x64'])).toBe(true);
+    expect(policy.isPlaceholderAsset((m.assets as any)['darwin-arm64'])).toBe(false);
+  });
+
+  it('selects a real linux-x64 asset while ignoring mac/win entries', () => {
+    const m = base();
+    (m.assets as any)['linux-x64'] = {
+      name: 'SeeleLink-0.2.0-linux-x64-upgrade.zip',
+      urls: [
+        'http://10.18.224.106:8088/SeeleLink-0.2.0-linux-x64-upgrade.zip',
+        'http://10.18.224.177:8088/SeeleLink-0.2.0-linux-x64-upgrade.zip',
+      ],
+      sha256: linuxSha,
+      size: 4321,
+    };
+    const out = policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      platform: 'linux',
+      arch: 'x64',
+      allowInsecureAssetHttp: true,
+    });
+    expect(out.asset.name).toBe('SeeleLink-0.2.0-linux-x64-upgrade.zip');
+    expect(out.asset.sha256).toBe(linuxSha);
+    expect(out.asset.size).toBe(4321);
+  });
+
+  it('rejects a placeholder current platform with a clear Chinese error', () => {
+    const m = base();
+    expect(() => policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      platform: 'win32',
+      arch: 'x64',
+      allowInsecureAssetHttp: true,
+    })).toThrow(/占位\/外部交付/);
+    expect(() => policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      platform: 'linux',
+      arch: 'x64',
+      allowInsecureAssetHttp: true,
+    })).toThrow(/linux-x64/);
+  });
+
+  it('does not fall back to another platform when assets map lacks the current key', () => {
+    const m = base();
+    delete (m.assets as any)['darwin-arm64'];
+    expect(() => policy.validateManifest(m, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      platform: 'darwin',
+      arch: 'arm64',
+      allowInsecureAssetHttp: true,
+    })).toThrow(/没有适用于 darwin-arm64 的安装包/);
+  });
+
+  it('keeps legacy top-level fallback only when no assets map is present', () => {
+    const legacy = {
+      schema: 1,
+      app: 'SeeleLink',
+      version: '0.2.0',
+      notes: '',
+      publishedAt: '2026-12-25T00:00:00.000Z',
+      signing,
+      url: 'SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+      sha256: sha,
+      size: 1234,
+    };
+    const out = policy.validateManifest(legacy as any, {
+      manifestUrl: 'http://10.18.224.106:8088/update-manifest.json',
+      platform: 'darwin',
+      arch: 'arm64',
+      allowInsecureAssetHttp: true,
+    });
+    expect(out.asset.url).toBe('http://10.18.224.106:8088/SeeleLink-0.2.0-mac-arm64-upgrade.zip');
   });
 });
 

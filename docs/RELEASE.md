@@ -10,7 +10,7 @@
 | macOS | `SeeleLink-<version>-mac-<arch>.dmg` | 可选的手动分发格式 |
 | Linux | `SeeleLink-<version>-<arch>.AppImage` | Linux 分发（未签名） |
 
-配套清单：Windows 的 `latest.yml` 由 electron-builder 生成并随 Release 上传；每个平台构建后生成 `SHA256SUMS.txt`；Release 同时上传 `SeeleLink-<tag>-sbom.cdx.json`（CycloneDX 1.5 SBOM）。
+配套清单：Windows 的 `latest.yml` 由 electron-builder 生成并随 Release 上传；每个平台构建后生成 `SHA256SUMS.txt`；Release 同时上传 `SeeleLink-<tag>-sbom.cdx.json`（CycloneDX 1.5 SBOM）。应用内 OTA 的 Gitee 仓库根另有 `update-manifest.json` + `SHA256SUMS`（清单与校验，不含包体，见下文「应用内 OTA 升级」）。
 
 ## 图标
 
@@ -191,6 +191,10 @@ npm run mac:upgrade -- release/SeeleLink-<version>-mac-<arch>-upgrade.zip
 
 macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现在直接走 OTA 流程：点「检查更新」→ 显示当前版本、最新版本、更新说明、安装包大小与签名信息 → 点「立即升级」后自动下载、校验 SHA-256 与固定代码签名、解压到 `/Applications` 同卷暂存目录、原子替换 `SeeleLink.app`（保留旧版备份，失败自动回滚）、自动重启到新版本。全程不修改 `~/.seelelink` 与钥匙串条目，密码/Token 继续可解密。
 
+- **最终分发方案（Owner 拍板 2026-12-25）**：
+  - **Gitee 只放清单与校验**：仓库根 `update-manifest.json` + `SHA256SUMS`（随 `main` 更新，Gitee raw 可直接读取），不占 Release 附件配额；Gitee Release 不传包体/分卷，也不再需要 `GITEE_TOKEN` 上传。
+  - **包体全部走 106 主源 + 177 镜像**：manifest 中资产 `urls` 只指向 `http://10.18.224.106:8088` 与 `http://10.18.224.177:8088`；两台主机各保留最近 **3 个版本**（当前版 + 前 2 版），更旧的包/分卷自动清理。
+  - **预留三平台**：`assets` 按平台键组织，预留 `darwin-arm64`、`linux-x64`、`win32-x64`（mac 本机构建、Linux 在 106 构建、Windows 由 Bronya 侧局域网构建后外部交付），同一版本号一套；未产出的平台写入占位/外部交付说明，更新器只选择当前平台键并忽略其它平台。
 - **更新清单**：`update-manifest.json`（JSON）包含：
   ```json
   {
@@ -206,41 +210,69 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
       "certificateSha1": "1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e",
       "designatedRequirement": "identifier \"com.seelelink.app\" and certificate leaf = H\"1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e\""
     },
-    "url": "SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+    "url": "http://10.18.224.106:8088/SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+    "urls": [
+      "http://10.18.224.106:8088/SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+      "http://10.18.224.177:8088/SeeleLink-0.1.0-mac-arm64-upgrade.zip"
+    ],
     "sha256": "<zip sha256>",
     "size": 123456,
     "asarSha256": "<app.asar sha256>",
     "assets": {
-      "darwin-arm64": { "name": "...", "url": "...", "sha256": "...", "size": 123456, "asarSha256": "..." }
+      "darwin-arm64": {
+        "name": "SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+        "url": "http://10.18.224.106:8088/SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+        "urls": ["http://10.18.224.106:8088/...", "http://10.18.224.177:8088/..."],
+        "sha256": "<zip sha256>",
+        "size": 123456,
+        "asarSha256": "<app.asar sha256>",
+        "parts": [
+          { "name": "...zip.part1", "size": 95000000, "sha256": "...", "url": "http://10.18.224.106:8088/...", "urls": ["http://10.18.224.106:8088/...", "http://10.18.224.177:8088/..."] }
+        ]
+      },
+      "linux-x64": { "status": "placeholder", "delivery": "external", "note": "Linux x64 安装包预留：..." },
+      "win32-x64": { "status": "placeholder", "delivery": "external", "note": "Windows x64 安装包预留：..." }
     }
   }
   ```
-  `assets` 按 `darwin-<arch>` 选择当前架构；也兼容顶层 `url`/`sha256` 单包写法。`npm run mac:build:upgrade` 会自动在输出目录生成 `update-manifest.json`。
+  `assets` 按 `platform-arch` 选择当前平台（`darwin-arm64` / `linux-x64` / `win32-x64`）；有 `assets` 但缺少当前平台键时会直接报错（不会回退到其它平台的顶层资产）；占位条目在非当前平台被忽略，当前平台命中占位时给出中文提示。顶层 `url`/`sha256` 仅作旧清单兼容。`npm run mac:build:upgrade` 会在输出目录生成中间清单，正式发布清单由 `publish:ota` 生成。
 - **更新源（多源 + 多镜像 + 分卷）**：默认按顺序尝试：
   1. `http://10.18.224.106:8088/update-manifest.json`（106 内网只读静态服务，主源）
   2. `http://10.18.224.177:8088/update-manifest.json`（177 内网镜像）
-  3. `https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json`（Gitee raw 公网回退）
-  4. `https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json`（GitHub Release 兜底）
+  3. `https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json`（Gitee raw 公网清单回退；Gitee 只提供清单与 `SHA256SUMS`）
+  4. `https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json`（GitHub Release 可选末位兜底）
 
   内网地址连接超时 3 秒、公网 15 秒；清单超时/HTTP 错误/校验失败会自动切到下一个源，全部失败时给出中文错误并列出每个源的失败原因。也可在设置页「更新源」填入自定义 URL（https，或本机回环/内网静态目录 http），或开发/受控环境用 `SEELELINK_UPDATE_MANIFEST_URL`（可用逗号分隔多个源）+ `SEELELINK_ALLOW_UPDATE_OVERRIDE=1` 覆盖。
-- **多镜像与分卷清单字段**：`assets["darwin-<arch>"]` 支持 `url`（主地址）+ `urls`（按顺序尝试的镜像数组）；若提供 `parts` 数组，则每卷含 `name`/`size`/`sha256`/`url`/`urls`，updater 逐卷下载（每卷内逐个镜像尝试，超时/404/大小或 SHA-256 不符自动切下一个）、校验后按序合并，再校验整包 `size` 与 `sha256`，任一步失败都会清理临时文件并给出中文错误。与 manifest 同源的镜像会被优先尝试。分卷 `size` 之和必须等于整包 `size`，否则清单校验直接拒绝。
-- **安全校验**：清单的 `signing` 必须匹配内置固定签名身份（bundle id + 证书 SHA-1 + authority + DR）；下载后校验大小与 SHA-256；解压后校验 `codesign --verify --deep --strict`、Identifier、非 ad-hoc、Authority、DR、Info.plist 版本与清单一致、可选 app.asar SHA-256 一致；版本低于当前版本直接拒绝降级。任一失败都会给出中文错误提示并保留旧版。
-- **Gitee 容量与分卷**：Gitee 社区版 Release 附件单文件 ≤100MB、单仓库附件总量 ≤1GB。当前 Electron macOS 升级包约 135MB（即使 `zip -9` 重压缩 / 裁剪 locale 后仍 >100MB：Electron Framework + resources.pak + icudtl 压缩后已 >100MB），因此必须分卷：每卷 ≤95MB（默认 95,000,000 字节），v0.1.0 分为 2 卷。按 135.45MB/版计算，Gitee 1GB 附件总量约可放 **7 个完整版本**（8 版超限）。建议 Gitee 仅保留最近 2–3 个版本作为公网回退源，旧版附件及时清理；106/177 内网静态服务为主源，不占 Gitee 配额。
+- **多镜像与分卷清单字段**：每个 `assets["<platform>-<arch>"]` 支持 `url`（主地址）+ `urls`（按顺序尝试的镜像数组，仅 106/177）；若提供 `parts` 数组，则每卷含 `name`/`size`/`sha256`/`url`/`urls`，updater 逐卷下载（每卷内逐个镜像尝试，超时/404/大小或 SHA-256 不符自动切下一个）、校验后按序合并，再校验整包 `size` 与 `sha256`，任一步失败都会清理临时文件并给出中文错误。与 manifest 同源的镜像会被优先尝试（从 Gitee 清单进入时仍按 106→177 顺序）。分卷 `size` 之和必须等于整包 `size`，否则清单校验直接拒绝。分卷为兼容保留（106/177 不需要分卷，整包直传；其它回退场景可用）。
+- **安全校验**：清单的 `signing` 必须匹配内置固定签名身份（bundle id + 证书 SHA-1 + authority + DR）；下载后校验大小与 SHA-256；解压后校验 `codesign --verify --deep --strict`、Identifier、非 ad-hoc、Authority、DR、Info.plist 版本与清单一致、可选 app.asar SHA-256 一致；版本低于当前版本直接拒绝降级。任一失败都会给出中文错误提示并保留旧版。`SHA256SUMS` 用于发布/运维校验（`sha256sum -c` / `shasum -a 256 -c`），安全校验仍以 manifest 内 SHA-256、固定签名与 DR、asar 哈希为准。
+- **106/177 保留策略（最近 3 版）**：每台主机只保留最近 3 个版本（当前版 + 前 2 版）的包体/分卷；清单始终只指向最新版；清理时绝不删除当前清单引用的资产，也不动 `update-manifest.json`、`SHA256SUMS` 与服务脚本。`publish:ota` 同步后自动清理（可用 `--keep-versions <n>` 调整，`--no-prune` 关闭）；单独清理命令：
+  ```bash
+  # 按仓库根当前清单清理 106/177 旧版本（保留最近 3 版 + 清单引用资产；可加 --dry-run 先预览）
+  npm run publish:ota -- --prune-only --keep-versions 3
+  # 手动查看/清理（示例：仅删除非当前清单引用的旧版本文件前先核对）
+  ssh amax-106 'ls -1 ~/seelelink-ota'
+  ```
 - **发布一次更新（一键脚本）**：
 
   ```bash
   # 1) 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json）
   npm run mac:build:upgrade -- --notes "更新说明"
-  # 2) 生成清单/分卷 → 同步 106/177（原子替换，清单最后上传）→ 可选上传 Gitee Release
-  npm run publish:ota -- --notes "更新说明" --gitee-upload
-  # 无 Gitee token 时脚本会给出清晰提示并跳过上传；也可手动上传分卷：
-  #   release/SeeleLink-<version>-mac-<arch>-upgrade.zip.part1
-  #   release/SeeleLink-<version>-mac-<arch>-upgrade.zip.part2
-  # 3) 提交并 push 到 Gitee main，更新 Gitee raw 回退清单
+  # 2) 生成清单/分卷/SHA256SUMS → 同步 106/177（原子替换：资产 → 清单 → SHA256SUMS）→ 清理超过 3 版的旧资产
+  npm run publish:ota -- --notes "更新说明"
+  # 3) 提交并 push 到 Gitee main，更新 Gitee raw 的 update-manifest.json + SHA256SUMS（无需 GITEE_TOKEN）
+  git add update-manifest.json SHA256SUMS && git commit -m "release: update OTA manifest + SHA256SUMS" && git push origin main
   ```
 
-  `scripts/publish-ota.cjs` 只从环境变量 `GITEE_TOKEN` 读取 token（不打印、不落盘，需仓库写权限）；默认同步主机 `amax-106,dev-177`、远端目录 `~/seelelink-ota`（普通账号 HOME 下），并更新仓库根 `update-manifest.json`。当前仓库根目录的 `update-manifest.json` 为 v0.1.0 多源/分卷清单。
-- **106/177 自建只读静态服务**：普通账号在 `~/seelelink-ota/` 放 `update-manifest.json`、升级 zip 与分卷；`scripts/ota-static-server.py`（Python 3.6+，GET/HEAD、禁用目录列表、无鉴权/无上传）监听 `0.0.0.0:8088`。启动命令：
+  多平台发布（同一版本号一套，预留三平台）：
+  ```bash
+  # 可一次传多个平台包（meta 默认 <zip>.meta.json）；未产出的平台自动写占位/外部交付说明
+  npm run publish:ota -- --package darwin-arm64=release/SeeleLink-0.1.0-mac-arm64-upgrade.zip \
+                        --package linux-x64=release/SeeleLink-0.1.0-linux-x64-upgrade.zip
+  # 也可用 --platform 过滤/指定平台键，例如单包覆盖：--zip <zip> --platform linux-x64
+  ```
+
+  `scripts/publish-ota.cjs` 不再包含 Gitee Release 上传逻辑、不读取 `GITEE_TOKEN`；默认同步主机 `amax-106,dev-177`、远端目录 `~/seelelink-ota`（普通账号 HOME 下），更新仓库根 `update-manifest.json` 与 `SHA256SUMS`。当前仓库根目录的 `update-manifest.json` + `SHA256SUMS` 为 v0.1.0 三平台预留清单与校验。
+- **106/177 自建只读静态服务**：普通账号在 `~/seelelink-ota/` 放 `update-manifest.json`、`SHA256SUMS`、升级 zip 与分卷；`scripts/ota-static-server.py`（Python 3.6+，GET/HEAD、禁用目录列表、无鉴权/无上传）监听 `0.0.0.0:8088`。启动命令：
 
   ```bash
   cd ~/seelelink-ota && setsid nohup /usr/bin/python3 ota-static-server.py 8088 >> server.log 2>&1 < /dev/null &
@@ -248,7 +280,7 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
   ```
 
   访问地址：`http://10.18.224.106:8088/update-manifest.json`、`http://10.18.224.177:8088/update-manifest.json`。
-- **验证**：单测 `tests/unit/updatePolicy.test.ts`、`tests/unit/otaSource.test.ts`；Electron 动态校验 `npm run test:updater`（`tests/updater-integrity.cjs`）；应用内 OTA 端到端 `tests/electron/ota-upgrade.e2e.cjs`（旧版 App 内点击升级 → 新版自动重启 → 隔离钥匙串假密码仍可解密，需先用 `macos-build-upgrade.sh` 构建 0.1.0 与 0.1.1 两个测试包，详见脚本头注释）。
+- **验证**：单测 `tests/unit/updatePolicy.test.ts`（默认源顺序 106→177→Gitee、三平台 assets 选择/占位/缺平台拒绝）、`tests/unit/otaSource.test.ts`（多源/镜像/分卷回退）、`tests/unit/publishOta.test.ts`（清单三平台结构、106/177-only URL、SHA256SUMS、3 版保留清理计划、CLI）；Electron 动态校验 `npm run test:updater`（`tests/updater-integrity.cjs`）；应用内 OTA 端到端 `tests/electron/ota-upgrade.e2e.cjs`（旧版 App 内点击升级 → 新版自动重启 → 隔离钥匙串假密码仍可解密，需先用 `macos-build-upgrade.sh` 构建 0.1.0 与 0.1.1 两个测试包，详见脚本头注释）。
 
 ## 更新机制
 
