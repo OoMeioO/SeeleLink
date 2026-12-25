@@ -118,6 +118,10 @@
       "category": "public.app-category.developer-tools",
       "extendInfo": {
         "NSLocalNetworkUsageDescription": "SeeleLink 需要访问局域网来发现 Android 设备、提供 Web UI / WebBridge 服务。",
+        "NSBonjourServices": [
+          "_adb-tls-connect._tcp",
+          "_adb-tls-pairing._tcp"
+        ],
         "NSScreenCaptureUsageDescription": "SeeleLink 需要屏幕录制权限来截取窗口画面。",
         "NSAppleEventsUsageDescription": "SeeleLink 需要自动化权限来发送鼠标/键盘事件。",
         "NSAccessibilityUsageDescription": "SeeleLink 需要辅助功能权限来控制窗口。"

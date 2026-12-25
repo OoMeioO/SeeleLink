@@ -47,6 +47,7 @@ import {
 } from '../connectionFormat';
 import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
+import { useAndroidAutoScan } from './useAndroidAutoScan';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
   terminal: Terminal,
@@ -254,7 +255,10 @@ export function LibrarySidebar({
   const androidScanning = useAndroidStore(s => s.scanning || s.refreshingDevices || s.lanScanning);
   const androidLanScanning = useAndroidStore(s => s.lanScanning);
   const androidError = useAndroidStore(s => s.error);
-  const androidScan = useAndroidStore(s => s.scanDevices);
+  const androidDiscoveryNote = useAndroidStore(s => s.discoveryNote);
+  const androidAutoScan = useAndroidStore(s => s.autoScan);
+  const toggleAndroidAutoScan = useAndroidStore(s => s.toggleAutoScan);
+  const androidRefreshDevices = useAndroidStore(s => s.refreshDevices);
   const androidLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
   const androidManualIp = useAndroidStore(s => s.manualIp);
   const setAndroidManualIp = useAndroidStore(s => s.setManualIp);
@@ -285,6 +289,7 @@ export function LibrarySidebar({
   const domain = getDomain(selectedDomain);
   const domainDef: DomainDef = domain;
   const expanded = mode === 'expanded';
+  useAndroidAutoScan(expanded && !homeOverview && selectedDomain === 'android');
 
   const loadIrBoards = useCallback(async () => {
     try {
@@ -306,8 +311,8 @@ export function LibrarySidebar({
       if (!netConfigLoaded) void netLoadConfig();
       if (!netDiscoverLoaded && !netDiscovering) void netRunDiscover();
     } else if (selectedDomain === 'android') {
-      // adb devices list only (read-only); LAN scan stays an explicit button.
-      void androidScan(true);
+      // 进入 Android 域先刷新 adb 列表 + 局域网/mDNS 发现;自动扫描继续在面板打开时轮询。
+      void androidRefreshDevices(true);
     } else if (selectedDomain === 'ir') {
       onRefreshIr();
       void loadIrBoards();
@@ -822,7 +827,16 @@ export function LibrarySidebar({
             <button type="button" data-testid="android-open-page" onClick={onOpenAndroidPage} style={{ ...miniBtnStyle, border: 'none', background: 'transparent', color: 'var(--primary, #7FA8FF)' }}>
               全部设备…
             </button>
+            <label title="自动扫描：无设备 5 秒 / 有设备 30 秒" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              <input data-testid="android-domain-autoscan" type="checkbox" checked={androidAutoScan} onChange={e => toggleAndroidAutoScan(e.target.checked)} style={{ margin: 0 }} />
+              自动扫描
+            </label>
           </div>
+          {androidDiscoveryNote && !androidError && (
+            <div data-testid="android-discovery-note" style={{ padding: '2px 12px 4px', fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={androidDiscoveryNote}>
+              {androidDiscoveryNote}
+            </div>
+          )}
           {androidError && (
             <div data-testid="domain-error-android" role="alert" style={{ ...panelErrorStyle, margin: '4px 12px 4px' }}>
               <span>{androidError}</span>
@@ -1233,7 +1247,7 @@ export function LibrarySidebar({
       onClick={() => {
         if (selectedDomain === 'serial') onRefreshSerial();
         else if (selectedDomain === 'tailnet') void netRunDiscover();
-        else if (selectedDomain === 'android') void androidScan();
+        else if (selectedDomain === 'android') void androidRefreshDevices();
         else if (selectedDomain === 'ir') { onRefreshIr(); void loadIrBoards(); }
         else if (selectedDomain === 'device') void deviceCtx.refreshDiscovery();
       }}

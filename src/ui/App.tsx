@@ -1739,7 +1739,7 @@ export default function App() {
   const scanAndroidFromPalette = useCallback(() => {
     goTool('android');
     setLibraryFilter('android');
-    void useAndroidStore.getState().scanDevices();
+    void useAndroidStore.getState().refreshDevices();
     showToast('正在扫描 Android 设备…');
   }, [goTool, showToast]);
 
