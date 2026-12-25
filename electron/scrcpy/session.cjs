@@ -504,6 +504,11 @@ class ScrcpySession extends EventEmitter {
     return { ok: true, fallback: true };
   }
 
+  /** 视频 socket 是否仍存活(看门狗用) */
+  isCaptureAlive() {
+    return !!(this.started && !this.stopping && this.videoSocket && !this.videoSocket.destroyed);
+  }
+
   async stop(options = {}) {
     if (this.stopping) return;
     this.stopping = true;
@@ -554,6 +559,8 @@ class ScrcpyManager {
     this.createSession = createSession || null;
     this.createFallbackSession = createFallbackSession || null;
     this.sessions = new Map();
+    // 每个设备当前会话的原始帧统计(看门狗用: 区分静态画面 vs 有原始帧但 UI 不更新)
+    this.health = new Map();
   }
 
   _attach(deviceId, session) {
@@ -562,10 +569,20 @@ class ScrcpyManager {
     // right before the screenrecord fallback succeeds.
     session._forwardEvents = false;
     this.sessions.set(deviceId, session);
+    this.health.set(deviceId, { rawFrames: 0, lastRawFrameAt: 0, attachedAt: Date.now() });
     session.on('event', (ev) => {
       // 会话已经停止/被替换时不再向外发
       if (this.sessions.get(deviceId) !== session) return;
-      if (session._forwardEvents !== false) this.onEvent(deviceId, ev);
+      if (session._forwardEvents !== false) {
+        if (ev.type === 'data') {
+          const h = this.health.get(deviceId);
+          if (h) {
+            h.rawFrames += 1;
+            h.lastRawFrameAt = Date.now();
+          }
+        }
+        this.onEvent(deviceId, ev);
+      }
       if (ev.type === 'error' || ev.type === 'closed') {
         // 旧会话被新会话替换后,它的 closed/error 不能把新会话从 map 里删掉
         if (this.sessions.get(deviceId) === session) this.sessions.delete(deviceId);
@@ -656,6 +673,7 @@ class ScrcpyManager {
     const session = this.sessions.get(deviceId);
     if (!session) return { ok: true };
     this.sessions.delete(deviceId);
+    this.health.delete(deviceId);
     await session.stop();
     return { ok: true };
   }
@@ -674,9 +692,21 @@ class ScrcpyManager {
 
   status(deviceId) {
     const session = this.sessions.get(deviceId);
-    return session && session.info
-      ? { ok: true, streaming: true, ...session.info, mode: session.info.mode || 'scrcpy' }
-      : { ok: true, streaming: false };
+    if (!session || !session.info) return { ok: true, streaming: false };
+    const h = this.health.get(deviceId) || { rawFrames: 0, lastRawFrameAt: 0 };
+    let captureAlive;
+    try {
+      captureAlive = typeof session.isCaptureAlive === 'function' ? session.isCaptureAlive() : undefined;
+    } catch (e) { captureAlive = false; }
+    return {
+      ok: true,
+      streaming: true,
+      ...session.info,
+      mode: session.info.mode || 'scrcpy',
+      rawFrames: h.rawFrames,
+      lastRawFrameAt: h.lastRawFrameAt,
+      captureAlive,
+    };
   }
 
   stopAll() {

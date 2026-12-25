@@ -42,12 +42,26 @@ export const ANDROID_STREAM_PRESETS: Record<AndroidStreamQuality, {
   high: { label: '高帧 1080p60', maxSize: 1920, maxFps: 60, videoBitRate: 8000000 },
 };
 
-function readStreamQuality(): AndroidStreamQuality {
+/** 默认画质: 0.1.6 起改为 1080p30 高清 (hd) */
+export const DEFAULT_STREAM_QUALITY: AndroidStreamQuality = 'hd';
+
+/**
+ * 解析持久化的画质选择:
+ * - 旧版本只在用户手动切换画质时才写入 `seelelink-android-quality`,
+ *   从未写过默认值, 所以「键不存在/值非法」= 用户从未手动改过 → 升级到新默认 hd;
+ * - 已存在合法值 = 用户手动选过 → 原样保留(包括显式选过的 smooth/high)。
+ */
+export function resolveStreamQuality(stored: string | null | undefined): AndroidStreamQuality {
+  if (stored === 'smooth' || stored === 'hd' || stored === 'high') return stored;
+  return DEFAULT_STREAM_QUALITY;
+}
+
+export function readStreamQuality(): AndroidStreamQuality {
   try {
-    const v = localStorage.getItem('seelelink-android-quality');
-    if (v === 'smooth' || v === 'hd' || v === 'high') return v;
-  } catch { /* ignore */ }
-  return 'smooth';
+    return resolveStreamQuality(localStorage.getItem('seelelink-android-quality'));
+  } catch {
+    return DEFAULT_STREAM_QUALITY;
+  }
 }
 
 export interface NetworkInterface {
@@ -234,19 +248,21 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
 
     streamStarts.add(tabId);
     const epoch = streamEpoch.get(tabId) || 0;
-    const quality = get().streamQuality || 'smooth';
-    const preset = ANDROID_STREAM_PRESETS[quality] || ANDROID_STREAM_PRESETS.smooth;
+    const quality = get().streamQuality || DEFAULT_STREAM_QUALITY;
+    const preset = ANDROID_STREAM_PRESETS[quality] || ANDROID_STREAM_PRESETS[DEFAULT_STREAM_QUALITY];
     try {
-      // 默认流畅 720p30/4Mbps;用户可在工具栏切到高清/高帧(旧版 1080p60/8Mbps)。
+      // 默认高清 1080p30/6Mbps;用户可在工具栏切到流畅 720p 或高帧 1080p60/8Mbps。
       // 若设备 MediaCodec 拒绝 scrcpy,主进程会自动回退 screenrecord 兼容推流。
       const r = await api.androidStreamStart(tab.deviceId, {
         maxSize: preset.maxSize,
         maxFps: preset.maxFps,
         videoBitRate: preset.videoBitRate,
       });
-      // 启动期间用户关了实时/切走/设备掉线:把刚起来的会话停掉,不要回写 streaming
+      // 启动期间用户关了实时/切走/切画质/设备掉线: 迟到的启动结果不能回写 streaming。
+      // 注意: 不能在这里再调 androidStreamStop —— 若期间已经发起了更新的 start,
+      // 这次迟到的 stop 会把新会话杀掉(画质切换偶发「投屏会话已被新的启动请求替换」)。
+      // 主进程 ScrcpyManager.start 已保证被替换/已停止的旧会话自行收尾。
       if ((streamEpoch.get(tabId) || 0) !== epoch) {
-        try { await api.androidStreamStop?.(tab.deviceId); } catch { /* ignore */ }
         return;
       }
       if (r.ok) {
@@ -284,6 +300,8 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
   async function stopStream(tabId: string) {
     // 代际 +1:让还在启动中的 startStream 结果失效
     streamEpoch.set(tabId, (streamEpoch.get(tabId) || 0) + 1);
+    // 显式停止后允许立即发起新的 start(如启动中切画质), 不被旧的去重锁挡住
+    streamStarts.delete(tabId);
     const tab = get().tabs.find(t => t.id === tabId);
     if (!tab) return;
     set(s => ({ tabs: s.tabs.map(t => (t.id === tabId ? { ...t, streaming: false } : t)) }));

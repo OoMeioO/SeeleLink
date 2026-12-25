@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import { useAndroidStore, ANDROID_STREAM_PRESETS } from '../store/androidStore';
 import type { AndroidStreamQuality } from '../store/androidStore';
+import { initialWatchdogState, stepStreamWatchdog } from '../store/androidStreamWatchdog';
+import type { StreamWatchdogState } from '../store/androidStreamWatchdog';
 import { QuickKeys } from './QuickKeys';
 import { AndroidVideo } from './AndroidVideo';
 
@@ -60,32 +62,52 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
   const [liveEnabled, setLiveEnabled] = useState(() => localStorage.getItem('seelelink-android-live') !== '0');
   useEffect(() => { localStorage.setItem('seelelink-android-live', liveEnabled ? '1' : '0'); }, [liveEnabled]);
 
-  // 投屏卡死看门狗:scrcpy 静止画面本来就会 0fps,但如果电视画面已经变化、
-  // 这里连续 8 秒还没有新帧,就给用户一个明确的"重试"入口,而不是一直黑着。
-  const [streamStalled, setStreamStalled] = useState(false);
-  const zeroFpsTicksRef = useRef(0);
+  // 投屏看门狗(画面变化检测): 这台电视 screenrecord 只在画面变化时出帧,
+  // 静态画面 0fps 属正常, 不能误报; 但采集进程死/断流/解码卡住(有原始帧但
+  // UI 不更新)要明确提示重试。状态机见 androidStreamWatchdog.ts。
+  const [watchdog, setWatchdog] = useState<StreamWatchdogState>(initialWatchdogState);
+  const streamStartedAtRef = useRef(0);
   // 切 tab / 重新起流时,先显示占位层;第一帧真正画到 canvas 后再淡入
   const [videoReady, setVideoReady] = useState(false);
   useEffect(() => { setVideoReady(false); }, [activeTabId, activeTab?.streaming]);
   useEffect(() => {
-    if (!activeTab?.streaming) {
-      zeroFpsTicksRef.current = 0;
-      setStreamStalled(false);
+    if (!activeTab?.streaming || activeTab.connected === false || activeTab.streamError) {
+      streamStartedAtRef.current = 0;
+      setWatchdog(initialWatchdogState());
       return;
     }
-    if ((activeTab.videoFps || 0) > 0) {
-      zeroFpsTicksRef.current = 0;
-      setStreamStalled(false);
-    } else {
-      zeroFpsTicksRef.current += 1;
-      if (zeroFpsTicksRef.current >= 8) setStreamStalled(true);
-    }
-  }, [activeTab?.streaming, activeTab?.videoFps]);
+    if (!streamStartedAtRef.current) streamStartedAtRef.current = Date.now();
+    const tabId = activeTab.id;
+    let cancelled = false;
+    const tick = async () => {
+      const tab = useAndroidStore.getState().tabs.find(t => t.id === tabId);
+      if (!tab || cancelled) return;
+      let st: any = null;
+      try {
+        st = await window.electronAPI?.androidStreamStatus?.(tab.deviceId);
+      } catch { /* ignore */ }
+      if (cancelled) return;
+      const latest = useAndroidStore.getState().tabs.find(t => t.id === tabId) || tab;
+      setWatchdog(prev => stepStreamWatchdog(prev, {
+        now: Date.now(),
+        streaming: !!latest.streaming,
+        connected: latest.connected !== false,
+        streamError: latest.streamError,
+        uiFps: latest.videoFps,
+        rawFrames: st && typeof st.rawFrames === 'number' ? st.rawFrames : undefined,
+        captureAlive: st && typeof st.captureAlive === 'boolean' ? st.captureAlive : undefined,
+      }));
+    };
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [activeTab?.id, activeTab?.streaming, activeTab?.connected, activeTab?.streamError]);
 
+  const streamStalled = watchdog.stalled;
   const retryStream = () => {
     if (!activeTab) return;
-    zeroFpsTicksRef.current = 0;
-    setStreamStalled(false);
+    streamStartedAtRef.current = 0;
+    setWatchdog(initialWatchdogState());
     stopStream(activeTab.id);
     setTimeout(() => startStream(activeTab.id), 150);
   };
@@ -351,6 +373,7 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <span style={{ fontSize: 11, color: colors.success }}>
                 {activeTab.videoWidth && activeTab.videoHeight ? `${activeTab.videoWidth}×${activeTab.videoHeight}` : ''}
                 {activeTab.videoFps ? ` · ${activeTab.videoFps}fps` : ''}
+                {!activeTab.videoFps && watchdog.phase === 'static' ? ' · 画面静止' : ''}
                 {activeTab.streamMode === 'screenrecord' ? ' · 兼容投屏' : ''}
               </span>
             )}
@@ -358,15 +381,18 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               <button
                 type="button"
                 data-testid="android-stream-retry"
+                data-stall-reason={watchdog.reason || 'unknown'}
                 onClick={retryStream}
-                title="如果电视画面已经变化但这里没更新，点此重试投屏；静态画面出现 0fps 属正常"
+                title={watchdog.reason === 'capture-dead'
+                  ? '投屏采集进程/连接已中断，点此重试'
+                  : '有视频帧但画面没有更新（解码卡住），点此重试；静态画面 0fps 属正常'}
                 style={{
                   padding: '3px 8px', fontSize: 11, borderRadius: 4, cursor: 'pointer',
                   background: colors.bgTertiary, color: colors.text,
                   border: `1px solid ${colors.border}`, display: 'inline-flex', alignItems: 'center', gap: 4,
                 }}
               >
-                <RefreshCw size={11} /> 画面无更新 · 重试
+                <RefreshCw size={11} /> {watchdog.reason === 'capture-dead' ? '投屏已中断 · 重试' : '画面无更新 · 重试'}
               </button>
             )}
             {activeTab.streamError && (
@@ -495,6 +521,11 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
                     <div style={{ marginTop: 8, fontSize: 12, opacity: 0.9 }}>
                       {activeTab.streaming ? '正在恢复画面…' : '正在启动投屏…'}
                     </div>
+                    {activeTab.streaming && activeTab.streamMode === 'screenrecord' && watchdog.phase === 'starting' && (
+                      <div style={{ marginTop: 4, fontSize: 11, opacity: 0.75 }}>
+                        电视画面静止时不会出帧，按方向键或操作遥控器后出帧
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

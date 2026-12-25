@@ -298,6 +298,12 @@ class ScreenRecordSession extends EventEmitter {
     return this.input.handle(msg);
   }
 
+  /** screenrecord 采集进程是否存活(重启间隙为 false, 看门狗连续确认才判中断) */
+  isCaptureAlive() {
+    const p = this.proc;
+    return !!(this.started && !this.stopping && p && p.exitCode === null && p.signalCode === null && !p.killed);
+  }
+
   async stop() {
     if (this.stopping) return;
     this.stopping = true;
