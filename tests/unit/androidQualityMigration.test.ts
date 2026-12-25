@@ -1,9 +1,9 @@
 /**
- * 默认画质迁移单测(0.1.6: 默认 1080p30 高清 hd)
+ * 默认画质迁移单测(0.1.7: 默认改回 720p30 流畅 smooth)
  *
  * - 旧版只在用户手动切换时才写 `seelelink-android-quality`;
- * - 升级后未手动改过(无键/非法值) → 新默认 hd(1920×1080/30fps/6M);
- * - 手动选过(smooth/hd/high) → 保留原值, 不被迁移覆盖。
+ * - 升级后未手动改过(无键/非法值) → 当前默认 smooth(1280×720/30fps/4M);
+ * - 手动选过(smooth/hd/high) → 保留原值, 不被迁移覆盖(包括 0.1.6 手动选过 hd/high 的用户)。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -18,26 +18,34 @@ function stubStorage(initial: Record<string, string> = {}) {
   return { data, storage };
 }
 
-describe('androidStore 默认画质 1080p30 与迁移', () => {
+describe('androidStore 默认画质 720p30 与迁移', () => {
   beforeEach(() => { vi.resetModules(); });
 
-  it('resolveStreamQuality: 缺省/非法 → hd; 显式选择保留', async () => {
+  it('resolveStreamQuality: 缺省/非法 → smooth; 显式选择保留', async () => {
     stubStorage();
     const mod = await import('../../src/ui/store/androidStore');
-    expect(mod.DEFAULT_STREAM_QUALITY).toBe('hd');
-    expect(mod.resolveStreamQuality(null)).toBe('hd');
-    expect(mod.resolveStreamQuality(undefined)).toBe('hd');
-    expect(mod.resolveStreamQuality('')).toBe('hd');
-    expect(mod.resolveStreamQuality('bogus')).toBe('hd');
+    expect(mod.DEFAULT_STREAM_QUALITY).toBe('smooth');
+    expect(mod.resolveStreamQuality(null)).toBe('smooth');
+    expect(mod.resolveStreamQuality(undefined)).toBe('smooth');
+    expect(mod.resolveStreamQuality('')).toBe('smooth');
+    expect(mod.resolveStreamQuality('bogus')).toBe('smooth');
     expect(mod.resolveStreamQuality('smooth')).toBe('smooth');
     expect(mod.resolveStreamQuality('hd')).toBe('hd');
     expect(mod.resolveStreamQuality('high')).toBe('high');
+    const smooth = mod.ANDROID_STREAM_PRESETS.smooth;
+    expect(smooth).toMatchObject({ maxSize: 1280, maxFps: 30, videoBitRate: 4000000 });
     const hd = mod.ANDROID_STREAM_PRESETS.hd;
     expect(hd).toMatchObject({ maxSize: 1920, maxFps: 30, videoBitRate: 6000000 });
   });
 
-  it('未手动改过画质的旧用户(无键)升级后使用 hd', async () => {
+  it('未手动改过画质的旧用户(无键)升级后使用 smooth', async () => {
     stubStorage();
+    const { useAndroidStore } = await import('../../src/ui/store/androidStore');
+    expect(useAndroidStore.getState().streamQuality).toBe('smooth');
+  });
+
+  it('手动选过 hd 的用户升级后保留 hd', async () => {
+    stubStorage({ 'seelelink-android-quality': 'hd' });
     const { useAndroidStore } = await import('../../src/ui/store/androidStore');
     expect(useAndroidStore.getState().streamQuality).toBe('hd');
   });
@@ -62,9 +70,9 @@ describe('androidStore 默认画质 1080p30 与迁移', () => {
     expect(mod2.useAndroidStore.getState().streamQuality).toBe('high');
   });
 
-  it('默认启动投屏按 hd 1080p30/6M 传参', async () => {
+  it('默认启动投屏按 smooth 720p30/4M 传参', async () => {
     stubStorage();
-    const androidStreamStart = vi.fn(async () => ({ ok: true, width: 1920, height: 1080, deviceName: 'VIDAA_TV', mode: 'screenrecord' }));
+    const androidStreamStart = vi.fn(async () => ({ ok: true, width: 1280, height: 720, deviceName: 'VIDAA_TV', mode: 'screenrecord' }));
     const androidStreamStop = vi.fn(async () => ({ ok: true }));
     vi.stubGlobal('window', { electronAPI: { androidStreamStart, androidStreamStop } });
     const { useAndroidStore } = await import('../../src/ui/store/androidStore');
@@ -72,7 +80,7 @@ describe('androidStore 默认画质 1080p30 与迁移', () => {
       tabs: [{ id: 't1', deviceId: '192.0.2.10:5555', connected: true, screenshot: '', streaming: false } as any],
     });
     await useAndroidStore.getState().startStream('t1');
-    expect(androidStreamStart).toHaveBeenCalledWith('192.0.2.10:5555', { maxSize: 1920, maxFps: 30, videoBitRate: 6000000 });
-    expect(useAndroidStore.getState().tabs[0].streamQuality).toBe('hd');
+    expect(androidStreamStart).toHaveBeenCalledWith('192.0.2.10:5555', { maxSize: 1280, maxFps: 30, videoBitRate: 4000000 });
+    expect(useAndroidStore.getState().tabs[0].streamQuality).toBe('smooth');
   });
 });

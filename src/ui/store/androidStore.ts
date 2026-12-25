@@ -42,14 +42,14 @@ export const ANDROID_STREAM_PRESETS: Record<AndroidStreamQuality, {
   high: { label: '高帧 1080p60', maxSize: 1920, maxFps: 60, videoBitRate: 8000000 },
 };
 
-/** 默认画质: 0.1.6 起改为 1080p30 高清 (hd) */
-export const DEFAULT_STREAM_QUALITY: AndroidStreamQuality = 'hd';
+/** 默认画质: 0.1.7 起改回 720p30 流畅 (smooth); hd/high 仍作为可选预设保留 */
+export const DEFAULT_STREAM_QUALITY: AndroidStreamQuality = 'smooth';
 
 /**
  * 解析持久化的画质选择:
  * - 旧版本只在用户手动切换画质时才写入 `seelelink-android-quality`,
- *   从未写过默认值, 所以「键不存在/值非法」= 用户从未手动改过 → 升级到新默认 hd;
- * - 已存在合法值 = 用户手动选过 → 原样保留(包括显式选过的 smooth/high)。
+ *   从未写过默认值, 所以「键不存在/值非法」= 用户从未手动改过 → 使用当前默认 smooth;
+ * - 已存在合法值 = 用户手动选过 → 原样保留(包括显式选过的 hd/high)。
  */
 export function resolveStreamQuality(stored: string | null | undefined): AndroidStreamQuality {
   if (stored === 'smooth' || stored === 'hd' || stored === 'high') return stored;
