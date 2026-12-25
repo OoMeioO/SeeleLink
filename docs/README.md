@@ -83,7 +83,7 @@ npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份
 npm run mac:keychain:fix   # macOS 一次性为 safeStorage 条目加入 req:<DR> 分区（终端交互输入登录钥匙串密码）
 npm run mac:build:upgrade  # macOS 构建固定签名升级包（zip + sha256 + meta + update-manifest.json）
 npm run mac:upgrade -- <upgrade.zip>  # macOS 命令行原地升级（保留 ~/.seelelink 与钥匙串）
-npm run publish:ota -- --notes "更新说明"  # 生成多源/分卷清单并同步 106/177 静态更新服务（可选 --gitee-upload）
+npm run publish:ota -- --notes "更新说明"  # 生成三平台预留清单/分卷/SHA256SUMS → 同步 106/177（各留最近 3 版）→ 仓库根清单+校验随 Gitee main 更新（Gitee 不传包体）
 # 应用内 OTA：设置 → 关于与更新 → 软件更新 → 检查更新 / 立即升级（清单 + zip 原地替换 + 自动重启）
 npm run test:unit      # Vitest 单测
 npm run test:offline   # 离线回环门禁

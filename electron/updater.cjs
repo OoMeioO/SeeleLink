@@ -13,10 +13,13 @@
  *   Linux   — 只检查版本，提供 Release 页链接。
  *
  * 更新源：默认按顺序尝试 106/177 内网只读静态服务上的 update-manifest.json，
- * 再回退到 Gitee raw main 与 GitHub Release；清单内可带多个资产镜像 URL
- * （urls）与分卷列表（parts，每卷独立 url/sha256/size）。超时/404/校验失败
- * 会自动切到下一个源或镜像，全部失败给出中文错误。也可在设置页配置自定义
- * 更新 URL（本地/内网静态目录，支持 https 或回环/内网 http），或通过
+ * 再回退到 Gitee raw main（仅放清单与 SHA256SUMS，不放包体）与 GitHub Release
+ * （可选末位回退）；包体只走 106/177，清单内资产可带多个镜像 URL（urls）与
+ * 分卷列表（parts，每卷独立 url/sha256/size）。超时/404/校验失败会自动切到
+ * 下一个源或镜像，全部失败给出中文错误。清单 assets 按 platform-arch 键
+ * （darwin-arm64 / linux-x64 / win32-x64）预留三平台，更新器只选择当前平台，
+ * 其它平台（含占位/外部交付条目）忽略。也可在设置页配置自定义更新 URL
+ * （本地/内网静态目录，支持 https 或回环/内网 http），或通过
  * SEELELINK_UPDATE_MANIFEST_URL 覆盖（仅未打包开发环境或显式
  * SEELELINK_ALLOW_UPDATE_OVERRIDE=1 的受控环境）。
  * 策略与纯校验逻辑见 update-policy.cjs。
@@ -554,6 +557,8 @@ function createUpdater({ log, getWindow, onBeforeInstall, currentVersion, getMan
     // Manifest sources are tried in order; timeout/HTTP error/validation
     // failure falls through to the next source. Intranet http asset mirrors
     // are allowed because the manifest itself is pinned by signing identity.
+    // validateManifest selects only the current platform-arch key from
+    // `assets` and ignores the other reserved platforms.
     return otaSource.fetchManifestWithFallback({
       urls,
       fetchJson: requestJson,

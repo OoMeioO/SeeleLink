@@ -58,7 +58,7 @@ npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份
 npm run mac:keychain:fix   # macOS 一次性给钥匙串条目加入 req:<designated requirement> 分区（需在终端交互输入登录钥匙串密码）
 npm run mac:build:upgrade  # macOS 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json + update-manifest.json）
 npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # 命令行原地升级 /Applications/SeeleLink.app，保留 ~/.seelelink 与钥匙串
-npm run publish:ota -- --notes "更新说明"  # 生成多源/分卷清单并同步 106/177 静态更新服务（可选 --gitee-upload，token 仅读 GITEE_TOKEN）
+npm run publish:ota -- --notes "更新说明"  # 生成三平台预留清单/分卷/SHA256SUMS → 同步 106/177（各留最近 3 版）→ 仓库根清单+校验随 Gitee main 更新（Gitee 不传包体）
 # 应用内 OTA：设置 → 关于与更新 → 软件更新 → 检查更新 / 立即升级（下载校验 → 原子替换 → 自动重启）
 ```
 
