@@ -68,12 +68,16 @@ import type { PaletteRow } from './components/commandPaletteModel';
 import {
   SETTINGS_SECTIONS,
   SETTINGS_TOOLS,
-  ZOOM_PRESETS,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
   LANGUAGE_OPTIONS,
   buildThemeCards,
+  buildZoomItems,
   getSettingsSection,
   motionPreferenceFromStorage,
   languageFromStorage,
+  stepZoom,
   type SettingsSectionId,
   type SettingsToolId,
 } from './components/settingsModel';
@@ -2378,24 +2382,62 @@ export default function App() {
               <div data-settings-panel="appearance">
                 <div className="settings-group">
                   <div className="settings-group-title">界面与布局</div>
-                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="预设 90 / 100 / 125 / 150%，也可使用 −/+ 微调（50–200%）">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <div className="settings-segmented" role="group" aria-label="界面缩放">
-                        {ZOOM_PRESETS.map(v => (
-                          <button
-                            key={v}
-                            type="button"
-                            data-testid={`zoom-preset-${v}`}
-                            data-active={zoom === v ? 'true' : 'false'}
-                            onClick={() => { setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
-                          >
-                            {v}%
-                          </button>
+                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="选择预设或 −/+ 微调（50–200%）">
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
+                      <div className="zoom-control" role="group" aria-label="界面缩放">
+                        <button
+                          type="button"
+                          className="zoom-step"
+                          data-testid="zoom-minus"
+                          aria-label="缩小 10%"
+                          title={zoom <= ZOOM_MIN ? `已是最小 ${ZOOM_MIN}%` : `缩小（−${ZOOM_STEP}%）`}
+                          disabled={zoom <= ZOOM_MIN}
+                          onClick={() => { const v = stepZoom(zoom, -ZOOM_STEP); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                        >
+                          <Minus size={14} strokeWidth={2} />
+                        </button>
+                        {buildZoomItems(zoom).map(({ value: v, preset, active }) => (
+                          preset ? (
+                            <button
+                              key={v}
+                              type="button"
+                              className="zoom-preset"
+                              data-testid={`zoom-preset-${v}`}
+                              data-active={active ? 'true' : 'false'}
+                              aria-pressed={active ? 'true' : 'false'}
+                              title={`缩放到 ${v}%`}
+                              onClick={() => { setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                            >
+                              {v}%
+                            </button>
+                          ) : (
+                            <button
+                              key={`zoom-current-${v}`}
+                              type="button"
+                              className="zoom-preset"
+                              data-testid="zoom-current"
+                              data-active="true"
+                              aria-current="true"
+                              aria-label={`当前缩放 ${v}%`}
+                              title="当前缩放"
+                              onClick={() => { /* 当前值项仅用于展示，保持当前缩放 */ }}
+                            >
+                              {v}%
+                            </button>
+                          )
                         ))}
+                        <button
+                          type="button"
+                          className="zoom-step"
+                          data-testid="zoom-plus"
+                          aria-label="放大 10%"
+                          title={zoom >= ZOOM_MAX ? `已是最大 ${ZOOM_MAX}%` : `放大（+${ZOOM_STEP}%）`}
+                          disabled={zoom >= ZOOM_MAX}
+                          onClick={() => { const v = stepZoom(zoom, ZOOM_STEP); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                        >
+                          <Plus size={14} strokeWidth={2} />
+                        </button>
                       </div>
-                      <span style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', minWidth: 50, textAlign: 'right' }}>当前 {zoom}%</span>
-                      <button type="button" data-testid="zoom-minus" title="缩小" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Minus size={13} /></button>
-                      <button type="button" data-testid="zoom-plus" title="放大" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Plus size={13} /></button>
                     </div>
                   </SettingsRow>
                   <SettingsRow icon={<Globe size={16} />} label="界面语言" description="界面文案以中文为主；技术专名保留英文（Control API、MCP Server、WebBridge、Tailnet、TLS）">

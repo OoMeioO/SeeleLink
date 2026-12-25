@@ -75,6 +75,40 @@ export function getSettingsSection(id: SettingsSectionId): SettingsSectionDef {
 /** Appearance zoom segmented presets (§6.1; 150% included per brief). */
 export const ZOOM_PRESETS = [90, 100, 125, 150] as const;
 
+export const ZOOM_MIN = 50;
+export const ZOOM_MAX = 200;
+export const ZOOM_STEP = 10;
+
+export interface ZoomControlItem {
+  value: number;
+  /** true for the four fixed presets; false for the custom current-value chip. */
+  preset: boolean;
+  active: boolean;
+}
+
+/**
+ * Build the ordered items of the Settings → Appearance zoom bar.
+ * Presets stay in ascending order; a non-preset current zoom is inserted at
+ * its numeric position so the highlighted item always represents the value.
+ */
+export function buildZoomItems(
+  zoom: number,
+  presets: readonly number[] = ZOOM_PRESETS,
+): ZoomControlItem[] {
+  const values = presets.includes(zoom) ? [...presets] : [...presets, zoom];
+  values.sort((a, b) => a - b);
+  return values.map((value) => ({
+    value,
+    preset: presets.includes(value),
+    active: value === zoom,
+  }));
+}
+
+/** Clamp a zoom step to the supported 50–200% range. */
+export function stepZoom(zoom: number, delta: number): number {
+  return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom + delta));
+}
+
 export interface LanguageOption {
   value: string;
   label: string;
