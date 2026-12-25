@@ -81,6 +81,8 @@ import {
   getDomain,
   domainForSessionKind,
   domainForToolId,
+  domainOfActiveView,
+  shouldNavigateOnDomainSelect,
   localShellOptions,
   type DomainId,
   type LocalShellOption,
@@ -1118,13 +1120,19 @@ export default function App() {
   }, [apiReady]);
 
   // Android 激活会话 → 全局标签同步聚焦(新连接设备会自动聚焦)
+  // 仅当当前主区仍属于 Android 域（或 Home / 经典布局）时才抢焦点；用户已经
+  // 切到 SSH 等其他域时，迟到的 Android 连接结果不能再把主区切回 Android。
   useEffect(() => {
     if (!androidActiveTabId) return;
     const key = 'android-' + androidActiveTabId;
-    wsActivate(key);
-    if (isOmni && useWorkspaceStore.getState().sessions.some(s => s.key === key)) {
-      useUiStore.getState().setActiveView({ kind: 'session', key });
+    const ws = useWorkspaceStore.getState();
+    if (!ws.sessions.some(s => s.key === key)) return;
+    if (isOmni) {
+      const viewDomain = domainOfActiveView(useUiStore.getState().activeView, ws.sessions);
+      if (viewDomain !== null && viewDomain !== 'android') return;
     }
+    wsActivate(key);
+    if (isOmni) useUiStore.getState().setActiveView({ kind: 'session', key });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [androidActiveTabId, wsActivate, isOmni]);
 
@@ -1405,7 +1413,7 @@ export default function App() {
       setSelectedDomain(id);
       // Home → domain navigation closes the drawer via the activeView effect;
       // session views keep the drawer open so the switched panel is visible.
-      if (isOmni && activeView === 'home') navigateToDomain(id);
+      if (isOmni && shouldNavigateOnDomainSelect(activeView, sessions, id)) navigateToDomain(id);
       return;
     }
     // Home is the global overview: no domain is active/highlighted, so
@@ -1423,9 +1431,11 @@ export default function App() {
     }
     setSelectedDomain(id);
     if (sidebarMode === 'icons') setSidebarMode('expanded');
-    // Main area keeps the current session; from Home show the domain overview/empty state.
-    if (isOmni && activeView === 'home') navigateToDomain(id);
-  }, [isNarrow, sidebarMode, selectedDomain, setSidebarMode, isOmni, activeView, navigateToDomain]);
+    // Main area keeps the current session only when it already belongs to the
+    // clicked domain; switching to another domain (e.g. SSH while an Android
+    // session/view is showing) must navigate the main area too.
+    if (isOmni && shouldNavigateOnDomainSelect(activeView, sessions, id)) navigateToDomain(id);
+  }, [isNarrow, sidebarMode, selectedDomain, setSidebarMode, isOmni, activeView, sessions, navigateToDomain]);
 
   const handleLayoutSwitch = useCallback((preset: LayoutPreset) => {
     updateLayoutPreset(preset);

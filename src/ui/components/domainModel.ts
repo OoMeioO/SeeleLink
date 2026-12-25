@@ -8,7 +8,7 @@
  * Tools (presets / log sessions / IR library / ADB Bridge) live in Settings
  * and are intentionally absent here.
  */
-import type { AppCapabilities, LibraryFilter, OmniToolId, SavedConn } from '../types';
+import type { AppCapabilities, LibraryFilter, OmniActiveView, OmniToolId, SavedConn } from '../types';
 import type { SessionKind, WorkSession } from '../store/workspaceStore';
 import {
   normalizeConnectionMeta,
@@ -235,6 +235,37 @@ export function domainForToolId(id: string | null | undefined): DomainId | null 
     case 'ftp': return 'ftp';
     default: return null;
   }
+}
+
+/**
+ * Resolve which domain the main area is currently showing. Returns null for
+ * Home or for a session/tool view that no longer exists / is not domain-scoped.
+ */
+export function domainOfActiveView(
+  activeView: OmniActiveView,
+  sessions: WorkSession[],
+): DomainId | null {
+  if (activeView === 'home') return null;
+  if (activeView.kind === 'session') {
+    const sess = (sessions || []).find((s) => s.key === activeView.key);
+    return sess ? domainForSessionKind(sess.kind) : null;
+  }
+  return domainForToolId(activeView.id);
+}
+
+/**
+ * Whether clicking a domain in the left rail should navigate the main area to
+ * that domain. Selecting the domain that is already displayed keeps the
+ * current session (split/inspector stay intact); selecting any other domain
+ * must switch the main area too — otherwise clicking SSH while an Android
+ * session/view is restored leaves the Android page on screen.
+ */
+export function shouldNavigateOnDomainSelect(
+  activeView: OmniActiveView,
+  sessions: WorkSession[],
+  domain: DomainId,
+): boolean {
+  return domainOfActiveView(activeView, sessions) !== domain;
 }
 
 export function connectionsForDomain(connections: SavedConn[], domain: DomainId): SavedConn[] {

@@ -49,6 +49,7 @@ import {
 import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
 import { useAndroidAutoScan } from './useAndroidAutoScan';
+import { useIrAutoRefresh } from './irAutoRefresh';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
   ssh: Server,
@@ -321,16 +322,27 @@ export function LibrarySidebar({
     return () => window.clearTimeout(t);
   }, [expanded]);
 
-  const loadIrBoards = useCallback(async (opts?: { force?: boolean; probe?: boolean }) => {
+  const loadIrBoards = useCallback(async (opts?: { force?: boolean; probe?: boolean; silent?: boolean }) => {
     const probe = opts?.probe === true;
-    if (probe) setIrBoardProbing(true);
+    const silent = opts?.silent === true;
+    if (probe && !silent) setIrBoardProbing(true);
     try {
       const r = await window.electronAPI?.irBoardList?.({ force: opts?.force === true, probe });
       setIrBoards(Array.isArray(r) ? r : []);
     } catch { /* ignore */ } finally {
-      if (probe) setIrBoardProbing(false);
+      if (probe && !silent) setIrBoardProbing(false);
     }
   }, []);
+
+  // IR 域自动刷新：进入 IR 域即探测一次，之后定时兜底探测 + 串口热插拔刷新，
+  // 不再依赖手动点「检测红外小板」。主进程侧会跳过已连接/占用中的串口。
+  const probeIrBoardsSilently = useCallback(async () => {
+    await loadIrBoards({ probe: true, silent: true });
+  }, [loadIrBoards]);
+  useIrAutoRefresh(expanded && !homeOverview && selectedDomain === 'ir', {
+    probeBoards: probeIrBoardsSilently,
+    refreshDevices: onRefreshIr,
+  });
 
   // Load net config once; explicit panel-open read-only refreshes.
   useEffect(() => {
@@ -349,7 +361,6 @@ export function LibrarySidebar({
       void androidRefreshDevices(true);
     } else if (selectedDomain === 'ir') {
       onRefreshIr();
-      void loadIrBoards();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, homeOverview, selectedDomain]);
@@ -928,7 +939,7 @@ export function LibrarySidebar({
           </div>
           {!hasAny && (
             <div data-testid="domain-empty-ir" style={emptyLineStyle}>
-              <span>{irBoardProbing ? '正在检测红外小板…' : '未发现 IR 设备（插上小板后点「检测红外小板」）'}</span>
+              <span>{irBoardProbing ? '正在检测红外小板…' : '未发现 IR 设备（自动检测中，插入小板后会自动识别）'}</span>
             </div>
           )}
           {irItems.map(dev => (
