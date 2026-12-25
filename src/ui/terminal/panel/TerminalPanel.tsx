@@ -7,11 +7,12 @@
  * - Register typed IPC listeners (onSshData, onSerialData, etc.) keyed by connId
  * - Route incoming IPC data to the correct terminal handle
  */
-import React, { useEffect, useRef, useCallback } from 'react';
+import React, { useEffect, useRef, useCallback, useState } from 'react';
 import { TerminalCore } from '../core/TerminalCore.js';
 import { createProtocolAdapter } from '../protocols/index.js';
 import { electronAPI } from '../../electronAPI.js';
 import { SerialPresetBar } from '../../components/SerialPresetBar.js';
+import { ConfirmDialog } from '../../components/ui';
 import { connectNetSerialSession } from '../../netSerialClient.js';
 import { useSessionStatusStore } from '../../store/sessionStatusStore.js';
 import { describeConnectionError } from '../../components/connectionErrorModel.js';
@@ -73,6 +74,9 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
   connTabsRef.current = connTabs;
   const onTerminalOutputRef = useRef(onTerminalOutput);
   onTerminalOutputRef.current = onTerminalOutput;
+  // SSH 密码重试（不保存）与“连接成功后是否更新保存的密码”确认。
+  const [sshRetryPasswords, setSshRetryPasswords] = useState<Record<string, string>>({});
+  const [sshSavePrompt, setSshSavePrompt] = useState<{ tabId: string; conn: TerminalPanelTab['conn']; password: string; error?: string } | null>(null);
 
   // Build adapters for new tabs
   useEffect(() => {
@@ -308,6 +312,38 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
     onTerminalReady?.(tabId, tab.connId, tab.conn.type);
   }, [onTerminalReady]);
 
+  // 用用户新输入的密码重试 SSH；失败不改动已保存密码，成功后询问是否更新。
+  const retrySshWithPassword = useCallback(async (tab: TerminalPanelTab, password: string) => {
+    if (!password) return;
+    const setStatus = useSessionStatusStore.getState().setStatus;
+    const endpoint = connectionEndpoint(tab.conn as any);
+    setStatus(tab.connId, { state: 'connecting' });
+    try {
+      const result: unknown = await electronAPI.sshConnect({
+        connId: tab.connId, host: tab.conn.host!, port: tab.conn.port,
+        username: tab.conn.username!, password, connectionId: tab.conn.id,
+      });
+      if (typeof result === 'string' && /^error\s*:/i.test(result.trim())) {
+        throw new Error(result.trim().replace(/^error\s*:\s*/i, ''));
+      }
+      if (result && typeof result === 'object' && (result as any).ok === false) {
+        throw new Error((result as any).error || 'connect failed');
+      }
+      setStatus(tab.connId, { state: 'connected' });
+      setSshRetryPasswords(prev => { const next = { ...prev }; delete next[tab.id]; return next; });
+      const handle = handleMapRef.current.get(tab.id);
+      if (handle) { try { handle.write('\r\n[已使用新输入的密码连接成功]\r\n'); } catch { /* ignore */ } }
+      if (tab.conn.id) {
+        setSshSavePrompt({ tabId: tab.id, conn: tab.conn, password });
+      }
+    } catch (e) {
+      const display = describeConnectionError('ssh', e, endpoint);
+      setStatus(tab.connId, { state: 'error', error: display.message, detail: display.detail });
+      const handle = handleMapRef.current.get(tab.id);
+      if (handle) { try { handle.write(`\r\n[连接失败] ${display.message}\r\n`); } catch { /* ignore */ } }
+    }
+  }, []);
+
   // Wire xterm keystrokes → adapter.send()
   useEffect(() => {
     const sendInput = (tabId: string, data: string) => {
@@ -388,6 +424,38 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
                           <code style={{ display: 'block', marginTop: 4, fontSize: 10.5, wordBreak: 'break-all', color: 'var(--text-tertiary, #7C818C)' }}>{st.detail}</code>
                         </details>
                       )}
+                      {tab.conn.type === 'ssh' && (
+                        <form
+                          data-testid="terminal-retry-password-form"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void retrySshWithPassword(tab, sshRetryPasswords[tab.id] || '');
+                          }}
+                          style={{ display: 'flex', gap: 6, marginTop: 10 }}
+                        >
+                          <input
+                            data-testid="terminal-retry-password"
+                            type="password"
+                            value={sshRetryPasswords[tab.id] || ''}
+                            onChange={(e) => setSshRetryPasswords(prev => ({ ...prev, [tab.id]: e.target.value }))}
+                            placeholder="输入新密码重试连接"
+                            style={{
+                              flex: 1, minWidth: 0, padding: '5px 8px', fontSize: 12, borderRadius: 6,
+                              border: '1px solid var(--border, #262A33)', background: 'var(--bg, #0E0F12)',
+                              color: 'var(--text, #ECEDEF)', outline: 'none',
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            data-testid="terminal-retry-password-submit"
+                            style={{
+                              padding: '5px 10px', borderRadius: 6, cursor: 'pointer', fontSize: 12,
+                              border: '1px solid var(--border, #262A33)', background: 'transparent',
+                              color: 'var(--text, #ECEDEF)',
+                            }}
+                          >用此密码连接</button>
+                        </form>
+                      )}
                       <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                         {onRetrySession && (
                           <button
@@ -421,6 +489,37 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
           </div>
         );
       })}
+      {sshSavePrompt && (
+        <ConfirmDialog
+          open
+          title="是否更新保存的密码？"
+          message={`使用新输入的密码连接「${sshSavePrompt.conn.name || sshSavePrompt.conn.host || 'SSH'}」成功。是否更新已保存的密码？`}
+          confirmLabel="更新保存的密码"
+          cancelLabel="暂不更新"
+          onCancel={() => setSshSavePrompt(null)}
+          onConfirm={async () => {
+            try {
+              const payload: Record<string, any> = { ...sshSavePrompt.conn, password: sshSavePrompt.password };
+              delete payload.hasPassword;
+              delete payload.passwordUnavailable;
+              await electronAPI.saveConnection(payload as any);
+              const handle = handleMapRef.current.get(sshSavePrompt.tabId);
+              if (handle) { try { handle.write('\r\n[已更新保存的密码]\r\n'); } catch { /* ignore */ } }
+              setSshSavePrompt(null);
+            } catch (e: any) {
+              setSshSavePrompt(prev => (prev ? { ...prev, error: '更新保存的密码失败: ' + (e?.message || '') } : prev));
+              throw e;
+            }
+          }}
+        >
+          <div data-testid="ssh-update-password-prompt" style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', lineHeight: 1.6, marginBottom: 12 }}>
+            确认后才会更新已保存的密码；选择「暂不更新」将保留原保存密码。
+            {sshSavePrompt.error && (
+              <div data-testid="ssh-update-password-error" style={{ color: 'var(--error, #E5646A)', marginTop: 6 }}>{sshSavePrompt.error}</div>
+            )}
+          </div>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

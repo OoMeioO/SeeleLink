@@ -3688,11 +3688,24 @@ export default function App() {
               if (!conn.password) delete merged.password;
               else delete merged.passwordUnavailable;
               await window.electronAPI.saveConnection(merged);
-              setSavedConns(prev => prev.map(c => (c.id === merged.id ? merged : c)));
+              // Never keep plaintext passwords in renderer state/export.
+              const nextForUi: SavedConn = { ...merged };
+              delete nextForUi.password;
+              if (conn.password) {
+                delete nextForUi.passwordUnavailable;
+                nextForUi.hasPassword = true;
+              }
+              setSavedConns(prev => prev.map(c => (c.id === nextForUi.id ? nextForUi : c)));
               showToast(`已保存连接：${merged.name}`);
             } else {
               await window.electronAPI.saveConnection(conn);
-              setSavedConns(prev => [...prev, conn]);
+              const nextForUi: SavedConn = { ...conn };
+              delete nextForUi.password;
+              if (conn.password) {
+                delete nextForUi.passwordUnavailable;
+                nextForUi.hasPassword = true;
+              }
+              setSavedConns(prev => [...prev, nextForUi]);
             }
             setShowModal(false);
             setNewConnTab(null);
@@ -4458,7 +4471,7 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
             {activeTab === 'ssh' && <>
               <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="22" />
               <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} />
-              <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : undefined} />
+              <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : (editing?.hasPassword ? '留空则保持已保存的密码' : undefined)} />
             </>}
             {activeTab === 'websocket' && <SimpleInput label="地址（URL）" icon={<Globe size={11} />} value={localForm.url} onChange={v => setLocalForm({ ...localForm, url: v })} placeholder="ws://localhost:8080" />}
           </>
@@ -4509,12 +4522,17 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
             <SimpleInput label="主机" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
             <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
             <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
-            <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : undefined} />
+            <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : (editing?.hasPassword ? '留空则保持已保存的密码' : undefined)} />
           </>
         )}
         {editing?.passwordUnavailable && (
           <div data-testid="conn-password-unavailable-hint" style={{ fontSize: 11, color: colors.warning || '#f59e0b', lineHeight: 1.5, marginBottom: 4 }}>
             已保存的密码无法在本机解密（密钥绑定原机器/用户或应用签名已变化），请重新输入密码后保存。
+          </div>
+        )}
+        {editing?.hasPassword && !editing?.passwordUnavailable && (
+          <div data-testid="conn-password-keep-hint" style={{ fontSize: 11, color: colors.textTertiary, lineHeight: 1.5, marginBottom: 4 }}>
+            已保存密码：留空并保存不会覆盖原密码；输入新密码后保存即可更新。
           </div>
         )}
     </FormDialog>

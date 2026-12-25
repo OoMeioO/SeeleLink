@@ -38,7 +38,7 @@ const { createUpdater } = require('./updater.cjs');
 const { logMcpToolCall, redactText, formatLogArgs } = require('./log-redact.cjs');
 const { ensurePrivateDir, writePrivateFile, appendPrivateFile, hardenFile, hardenTree } = require('./secure-fs.cjs');
 const { createSecretStore, createElectronSafeStorageBackend } = require('./secret-store.cjs');
-const { createConnectionStore, publicConnection, redactConnectionForLog } = require('./connection-store.cjs');
+const { createConnectionStore, publicConnection, redactConnectionForLog, upsertConnection } = require('./connection-store.cjs');
 const { formatSessionLogEntry } = require('./session-log-format.cjs');
 
 // A-03: OS keychain-backed secret store (safeStorage -> Keychain/DPAPI/libsecret).
@@ -254,7 +254,12 @@ function saveConfig(cfg) {
 // 连接存取也走 config.yaml(单一文件;密码存 OS 密钥库加密 blob,不落明文)
 function loadStoredConnections() {
   const { connections } = (userConfigCache = readUserConfig());
-  return Array.isArray(connections) ? connections : [];
+  // Return defensive copies: callers replace entries before calling
+  // saveConnections(), and prepareForSave() must still see the pre-edit
+  // ciphertext in userConfigCache to preserve passwords omitted by the UI.
+  return Array.isArray(connections)
+    ? connections.map((c) => (c && typeof c === 'object' ? { ...c } : c))
+    : [];
 }
 
 /** Public view for all APIs: strips password, exposes hasPassword only. */
@@ -5031,13 +5036,7 @@ async function handleWebBridgeInvoke(clientId, action, data, ws) {
       case 'saveConnection':
         log('[WebBridge] saveConnection called with:', JSON.stringify(redactConnForLog(data && data.conn)));
         if (data && data.conn) {
-          const conns = loadStoredConnections();
-          const existing = conns.findIndex(c => c.id === data.conn.id);
-          if (existing >= 0) {
-            conns[existing] = data.conn;
-          } else {
-            conns.push(data.conn);
-          }
+          const conns = upsertConnection(loadStoredConnections(), data.conn);
           try {
             saveConnections(conns);
           } catch (e) {
@@ -8063,9 +8062,7 @@ async function startMcpServer(cfg) {
           case 'app_save_connection': {
             const conn = args.connection;
             if (!conn || !conn.id) return fail('connection.id required');
-            const conns = loadStoredConnections();
-            const idx = conns.findIndex((c) => c.id === conn.id);
-            if (idx >= 0) conns[idx] = conn; else conns.push(conn);
+            const conns = upsertConnection(loadStoredConnections(), conn);
             try { saveConnections(conns); } catch (e) { return fail(e.message); }
             broadcastConnectionsChanged();
             return ok({ ok: true, id: conn.id });
@@ -10196,10 +10193,7 @@ ipcMain.on('log', (event, ...args) => { log(...args); });
 // Connection Store
 ipcMain.handle('saveConnection', async (event, conn) => {
   log('Save connection:', JSON.stringify(redactConnForLog(conn)));
-  const conns = loadStoredConnections();
-  const idx = conns.findIndex(c => c.id === conn.id);
-  if (idx >= 0) conns[idx] = conn;
-  else conns.push(conn);
+  const conns = upsertConnection(loadStoredConnections(), conn);
   saveConnections(conns);
   broadcastConnectionsChanged();  // Notify all clients
   return 'saved';
