@@ -1693,9 +1693,10 @@ const panelErrorStyle: React.CSSProperties = {
 
 const linkRowStyle: React.CSSProperties = {
   width: 'calc(100% - 16px)',
-  minHeight: 24,
+  minHeight: 28,
   margin: '2px 8px 4px',
-  padding: '4px 6px',
+  padding: '0 6px',
+  boxSizing: 'border-box',
   display: 'flex',
   alignItems: 'center',
   border: 'none',

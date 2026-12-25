@@ -553,7 +553,7 @@ export function NetSerialPage({ sessions, activeKey, visible = true, onConnect, 
                 type="submit"
                 data-testid="netserial-manual-submit"
                 disabled={manualBusy}
-                style={{ ...styles.buttonPrimary, display: 'inline-flex', alignItems: 'center', gap: 5, opacity: manualBusy ? 0.6 : 1, whiteSpace: 'nowrap' }}
+                style={{ ...styles.buttonPrimary, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5, height: 28, padding: '0 12px', boxSizing: 'border-box', opacity: manualBusy ? 0.6 : 1, whiteSpace: 'nowrap' }}
               >
                 {manualBusy ? <Loader size={12} /> : <Link2 size={12} />} 配对
               </button>

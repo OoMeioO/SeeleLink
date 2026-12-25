@@ -212,10 +212,11 @@ describe('MED-04 hit targets >=24 / icon buttons >=28', () => {
     expect(LIBRARY).toMatch(/const miniBtnStyle: React\.CSSProperties = \{\s*height: 28/);
     expect(LIBRARY).toContain('width: 28, height: 28, padding: 0, border: \'none\', borderRadius: 6');
     expect(LIBRARY).toContain('width: 28, height: 28, padding: 0, borderRadius: 6, border: \'1px solid var(--border, #262A33)\'');
-    expect(LIBRARY).toContain('minHeight: 24,');
     expect(LIBRARY).toContain('minHeight: 28,');
     expect(SESSION_TABS).toContain('width: 28, height: 28, padding: 0, flexShrink: 0');
     expect(PANE_HEADER).toMatch(/const iconBtnStyle: React\.CSSProperties = \{\s*width: 28,\s*height: 28,/);
+    // Classic status bar is 24px tall on macOS; its inline theme-gallery
+    // button stays 24px (status-bar level, not a settings/panel action).
     expect(APP).toContain('padding: \'0 6px\', minHeight: 24');
   });
 });

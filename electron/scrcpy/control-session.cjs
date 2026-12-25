@@ -22,6 +22,33 @@ const proto = require('./protocol.cjs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * scrcpy control-only 模式(video=false)下 server 不会创建 SurfaceCapture,
+ * Controller 的 displayData 为 null, 因此 INJECT_TOUCH / INJECT_SCROLL 的
+ * x,y 会被直接当作**设备屏幕像素**注入(见 scrcpy 4.1 Controller
+ * getEventPointAndDisplayId: displayData == null → point = position.getPoint())。
+ * screenrecord 回退流的逻辑分辨率可能被 maxSize 缩到 1280x720, 而设备屏幕
+ * 是 1920x1080, 所以必须在发送前把流坐标映射到设备坐标。
+ */
+function mapPositionToDevice(msg, screenSize) {
+  if (!msg || (msg.type !== 'touch' && msg.type !== 'scroll')) return msg;
+  const sw = Number(msg.width);
+  const sh = Number(msg.height);
+  const dw = Number(screenSize && screenSize.width);
+  const dh = Number(screenSize && screenSize.height);
+  if (!(sw > 0 && sh > 0 && dw > 0 && dh > 0)) return msg;
+  if (sw === dw && sh === dh) return msg;
+  const mapX = (v) => Math.max(0, Math.min(dw - 1, Math.round((Number(v) || 0) * dw / sw)));
+  const mapY = (v) => Math.max(0, Math.min(dh - 1, Math.round((Number(v) || 0) * dh / sh)));
+  return {
+    ...msg,
+    x: mapX(msg.x),
+    y: mapY(msg.y),
+    width: dw,
+    height: dh,
+  };
+}
+
 function execAdb(adbPath, args, timeout = 15000) {
   return new Promise((resolve, reject) => {
     execFile(adbPath, args, { timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
@@ -84,7 +111,7 @@ function readExactly(socket, n, timeoutMs = 5000) {
 }
 
 class ScrcpyControlSession {
-  constructor({ adbPath, serial, serverPath, log }) {
+  constructor({ adbPath, serial, serverPath, log, screenSize }) {
     this.adbPath = adbPath;
     this.serial = serial;
     this.serverPath = serverPath;
@@ -98,6 +125,9 @@ class ScrcpyControlSession {
     this.stopping = false;
     this.deviceName = '';
     this._fatalError = null;
+    this.screenSize = screenSize && Number(screenSize.width) > 0 && Number(screenSize.height) > 0
+      ? { width: Number(screenSize.width), height: Number(screenSize.height) }
+      : null;
   }
 
   _log(...args) {
@@ -228,9 +258,9 @@ class ScrcpyControlSession {
     let buf;
     try {
       switch (msg && msg.type) {
-        case 'touch': buf = proto.encodeTouch(msg); break;
+        case 'touch': buf = proto.encodeTouch(mapPositionToDevice(msg, this.screenSize)); break;
         case 'key': buf = proto.encodeKey(msg); break;
-        case 'scroll': buf = proto.encodeScroll(msg); break;
+        case 'scroll': buf = proto.encodeScroll(mapPositionToDevice(msg, this.screenSize)); break;
         case 'backOrScreenOn': buf = proto.encodeBackOrScreenOn(msg.action || 0); break;
         case 'power': buf = proto.encodeSetDisplayPower(!!msg.on); break;
         case 'rotate': buf = proto.encodeRotateDevice(); break;
@@ -263,4 +293,4 @@ class ScrcpyControlSession {
   }
 }
 
-module.exports = { ScrcpyControlSession, readExactly };
+module.exports = { ScrcpyControlSession, readExactly, mapPositionToDevice };
