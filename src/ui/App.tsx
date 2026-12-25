@@ -3411,13 +3411,13 @@ export default function App() {
 
           {/* SSH 路径跟随文件面板：经典布局保留；Omni 下迁入 Inspector「文件」页签 */}
           {!isOmni && followEnabled && activeSshTab && (
-            <div key="ssh-follow-panel" style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+            <div key="ssh-follow-panel" data-testid="ssh-follow-panel" style={{ width: 272, flexShrink: 0, borderLeft: `1px solid ${colors.border}`, background: colors.bgSecondary, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
               <div style={{ padding: '8px 10px', borderBottom: `1px solid ${colors.border}`, fontSize: 12, fontWeight: 600, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Folder size={13} style={{ verticalAlign: 'middle' }} /> 文件(跟随)
-                <button title="刷新" onClick={() => refreshFollowDir(activeSshTab.connId)} style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RefreshCw size={13} /></button>
-                <button title="上层" onClick={() => window.electronAPI?.sshFollowCd?.(activeSshTab.connId, '..')} style={{ background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RotateCcw size={13} /></button>
+                <button title="刷新" data-testid="ssh-follow-refresh" onClick={() => refreshFollowDir(activeSshTab.connId)} style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RefreshCw size={13} /></button>
+                <button title="上层" data-testid="ssh-follow-up" onClick={() => window.electronAPI?.sshFollowCd?.(activeSshTab.connId, '..')} style={{ background: 'transparent', border: 'none', color: colors.textSecondary, cursor: 'pointer', display: 'inline-flex' }}><RotateCcw size={13} /></button>
               </div>
-              <div style={{ padding: '4px 10px', fontSize: 11, color: colors.textTertiary, borderBottom: `1px solid ${colors.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }} title={sshFollow?.path || '/'}>{sshFollow?.path || '/'}</div>
+              <div data-testid="ssh-follow-path" style={{ padding: '4px 10px', fontSize: 11, color: colors.textTertiary, borderBottom: `1px solid ${colors.border}`, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }} title={sshFollow?.path || '/'}>{sshFollow?.path || '/'}</div>
               <div style={{ flex: 1, overflow: 'auto', padding: 6 }}>
                 {sshFollow?.error ? (
                   <div style={{ fontSize: 11, color: colors.error, padding: 8 }}>{sshFollow.error}</div>
@@ -3426,7 +3426,7 @@ export default function App() {
                 ) : sshFollow.entries.length === 0 ? (
                   <div style={{ fontSize: 11, color: colors.textTertiary, padding: 8 }}>目录为空</div>
                 ) : sshFollow.entries.map(it => (
-                  <div key={it.name} onClick={() => it.type === 'dir' && window.electronAPI?.sshFollowCd?.(activeSshTab.connId, it.name)}
+                  <div key={it.name} data-testid={`ssh-follow-item-${it.name}`} onClick={() => it.type === 'dir' && window.electronAPI?.sshFollowCd?.(activeSshTab.connId, it.name)}
                     style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 8px', borderRadius: 4, cursor: it.type === 'dir' ? 'pointer' : 'default', borderBottom: `1px solid ${colors.border}`, background: 'transparent' }}
                     onMouseEnter={e => { if (it.type === 'dir') e.currentTarget.style.backgroundColor = colors.bgHover; }}
                     onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}>

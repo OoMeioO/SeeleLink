@@ -360,7 +360,7 @@ export function Inspector({
                 ) : (
                   <>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginBottom: 6 }}>
-                      <span className="mono" style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: 'var(--text-secondary, #A6AAB3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={followPath || '/'}>
+                      <span data-testid="inspector-follow-path" className="mono" style={{ flex: 1, minWidth: 0, fontSize: 10.5, color: 'var(--text-secondary, #A6AAB3)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={followPath || '/'}>
                         {followPath || '/'}
                       </span>
                       {onRefreshFollow && (

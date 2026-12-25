@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "app": "SeeleLink",
-  "version": "0.1.1",
-  "notes": "SeeleLink 0.1.1：左栏 48px 图标轨固定可收起，SSH / 终端 / WebSocket 独立域（9 域）；OTA 最终分发（106 主源 / 177 镜像 / Gitee 清单回退，三平台预留、保留最近 3 版）与固定签名升级",
-  "publishedAt": "2026-12-25T08:44:19.002Z",
+  "version": "0.1.2",
+  "notes": "SeeleLink 0.1.2：修复 SSH 右侧文件面板与 Omni Inspector 点击文件夹时 cd 发送相对路径导致失败的问题（现统一解析为绝对路径并安全转义）；窗口关闭增加来源日志，确认关闭按钮为隐藏到托盘而非闪退；保留 0.1.1 的 SSH/终端/WebSocket 独立域、48px 图标轨/侧栏收起与 OTA 固定签名升级",
+  "publishedAt": "2026-12-25T09:12:56.122Z",
   "signing": {
     "bundleId": "com.seelelink.app",
     "identityName": "SeeleLink Local Signing",
@@ -11,43 +11,43 @@
     "certificateSha1": "1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e",
     "designatedRequirement": "identifier \"com.seelelink.app\" and certificate leaf = H\"1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e\""
   },
-  "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip",
+  "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip",
   "urls": [
-    "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip",
-    "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip"
+    "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip",
+    "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip"
   ],
-  "sha256": "9daede5ed8b49a97bf0e6cd7cdadfabc32ef648fd101cdca52d50a4129654a78",
-  "size": 135459273,
+  "sha256": "e799173f784ac77e9b309942edaf2d139527c65cd8171aeedfae5b77bc2f9795",
+  "size": 135461509,
   "assets": {
     "darwin-arm64": {
-      "name": "SeeleLink-0.1.1-mac-arm64-upgrade.zip",
-      "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip",
+      "name": "SeeleLink-0.1.2-mac-arm64-upgrade.zip",
+      "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip",
       "urls": [
-        "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip",
-        "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip"
+        "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip",
+        "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip"
       ],
-      "sha256": "9daede5ed8b49a97bf0e6cd7cdadfabc32ef648fd101cdca52d50a4129654a78",
-      "size": 135459273,
-      "asarSha256": "45edc9bb88edfcf1130974cba8372b239d2ec037befe3ff3f925fc55ff98fd73",
+      "sha256": "e799173f784ac77e9b309942edaf2d139527c65cd8171aeedfae5b77bc2f9795",
+      "size": 135461509,
+      "asarSha256": "564eb43b538af2cebcb672d57a04f10f05cb2b61f8dc170c00b1da404a76e01a",
       "parts": [
         {
-          "name": "SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
+          "name": "SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
           "size": 95000000,
-          "sha256": "05783f15fef306dd488843704e024f13ac8447cb1651cccb08ab7adc2fd24888",
-          "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
+          "sha256": "8a22c9ba11bfb4e12905d66af5e1d52f627ea6dc50afb4978b2acbdb10dbd1c6",
+          "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
           "urls": [
-            "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
-            "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1"
+            "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
+            "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1"
           ]
         },
         {
-          "name": "SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
-          "size": 40459273,
-          "sha256": "6de2c80ca242c0ad3e5e0cf93f7fbf3db7d8d171517c2ab53bccff63f7730376",
-          "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
+          "name": "SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
+          "size": 40461509,
+          "sha256": "c52b223a5d258830b2eb401092385237ed234b44af0032eabfd167a5c5ad7213",
+          "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
           "urls": [
-            "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
-            "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2"
+            "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
+            "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2"
           ]
         }
       ]
@@ -63,26 +63,26 @@
       "note": "Windows x64 安装包预留：Bronya 侧局域网构建后外部交付，经 --package win32-x64=<zip> 发布"
     }
   },
-  "asarSha256": "45edc9bb88edfcf1130974cba8372b239d2ec037befe3ff3f925fc55ff98fd73",
+  "asarSha256": "564eb43b538af2cebcb672d57a04f10f05cb2b61f8dc170c00b1da404a76e01a",
   "parts": [
     {
-      "name": "SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
+      "name": "SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
       "size": 95000000,
-      "sha256": "05783f15fef306dd488843704e024f13ac8447cb1651cccb08ab7adc2fd24888",
-      "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
+      "sha256": "8a22c9ba11bfb4e12905d66af5e1d52f627ea6dc50afb4978b2acbdb10dbd1c6",
+      "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
       "urls": [
-        "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1",
-        "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part1"
+        "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1",
+        "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part1"
       ]
     },
     {
-      "name": "SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
-      "size": 40459273,
-      "sha256": "6de2c80ca242c0ad3e5e0cf93f7fbf3db7d8d171517c2ab53bccff63f7730376",
-      "url": "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
+      "name": "SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
+      "size": 40461509,
+      "sha256": "c52b223a5d258830b2eb401092385237ed234b44af0032eabfd167a5c5ad7213",
+      "url": "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
       "urls": [
-        "http://10.18.224.106:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2",
-        "http://10.18.224.177:8088/SeeleLink-0.1.1-mac-arm64-upgrade.zip.part2"
+        "http://10.18.224.106:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2",
+        "http://10.18.224.177:8088/SeeleLink-0.1.2-mac-arm64-upgrade.zip.part2"
       ]
     }
   ]

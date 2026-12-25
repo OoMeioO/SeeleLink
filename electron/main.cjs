@@ -41,6 +41,7 @@ const { ensurePrivateDir, writePrivateFile, appendPrivateFile, hardenFile, harde
 const { createSecretStore, createElectronSafeStorageBackend } = require('./secret-store.cjs');
 const { createConnectionStore, publicConnection, redactConnectionForLog, upsertConnection } = require('./connection-store.cjs');
 const { formatSessionLogEntry } = require('./session-log-format.cjs');
+const { resolveRemotePath, planFollowCd, parseCdTargetFromOutput } = require('./ssh-follow.cjs');
 
 // A-03: OS keychain-backed secret store (safeStorage -> Keychain/DPAPI/libsecret).
 // No plaintext fallback: encrypt/decrypt throw SecretStoreUnavailableError when
@@ -1789,21 +1790,6 @@ function flushSessionLogBuffer(logId) {
 // ============================================================
 // SSH 路径跟随(cd 检测 → SFTP 列目录 → 广播给 UI 文件面板)
 // ============================================================
-function resolveRemotePath(cwd0, target, username) {
-  let t = String(target || '').trim();
-  if (!t) return cwd0;
-  if (t === '~') t = '/home/' + username;
-  else if (t.startsWith('~/')) t = '/home/' + username + t.slice(1);
-  const abs = t.startsWith('/') ? t : (cwd0 && cwd0 !== '/' ? cwd0 + '/' + t : '/' + t);
-  const parts = [];
-  for (const seg of abs.split('/')) {
-    if (!seg || seg === '.') continue;
-    if (seg === '..') parts.pop();
-    else parts.push(seg);
-  }
-  return '/' + parts.join('/');
-}
-
 function getSftp(conn) {
   if (!conn || !conn.client) return Promise.reject(new Error('not connected'));
   if (conn.sftpP) return conn.sftpP;
@@ -1841,16 +1827,11 @@ function maybeFollowSshCwd(connId, text, stream) {
   if (!(appConfig.followPath && appConfig.followPath.enabled)) return;
   const conn = sshConnections.get(connId);
   if (!conn || !stream) return;
-  const clean = String(text || '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
-  const lines = clean.split(/\r?\n/);
-  let target = null;
-  for (const line of lines) {
-    const m = line.match(/^\s*cd\s+(\S+)\s*$/);
-    if (m) target = m[1];
-  }
+  const target = parseCdTargetFromOutput(text);
   if (!target) return;
   const cwd0 = conn.followCwd || '/';
   const next = resolveRemotePath(cwd0, target, conn.username || '');
+  if (next === conn.followCwd) return;
   conn.followCwd = next;
   broadcastSshDir(connId, next);
 }
@@ -1878,9 +1859,14 @@ ipcMain.handle('ssh:followCd', async (e, connId, dir) => {
   const conn = sshConnections.get(connId);
   if (!conn || !conn.stream) return { ok: false, error: 'not connected' };
   try {
-    const cmd = dir.includes(' ') ? `cd '${String(dir).replace(/'/g, "'\\''")}'` : `cd ${dir}`;
-    conn.stream.write(cmd + '\r');
-    return { ok: true };
+    // 渲染层只传被点击目录名 / '..'；在 main 侧基于当前跟随目录统一解析为绝对路径，
+    // 避免相对路径在远端 shell cwd 与面板路径不一致时 cd 失败（经典右栏 + Omni Inspector 共用）。
+    const plan = planFollowCd(conn.followCwd || '/', dir, conn.username || '');
+    conn.stream.write(plan.line);
+    if (conn.logId) writeSessionLog(conn.logId, 'send', plan.line);
+    conn.followCwd = plan.path;
+    broadcastSshDir(connId, plan.path);
+    return { ok: true, path: plan.path };
   } catch (err) { return { ok: false, error: err.message }; }
 });
 
@@ -3728,8 +3714,9 @@ function createWindow() {
   // File→Exit) actually terminates the process. `startup.minimizeToTray:false`
   // opts out and lets the close button quit the app.
   mainWindow.on('close', (e) => {
-    if (quitting) return;
     const minimizeToTray = !appConfig.startup || appConfig.startup.minimizeToTray !== false;
+    log(`Window close requested (quitting=${quitting}, minimizeToTray=${minimizeToTray})`);
+    if (quitting) return;
     if (!minimizeToTray) {
       quitting = true;
       app.quit();
