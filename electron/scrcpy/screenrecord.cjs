@@ -84,6 +84,7 @@ class ScreenRecordSession extends EventEmitter {
     this._restartTimer = null;
     this._restartFailures = 0;
     this._sessionEmitted = false;
+    this._controlRestarting = false;
   }
 
   _log(...args) {
@@ -142,6 +143,23 @@ class ScreenRecordSession extends EventEmitter {
       this._log('control-only scrcpy unavailable, using adb input:', e.message);
       this.control = null;
     }
+  }
+
+  /** 控制通道断开后后台重建 control-only 会话（不阻塞当前事件，当前事件回退 adb input）。 */
+  _scheduleControlRestart() {
+    if (this.stopping || this._controlRestarting || !this.serverPath) return;
+    this._controlRestarting = true;
+    const old = this.control;
+    this.control = null;
+    Promise.resolve(old && typeof old.stop === 'function' ? old.stop() : null)
+      .catch(() => {})
+      .then(async () => {
+        if (this.stopping) return;
+        try {
+          await this._startControl();
+        } catch (e) { /* _startControl already logs */ }
+      })
+      .finally(() => { this._controlRestarting = false; });
   }
 
   _spawnOnce() {
@@ -237,10 +255,10 @@ class ScreenRecordSession extends EventEmitter {
       } catch (e) {
         this._restartFailures += 1;
         this._log('screenrecord restart failed:', e.message);
-        if (this._restartFailures >= 3) {
+        if (this._restartFailures >= 5) {
           this._emit({ type: 'error', error: 'screenrecord 重启失败: ' + e.message });
         } else {
-          this._scheduleRestart(1000);
+          this._scheduleRestart(Math.min(2000, 400 * this._restartFailures));
         }
       }
     }, delayMs);
@@ -256,6 +274,10 @@ class ScreenRecordSession extends EventEmitter {
     this.videoHeight = size.height;
     this._sessionEmitted = false;
     this._restartFailures = 0;
+    // 立刻广播逻辑分辨率：静态画面起流时 screenrecord 可能长时间不出帧，
+    // 渲染端必须先用该尺寸做坐标换算，否则点击会因 size=0 被丢弃。
+    this._sessionEmitted = true;
+    this._emit({ type: 'session', width: this.videoWidth, height: this.videoHeight });
 
     const controlPromise = this._startControl();
     try {
@@ -274,7 +296,7 @@ class ScreenRecordSession extends EventEmitter {
     };
     // Give the control companion a short chance to come up before returning;
     // it keeps initializing in the background if slower than this.
-    await Promise.race([controlPromise, sleep(1200)]);
+    await Promise.race([controlPromise, sleep(2500)]);
     if (this.control && this.control.deviceName && !this.info.deviceName) {
       this.info.deviceName = this.control.deviceName;
     }
@@ -285,6 +307,8 @@ class ScreenRecordSession extends EventEmitter {
     return {
       ok: !!this.started,
       codec: this.codecString,
+      width: this.videoWidth,
+      height: this.videoHeight,
       config: this.lastConfig,
       keyframe: this.lastKeyframe,
     };
@@ -294,6 +318,9 @@ class ScreenRecordSession extends EventEmitter {
     if (this.control && typeof this.control.sendControl === 'function') {
       const r = this.control.sendControl(msg);
       if (r && r.ok) return r;
+      // control socket 已断（例如 control-only server 退出）：后台重建，避免之后所有点击
+      // 都静默落到 0.5–1s 的 adb input 上（表现为点击很卡）。
+      this._scheduleControlRestart();
     }
     if (!this.input) {
       this.input = new AdbInputController({
