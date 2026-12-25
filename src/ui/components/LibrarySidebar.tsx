@@ -283,6 +283,7 @@ export function LibrarySidebar({
   const [trustPort, setTrustPort] = useState('9400');
   const [trustBusy, setTrustBusy] = useState(false);
   const [irBoards, setIrBoards] = useState<Array<{ path: string; manufacturer?: string; isBoard: boolean; reason?: string }>>([]);
+  const [irBoardProbing, setIrBoardProbing] = useState(false);
   const [irStatus, setIrStatus] = useState('');
   const [irSending, setIrSending] = useState(false);
   const [panelQuery, setPanelQuery] = useState('');
@@ -314,11 +315,15 @@ export function LibrarySidebar({
     return () => window.clearTimeout(t);
   }, [expanded]);
 
-  const loadIrBoards = useCallback(async () => {
+  const loadIrBoards = useCallback(async (opts?: { force?: boolean; probe?: boolean }) => {
+    const probe = opts?.probe === true;
+    if (probe) setIrBoardProbing(true);
     try {
-      const r = await window.electronAPI?.irBoardList?.({ force: false, probe: false });
+      const r = await window.electronAPI?.irBoardList?.({ force: opts?.force === true, probe });
       setIrBoards(Array.isArray(r) ? r : []);
-    } catch { /* ignore */ }
+    } catch { /* ignore */ } finally {
+      if (probe) setIrBoardProbing(false);
+    }
   }, []);
 
   // Load net config once; explicit panel-open read-only refreshes.
@@ -883,9 +888,21 @@ export function LibrarySidebar({
       const hasAny = irItems.length > 0 || irBoardItems.length > 0;
       return (
         <>
+          <div style={{ display: 'flex', gap: 4, padding: '2px 0 6px', alignItems: 'center' }}>
+            <button
+              type="button"
+              data-testid="ir-sidebar-detect-board"
+              onClick={() => void loadIrBoards({ force: true, probe: true })}
+              disabled={irBoardProbing}
+              title="向 USB 串口写入探测帧，识别能回 0xF1 的红外小板（显式操作才会探测）"
+              style={{ ...miniBtnStyle, opacity: irBoardProbing ? 0.6 : 1 }}
+            >
+              {irBoardProbing ? '检测中…' : '检测红外小板'}
+            </button>
+          </div>
           {!hasAny && (
             <div data-testid="domain-empty-ir" style={emptyLineStyle}>
-              <span>未发现 IR 设备</span>
+              <span>{irBoardProbing ? '正在检测红外小板…' : '未发现 IR 设备（插上小板后点「检测红外小板」）'}</span>
             </div>
           )}
           {irItems.map(dev => (
