@@ -200,7 +200,7 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
   {
     "schema": 1,
     "app": "SeeleLink",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "notes": "更新说明",
     "publishedAt": "2026-12-25T00:00:00.000Z",
     "signing": {
@@ -210,18 +210,18 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
       "certificateSha1": "1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e",
       "designatedRequirement": "identifier \"com.seelelink.app\" and certificate leaf = H\"1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e\""
     },
-    "url": "http://10.18.224.106:8088/SeeleLink-0.1.8-mac-arm64-upgrade.zip",
+    "url": "http://10.18.224.106:8088/SeeleLink-0.1.9-mac-arm64-upgrade.zip",
     "urls": [
-      "http://10.18.224.106:8088/SeeleLink-0.1.8-mac-arm64-upgrade.zip",
-      "http://10.18.224.177:8088/SeeleLink-0.1.8-mac-arm64-upgrade.zip"
+      "http://10.18.224.106:8088/SeeleLink-0.1.9-mac-arm64-upgrade.zip",
+      "http://10.18.224.177:8088/SeeleLink-0.1.9-mac-arm64-upgrade.zip"
     ],
     "sha256": "<zip sha256>",
     "size": 123456,
     "asarSha256": "<app.asar sha256>",
     "assets": {
       "darwin-arm64": {
-        "name": "SeeleLink-0.1.8-mac-arm64-upgrade.zip",
-        "url": "http://10.18.224.106:8088/SeeleLink-0.1.8-mac-arm64-upgrade.zip",
+        "name": "SeeleLink-0.1.9-mac-arm64-upgrade.zip",
+        "url": "http://10.18.224.106:8088/SeeleLink-0.1.9-mac-arm64-upgrade.zip",
         "urls": ["http://10.18.224.106:8088/...", "http://10.18.224.177:8088/..."],
         "sha256": "<zip sha256>",
         "size": 123456,
@@ -266,12 +266,12 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
   多平台发布（同一版本号一套，预留三平台）：
   ```bash
   # 可一次传多个平台包（meta 默认 <zip>.meta.json）；未产出的平台自动写占位/外部交付说明
-  npm run publish:ota -- --package darwin-arm64=release/SeeleLink-0.1.8-mac-arm64-upgrade.zip \
-                        --package linux-x64=release/SeeleLink-0.1.8-linux-x64-upgrade.zip
+  npm run publish:ota -- --package darwin-arm64=release/SeeleLink-0.1.9-mac-arm64-upgrade.zip \
+                        --package linux-x64=release/SeeleLink-0.1.9-linux-x64-upgrade.zip
   # 也可用 --platform 过滤/指定平台键，例如单包覆盖：--zip <zip> --platform linux-x64
   ```
 
-  `scripts/publish-ota.cjs` 不再包含 Gitee Release 上传逻辑、不读取 `GITEE_TOKEN`；默认同步主机 `amax-106,dev-177`、远端目录 `~/seelelink-ota`（普通账号 HOME 下），更新仓库根 `update-manifest.json` 与 `SHA256SUMS`。当前仓库根目录的 `update-manifest.json` + `SHA256SUMS` 为 v0.1.8 三平台预留清单与校验。
+  `scripts/publish-ota.cjs` 不再包含 Gitee Release 上传逻辑、不读取 `GITEE_TOKEN`；默认同步主机 `amax-106,dev-177`、远端目录 `~/seelelink-ota`（普通账号 HOME 下），更新仓库根 `update-manifest.json` 与 `SHA256SUMS`。当前仓库根目录的 `update-manifest.json` + `SHA256SUMS` 为 v0.1.9 三平台预留清单与校验。
 - **106/177 自建只读静态服务**：普通账号在 `~/seelelink-ota/` 放 `update-manifest.json`、`SHA256SUMS`、升级 zip 与分卷；`scripts/ota-static-server.py`（Python 3.6+，GET/HEAD、禁用目录列表、无鉴权/无上传）监听 `0.0.0.0:8088`。启动命令：
 
   ```bash
