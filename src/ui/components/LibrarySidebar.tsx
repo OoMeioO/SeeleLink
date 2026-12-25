@@ -1,9 +1,9 @@
 /**
- * LibrarySidebar — Omni v4.3 left sidebar: 7 functional domain icons +
+ * LibrarySidebar — Omni v4.3 left sidebar: 9 functional domain icons +
  * second-level domain detail panel.
  *
  * 第 1 级：功能域图标轨（48px 仅图标，悬停出全名称；176px 图标 + 全名称）
- *   终端 · 串口 · Tailnet · Android · IR · 设备 · FTP
+ *   SSH · 终端 · WebSocket · 串口 · Tailnet · Android · IR · 设备 · FTP
  * 第 2 级：选中域详情面板（240px，最多 3 节）
  *   自动发现 / 已保存·最近 / 私有工具折叠区（默认折叠）
  *
@@ -15,7 +15,7 @@ import {
   Terminal, Cable, Waypoints, Smartphone, RadioTower, HardDrive, FolderOpen,
   RefreshCw, Loader, Star, MoreHorizontal, X, Power, RotateCcw, Copy,
   Pencil, CopyPlus, Columns, Download, Play, Folder, ChevronDown, ChevronRight,
-  ShieldCheck, Network, Plus, Wifi,
+  ShieldCheck, Network, Plus, Wifi, Server, Globe,
   type LucideIcon,
 } from 'lucide-react';
 import type {
@@ -49,7 +49,9 @@ import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
+  ssh: Server,
   terminal: Terminal,
+  websocket: Globe,
   cable: Cable,
   network: Waypoints,
   smartphone: Smartphone,
@@ -63,7 +65,7 @@ const ROW_ICONS: Record<string, LucideIcon> = {
   cable: Cable,
   network: Network,
   folder: Folder,
-  globe: Terminal,
+  globe: Globe,
   smartphone: Smartphone,
   tv: RadioTower,
   monitor: HardDrive,
@@ -115,6 +117,8 @@ export interface LibrarySidebarProps {
   onOpenInSplit?: (conn: SavedConn) => void;
   onExportLog?: (conn: SavedConn) => void;
   onNewConnection: () => void;
+  onNewSsh?: () => void;
+  onNewWebsocket?: () => void;
   onNewFtp?: () => void;
   onOpenLocalShell?: (opt: LocalShellOption) => void;
   serialPorts: ComPortInfo[];
@@ -210,6 +214,8 @@ export function LibrarySidebar({
   onOpenInSplit,
   onExportLog,
   onNewConnection,
+  onNewSsh,
+  onNewWebsocket,
   onNewFtp,
   onOpenLocalShell,
   serialPorts,
@@ -280,11 +286,33 @@ export function LibrarySidebar({
   const [irStatus, setIrStatus] = useState('');
   const [irSending, setIrSending] = useState(false);
   const [panelQuery, setPanelQuery] = useState('');
+  const [animate, setAnimate] = useState(false);
+  const [panelMounted, setPanelMounted] = useState(mode === 'expanded');
+  const [panelShown, setPanelShown] = useState(mode === 'expanded');
+  const [focusedDomain, setFocusedDomain] = useState<DomainId | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const domain = getDomain(selectedDomain);
   const domainDef: DomainDef = domain;
   const expanded = mode === 'expanded';
+
+  // Enable transitions only after the first paint so initial render never animates in.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => setAnimate(true));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  // Keep the detail panel mounted for the 180ms collapse animation, then unmount.
+  useEffect(() => {
+    if (expanded) {
+      setPanelMounted(true);
+      const id = requestAnimationFrame(() => setPanelShown(true));
+      return () => cancelAnimationFrame(id);
+    }
+    setPanelShown(false);
+    const t = window.setTimeout(() => setPanelMounted(false), 180);
+    return () => window.clearTimeout(t);
+  }, [expanded]);
 
   const loadIrBoards = useCallback(async () => {
     try {
@@ -1099,7 +1127,9 @@ export function LibrarySidebar({
   const fold = renderPrivateTools();
   const hasFold = fold !== null && fold !== undefined && selectedDomain !== 'terminal';
 
-  // ── Rail (level 1) ───────────────────────────────────────────────────────
+  // ── Rail (level 1): fixed 48px icon rail + collapsible 128px label column ─
+  // The icon rail is a fixed anchor (identical geometry in expanded/icons);
+  // only the label column (128px) and the detail panel (240px) reveal/hide.
   const rail = (
     <div
       data-testid="domain-rail"
@@ -1107,25 +1137,39 @@ export function LibrarySidebar({
       aria-label="功能域"
       style={{
         width: expanded ? 176 : 48,
-        minWidth: expanded ? 176 : 48,
-        maxWidth: expanded ? 176 : 48,
+        minWidth: 0,
         flexShrink: 0,
         display: 'flex',
-        flexDirection: 'column',
-        alignItems: expanded ? 'stretch' : 'center',
-        padding: expanded ? '8px 6px' : '8px 0',
-        gap: expanded ? 2 : 4,
+        flexDirection: 'row',
+        alignItems: 'stretch',
         backgroundColor: 'var(--bg-secondary, #131418)',
-        borderRight: expanded ? 'none' : '1px solid var(--border, #262A33)',
+        overflow: 'hidden',
         boxSizing: 'border-box',
         minHeight: 0,
-        overflowY: 'auto',
+        transition: animate ? 'width 180ms cubic-bezier(0.2, 0, 0, 1)' : 'none',
       }}
     >
-      {DOMAINS.map((d) => {
-        const Icon = RAIL_ICONS[d.icon] || Terminal;
-        const active = !homeOverview && d.id === selectedDomain;
-        if (!expanded) {
+      <div
+        data-testid="domain-icon-rail"
+        style={{
+          width: 48,
+          minWidth: 48,
+          maxWidth: 48,
+          flexShrink: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          padding: '8px 6px',
+          gap: 4,
+          boxSizing: 'border-box',
+          minHeight: 0,
+          overflowY: 'auto',
+        }}
+      >
+        {DOMAINS.map((d) => {
+          const Icon = RAIL_ICONS[d.icon] || Terminal;
+          const active = !homeOverview && d.id === selectedDomain;
+          const showTip = !expanded && (hoveredDomain ? hoveredDomain === d.id : focusedDomain === d.id);
           return (
             <button
               key={d.id}
@@ -1134,11 +1178,12 @@ export function LibrarySidebar({
               data-domain-id={d.id}
               data-active={active ? 'true' : 'false'}
               aria-label={d.label}
-              aria-pressed={active ? 'true' : 'false'}
-              title={d.label}
+              aria-current={active ? 'page' : undefined}
               onClick={() => onSelectDomain(d.id)}
               onMouseEnter={() => setHoveredDomain(d.id)}
               onMouseLeave={() => setHoveredDomain(cur => (cur === d.id ? null : cur))}
+              onFocus={() => setFocusedDomain(d.id)}
+              onBlur={() => setFocusedDomain(cur => (cur === d.id ? null : cur))}
               style={{
                 position: 'relative',
                 width: 36,
@@ -1157,7 +1202,7 @@ export function LibrarySidebar({
               }}
             >
               <Icon size={18} />
-              {hoveredDomain === d.id && (
+              {showTip && (
                 <span
                   role="tooltip"
                   data-testid="domain-rail-tip"
@@ -1183,41 +1228,51 @@ export function LibrarySidebar({
               )}
             </button>
           );
-        }
-        return (
-          <button
-            key={d.id}
-            type="button"
-            data-testid={`domain-rail-${d.id}`}
-            data-domain-id={d.id}
-            data-active={active ? 'true' : 'false'}
-            aria-current={active ? 'page' : undefined}
-            title={d.label}
-            onClick={() => onSelectDomain(d.id)}
-            style={{
-              height: 36,
-              padding: '0 9px',
-              borderRadius: 7,
-              border: 'none',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              cursor: 'pointer',
-              flexShrink: 0,
-              backgroundColor: active ? 'var(--primary-subtle, #7FA8FF1F)' : 'transparent',
-              color: active ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
-              boxShadow: active ? 'inset 2px 0 0 var(--primary, #7FA8FF)' : 'none',
-              fontSize: 12.5,
-              fontWeight: active ? 500 : 400,
-              textAlign: 'left',
-              boxSizing: 'border-box',
-            }}
-          >
-            <Icon size={17} style={{ flexShrink: 0 }} />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.label}</span>
-          </button>
-        );
-      })}
+        })}
+      </div>
+      <div
+        data-testid="domain-labels"
+        aria-hidden={expanded ? undefined : 'true'}
+        style={{
+          width: 128,
+          minWidth: 128,
+          maxWidth: 128,
+          flexShrink: 0,
+          padding: '8px 8px 8px 4px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+          boxSizing: 'border-box',
+          minHeight: 0,
+          overflow: 'hidden',
+          opacity: expanded ? 1 : 0,
+          transition: animate ? `opacity 120ms ease ${expanded ? '40ms' : '0ms'}` : 'none',
+        }}
+      >
+        {DOMAINS.map((d) => {
+          const active = !homeOverview && d.id === selectedDomain;
+          return (
+            <div
+              key={d.id}
+              data-domain-label={d.id}
+              style={{
+                height: 36,
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                padding: '0 8px',
+                boxSizing: 'border-box',
+                borderRadius: 8,
+                fontSize: 12.5,
+                fontWeight: active ? 500 : 400,
+                color: active ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
+              }}
+            >
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.label}</span>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 
@@ -1248,34 +1303,55 @@ export function LibrarySidebar({
     <button
       type="button"
       data-testid={selectedDomain === 'ftp' ? 'domain-new-ftp' : 'domain-new-connection'}
-      aria-label={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
-      title={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
-      onClick={() => { if (selectedDomain === 'ftp') onNewFtp?.(); else onNewConnection(); }}
+      aria-label={selectedDomain === 'ftp' ? '新建 FTP 连接' : selectedDomain === 'ssh' ? '新建 SSH 连接' : selectedDomain === 'terminal' ? '新建终端连接' : selectedDomain === 'websocket' ? '新建 WebSocket 连接' : '新建连接'}
+      title={selectedDomain === 'ftp' ? '新建 FTP 连接' : selectedDomain === 'ssh' ? '新建 SSH 连接' : selectedDomain === 'terminal' ? '新建终端连接' : selectedDomain === 'websocket' ? '新建 WebSocket 连接' : '新建连接'}
+      onClick={() => {
+        if (selectedDomain === 'ftp') onNewFtp?.();
+        else if (selectedDomain === 'ssh' && onNewSsh) onNewSsh();
+        else if (selectedDomain === 'websocket' && onNewWebsocket) onNewWebsocket();
+        else onNewConnection();
+      }}
       style={headerAddBtnStyle}
     >
       <Plus size={14} />
     </button>
   );
 
-  const panel = expanded ? (
+  const panel = panelMounted ? (
     <div
       data-testid="domain-panel"
       data-domain-panel={homeOverview ? undefined : selectedDomain}
       data-home-overview={homeOverview ? '1' : undefined}
+      aria-hidden={panelShown ? undefined : 'true'}
       style={{
-        width: 240,
-        minWidth: 240,
+        width: panelShown ? 240 : 0,
+        minWidth: 0,
         maxWidth: 240,
         flexShrink: 0,
         display: 'flex',
         flexDirection: 'column',
         backgroundColor: 'var(--bg-secondary, #131418)',
-        borderRight: '1px solid var(--border, #262A33)',
         boxSizing: 'border-box',
         minHeight: 0,
         overflow: 'hidden',
+        opacity: panelShown ? 1 : 0,
+        transition: animate ? 'width 180ms cubic-bezier(0.2, 0, 0, 1), opacity 120ms ease' : 'none',
       }}
     >
+      <div
+        data-testid="domain-panel-inner"
+        style={{
+          width: 240,
+          minWidth: 240,
+          maxWidth: 240,
+          flexShrink: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          minHeight: 0,
+          overflow: 'hidden',
+        }}
+      >
       {homeOverview ? (
         <>
           <div
@@ -1424,11 +1500,13 @@ export function LibrarySidebar({
       </div>
       </>
       )}
+      </div>
     </div>
   ) : null;
 
   return (
     <aside
+      id="library-sidebar"
       data-testid="library-sidebar"
       data-sidebar-mode={mode}
       data-domain={selectedDomain}
@@ -1438,6 +1516,11 @@ export function LibrarySidebar({
         flexShrink: 0,
         minHeight: 0,
         height: '100%',
+        width: expanded ? 416 : 48,
+        boxSizing: 'border-box',
+        borderRight: '1px solid var(--border, #262A33)',
+        overflow: 'hidden',
+        transition: animate ? 'width 180ms cubic-bezier(0.2, 0, 0, 1)' : 'none',
         ...(overlay ? {
           position: 'absolute' as const,
           top: 0,

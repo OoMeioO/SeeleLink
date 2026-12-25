@@ -1,8 +1,8 @@
 /**
  * v4.3 Omni shell E2E (hidden Electron window).
  *
- * Verifies the Owner-approved v4.3 shell: 5-control global bar, 7-domain
- * left sidebar (expanded / icons / hidden), simplified Home, hidden empty
+ * Verifies the Owner-approved v4.3 shell: 5-control global bar, 9-domain
+ * left sidebar (expanded / icons, no hidden state), simplified Home, hidden empty
  * SessionTabs, PaneHeader split/inspector, Settings (6 sections + embedded
  * tools), simplified Omni status bar, narrow drawer and TerminalPanel
  * keep-alive. Launches with `--hidden` (no visible window) and isolated HOME.
@@ -135,7 +135,7 @@ function record(id, title, status, expected, actual) {
       homeInfo.page && homeInfo.title === '开始连接' && !homeInfo.hasQuick && !homeInfo.hasBanner && homeInfo.hasEmpty && homeInfo.hasNewBtn && !homeInfo.hasTools ? 'PASS' : 'FAIL',
       { title: '开始连接', noQuick: true, noBanner: true, empty: true, newBtn: true }, homeInfo);
 
-    // ── 3. Sidebar: 7 domains, expanded rail + panel ──────────────────────
+    // ── 3. Sidebar: 9 domains (SSH / 终端 / WebSocket separated), expanded rail + panel
     const railInfo = await win.evaluate(() => {
       const sb = document.querySelector('[data-testid="library-sidebar"]');
       const rail = document.querySelector('[data-testid="domain-rail"]');
@@ -146,15 +146,60 @@ function record(id, title, status, expected, actual) {
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         width: sb?.getBoundingClientRect().width,
         railWidth: rail?.getBoundingClientRect().width,
+        iconRailWidth: document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width,
+        labelsWidth: document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width,
         panelWidth: document.querySelector('[data-testid="domain-panel"]')?.getBoundingClientRect().width,
         noTools: !sb?.querySelector('[data-testid^="library-tool-"]'),
         noNew: !sb?.querySelector('[data-testid="library-new-connection"]'),
       };
     });
-    record('OMNI-RAIL', 'Sidebar expanded: 7 domain icons + 176px names rail + 240px panel',
-      railInfo.mode === 'expanded' && railInfo.domains.length === 7 && railInfo.panel && railInfo.noTools && railInfo.noNew
-        && Math.round(railInfo.railWidth) === 176 && Math.round(railInfo.panelWidth) === 240 ? 'PASS' : 'FAIL',
-      { domains: 7, rail: 176, panel: 240 }, railInfo);
+    record('OMNI-RAIL', 'Sidebar expanded: 9 domain icons + 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
+      railInfo.mode === 'expanded' && railInfo.domains.length === 9 && railInfo.domains[0] === 'ssh' && railInfo.domains[1] === 'terminal' && railInfo.domains[2] === 'websocket'
+        && railInfo.panel && railInfo.noTools && railInfo.noNew
+        && Math.round(railInfo.railWidth) === 176 && Math.round(railInfo.iconRailWidth) === 48
+        && Math.round(railInfo.labelsWidth) === 128 && Math.round(railInfo.panelWidth) === 240 ? 'PASS' : 'FAIL',
+      { domains: 9, first: ['ssh', 'terminal', 'websocket'], rail: 176, iconRail: 48, labels: 128, panel: 240 }, railInfo);
+
+    // SSH / 终端 / WebSocket are separate domains
+    await win.click('[data-testid="domain-rail-ssh"]');
+    await win.waitForTimeout(300);
+    const sshPanel = await win.evaluate(() => ({
+      domain: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+      viewName: document.querySelector('[data-testid="global-view-name"]')?.textContent || '',
+      shell: !!document.querySelector('[data-testid^="local-shell-"]'),
+      sections: [...document.querySelectorAll('[data-domain-section]')].map((s) => s.getAttribute('data-domain-section')),
+    }));
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(300);
+    await win.click('[data-testid="domain-rail-terminal"]');
+    await win.waitForTimeout(300);
+    const termPanel = await win.evaluate(() => ({
+      domain: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+      viewName: document.querySelector('[data-testid="global-view-name"]')?.textContent || '',
+      shell: document.querySelectorAll('[data-testid^="local-shell-"]').length,
+      sections: [...document.querySelectorAll('[data-domain-section]')].map((s) => s.getAttribute('data-domain-section')),
+    }));
+    record('OMNI-SSH-TERMINAL-SPLIT', 'SSH and 终端 are separate rail domains/panels (SSH has no local-shell; 终端 has local shell)',
+      sshPanel.domain === 'ssh' && sshPanel.viewName === 'SSH' && !sshPanel.shell
+        && termPanel.domain === 'terminal' && termPanel.viewName === '终端' && termPanel.shell >= 1
+        && termPanel.sections.includes('local-shell') ? 'PASS' : 'FAIL',
+      { ssh: 'SSH', terminal: '终端 + 本地 Shell' }, { sshPanel, termPanel });
+
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(300);
+    await win.click('[data-testid="domain-rail-websocket"]');
+    await win.waitForTimeout(300);
+    const wsPanel = await win.evaluate(() => ({
+      domain: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+      viewName: document.querySelector('[data-testid="global-view-name"]')?.textContent || '',
+      shell: document.querySelectorAll('[data-testid^="local-shell-"]').length,
+      newLabel: document.querySelector('[data-testid="domain-new-connection"]')?.getAttribute('aria-label') || '',
+      sections: [...document.querySelectorAll('[data-domain-section]')].map((s) => s.getAttribute('data-domain-section')),
+    }));
+    record('OMNI-WEBSOCKET-DOMAIN', 'WebSocket is its own rail domain/panel (no local shell, WebSocket-specific + action)',
+      wsPanel.domain === 'websocket' && wsPanel.viewName === 'WebSocket' && wsPanel.shell === 0
+        && !wsPanel.sections.includes('local-shell') && wsPanel.newLabel === '新建 WebSocket 连接' ? 'PASS' : 'FAIL',
+      { domain: 'websocket', viewName: 'WebSocket', newLabel: '新建 WebSocket 连接' }, wsPanel);
 
     await win.waitForTimeout(3300); // let the first-run toast clear for screenshots
     await shot('01-home-expanded-terminal.png');
@@ -190,16 +235,26 @@ function record(id, title, status, expected, actual) {
     const iconsInfo = await win.evaluate(() => {
       const sb = document.querySelector('[data-testid="library-sidebar"]');
       const rail = document.querySelector('[data-testid="domain-rail"]');
+      const iconRail = document.querySelector('[data-testid="domain-icon-rail"]');
+      const labels = document.querySelector('[data-testid="domain-labels"]');
       return {
         mode: sb?.getAttribute('data-sidebar-mode'),
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         railWidth: rail?.getBoundingClientRect().width,
+        iconRailWidth: iconRail?.getBoundingClientRect().width,
+        labelsWidth: labels?.getBoundingClientRect().width,
+        labelsHidden: labels?.getAttribute('aria-hidden'),
         asideWidth: sb?.getBoundingClientRect().width,
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       };
     });
-    record('OMNI-ICONS', 'Same-domain click collapses panel to 48px icon rail',
-      iconsInfo.mode === 'icons' && !iconsInfo.panel && Math.round(iconsInfo.railWidth) === 48 && Math.round(iconsInfo.asideWidth) === 48 ? 'PASS' : 'FAIL',
-      { mode: 'icons', railWidth: 48 }, iconsInfo);
+    record('OMNI-ICONS', 'Same-domain click collapses panel to 48px icon rail (fixed 48px icon rail, 128px labels hidden)',
+      iconsInfo.mode === 'icons' && !iconsInfo.panel && Math.round(iconsInfo.railWidth) === 48 && Math.round(iconsInfo.asideWidth) === 48
+        && Math.round(iconsInfo.iconRailWidth) === 48 && Math.round(iconsInfo.labelsWidth) === 128 && iconsInfo.labelsHidden === 'true' ? 'PASS' : 'FAIL',
+      { mode: 'icons', railWidth: 48, iconRail: 48, labels: 128 }, iconsInfo);
     try {
       await win.hover('[data-testid="domain-rail-android"]');
       await win.waitForSelector('[data-testid="domain-rail-tip"]', { timeout: 2500 }).catch(() => {});
@@ -221,25 +276,41 @@ function record(id, title, status, expected, actual) {
         lanScan: !!document.querySelector('[data-testid="android-lan-scan"]'),
         manualIp: !!document.querySelector('input[aria-label="手动 IP"]'),
         fold: document.querySelector('[data-testid="domain-fold-android-quickkeys"]')?.getAttribute('aria-expanded'),
+        iconRailWidth: document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width,
+        labelsWidth: document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width,
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       };
     });
     record('OMNI-ANDROID', 'Android panel: scan/manual IP + folded quick keys',
       androidInfo.mode === 'expanded' && androidInfo.domain === 'android' && androidInfo.lanScan && androidInfo.manualIp && androidInfo.fold === 'false' ? 'PASS' : 'FAIL',
       { domain: 'android', lanScan: true, manualIp: true, fold: 'false' }, androidInfo);
+    const railStable = iconsInfo.iconRects.length === 9 && iconsInfo.iconRects.every((r, i) => {
+      const a = androidInfo.iconRects[i];
+      return a && a.id === r.id && ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - r[k]) <= 0.5);
+    });
+    record('RAIL-STABLE', 'Icons do not move between icons and expanded states (all 9 icon rects within 0.5px)',
+      railStable && Math.round(androidInfo.iconRailWidth) === 48 && Math.round(androidInfo.labelsWidth) === 128
+        && androidInfo.labelsHidden === null ? 'PASS' : 'FAIL',
+      { iconRail: 48, labels: 128, maxDeltaPx: 0.5 }, { before: iconsInfo.iconRects, after: androidInfo.iconRects });
 
-    // ── 7. Global bar [≡] cycles expanded → icons → hidden → expanded ─────
+    // ── 7. Global bar [≡] toggles expanded ↔ icons (no hidden state) ──────
     const modes = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       await win.click('[data-testid="global-sidebar-toggle"]');
-      await win.waitForTimeout(200);
+      await win.waitForTimeout(260);
       modes.push(await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none',
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
       })));
     }
-    record('OMNI-CYCLE', '[≡] cycles expanded → icons → hidden → expanded',
-      modes[0].mode === 'icons' && modes[1].mode === 'none' && modes[2].mode === 'expanded' ? 'PASS' : 'FAIL',
-      ['icons', 'none', 'expanded'], modes);
+    record('OMNI-CYCLE', '[≡] toggles expanded ↔ icons (never fully hidden)',
+      modes.map((m) => m.mode).join(',') === 'icons,expanded,icons,expanded'
+        && !modes[0].panel && modes[1].panel && !modes[2].panel && modes[3].panel ? 'PASS' : 'FAIL',
+      ['icons', 'expanded', 'icons', 'expanded'], modes);
 
     // ── 8. Settings: no app sidebar, 6 sections, tools embedded ───────────
     await win.click('[data-testid="global-settings-button"]');

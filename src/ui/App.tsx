@@ -466,7 +466,6 @@ export default function App() {
   const recentConnectionIds = useUiStore(s => s.recentConnectionIds);
   const activeView = useUiStore(s => s.activeView);
   const setActiveView = useUiStore(s => s.setActiveView);
-  const sidebarCollapsed = useUiStore(s => s.sidebarCollapsed);
   const sidebarMode = useUiStore(s => s.sidebarMode);
   const cycleSidebarMode = useUiStore(s => s.cycleSidebarMode);
   const setSidebarMode = useUiStore(s => s.setSidebarMode);
@@ -482,7 +481,9 @@ export default function App() {
   const [settingsTool, setSettingsTool] = useState<SettingsToolId>('presets');
   const [irLibraryTab, setIrLibraryTab] = useState<'commands' | 'sequences' | 'types'>('commands');
   const isOmni = layoutPreset === 'omni';
-  const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : sidebarCollapsed;
+  // Owner 12-25: no fully-hidden sidebar on wide windows — collapsed means
+  // the 48px icon-only rail. Narrow windows still use an overlay drawer.
+  const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : false;
   const omniSettingsView = isOmni && activeView !== 'home' && activeView.kind === 'tool'
     && ['settings', 'presets', 'logs', 'ir-library', 'adb-bridge'].includes(activeView.id);
   const settingsToolView: SettingsToolId | null = isOmni && activeView !== 'home' && activeView.kind === 'tool'
@@ -3105,7 +3106,7 @@ export default function App() {
         <GlobalBar
           viewName={currentViewName}
           onGoHome={() => setActiveView('home')}
-          sidebarMode={isNarrow ? (narrowDrawerOpen ? 'expanded' : 'hidden') : sidebarMode}
+          sidebarMode={isNarrow ? (narrowDrawerOpen ? 'expanded' : 'icons') : sidebarMode}
           onToggleSidebar={handleToggleSidebar}
           onOpenPalette={() => useUiStore.getState().setPaletteOpen(true)}
           onNewConnection={openProtocolPicker}
@@ -3116,7 +3117,7 @@ export default function App() {
         />
       )}
       <div style={{ ...styles.content, ...(isOmni ? { position: 'relative' as const } : null) }}>
-        {/* Omni v4.3 left sidebar: 7 domain icons + domain detail panel.
+        {/* Omni v4.3 left sidebar: 8 domain icons (SSH + 终端 separated) + domain detail panel.
             Settings views do not render the app sidebar (settings nav owns the left column). */}
         {isOmni && !omniSettingsView && (
           <>
@@ -3153,6 +3154,8 @@ export default function App() {
             onOpenInSplit={openConnectionInSplit}
             onExportLog={exportConnectionLog}
             onNewConnection={openProtocolPicker}
+            onNewSsh={() => openConnectionForm('ssh')}
+            onNewWebsocket={() => openConnectionForm('websocket')}
             onNewFtp={() => openConnectionForm('ftp')}
             onOpenLocalShell={openLocalShell}
             serialPorts={availableComPorts}

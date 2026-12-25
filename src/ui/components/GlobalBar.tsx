@@ -28,15 +28,13 @@ export interface GlobalBarProps {
 }
 
 const SIDEBAR_TITLE: Record<SidebarMode, string> = {
-  expanded: '折叠侧栏（⌘B）',
-  icons: '隐藏侧栏（⌘B）',
-  hidden: '展开侧栏（⌘B）',
+  expanded: '折叠为图标栏（⌘B）',
+  icons: '展开侧栏（⌘B）',
 };
 
 const SIDEBAR_LABEL: Record<SidebarMode, string> = {
   expanded: '折叠侧栏',
-  icons: '隐藏侧栏',
-  hidden: '展开侧栏',
+  icons: '展开侧栏',
 };
 
 export function GlobalBar({
@@ -78,7 +76,8 @@ export function GlobalBar({
         type="button"
         data-testid="global-sidebar-toggle"
         aria-label={sidebarLabel}
-        aria-pressed={sidebarMode === 'hidden' ? 'true' : 'false'}
+        aria-expanded={sidebarMode === 'expanded' ? 'true' : 'false'}
+        aria-controls="library-sidebar"
         title={sidebarTitle}
         onClick={onToggleSidebar}
         style={{
@@ -90,7 +89,7 @@ export function GlobalBar({
           borderRadius: 6,
           border: 'none',
           background: 'transparent',
-          color: sidebarMode === 'hidden' ? 'var(--text-secondary, #A6AAB3)' : 'var(--text, #ECEDEF)',
+          color: sidebarMode === 'icons' ? 'var(--text-secondary, #A6AAB3)' : 'var(--text, #ECEDEF)',
           cursor: 'pointer',
           flexShrink: 0,
         }}

@@ -9,7 +9,7 @@
  *      (⌘K / input / arrows / Enter / ESC / groups / pages mode), protocol
  *      picker (all 9 protocols), settings gear + ⌘,, settings hides + 新建,
  *      narrow window (<960) Omnibar icon + drawer;
- *   §2 7 domains: active state, tooltip, same-domain collapse, discovery /
+ *   §2 9 domains (SSH / 终端 / WebSocket separated): active state, tooltip, same-domain collapse, discovery /
  *      refresh / pair / manual add / trust / token / empty states, saved rows,
  *      favorite + context menu, all private-tool folds;
  *   §3 Home: empty state + new connection, 2×2 recent cards, no legacy
@@ -43,6 +43,7 @@ const SEED = {
   connections: [
     { id: 'conn-ssh', name: '演示 SSH', type: 'ssh', host: '192.0.2.10', port: '22', username: 'demo' },
     { id: 'conn-shell', name: '本地 Zsh', type: 'cmd' },
+    { id: 'conn-ws', name: '演示 WS', type: 'websocket', url: 'ws://127.0.0.1:9000' },
     { id: 'conn-serial', name: 'Mock 串口', type: 'serial', serialPort: '/dev/cu.seelelink-fake1', baudRate: '115200' },
     { id: 'conn-ftp', name: '演示 FTP', type: 'ftp', host: '127.0.0.1', port: '21', username: 'demo', password: 'demo' },
     { id: 'conn-tailnet', name: '实验室串口', type: 'netserial', host: '100.64.0.20', port: '9400', serialHost: '100.64.0.20', serialTcpPort: 9400, serialTransport: 'tcp', baudRate: '115200' },
@@ -61,8 +62,8 @@ const SEED = {
   },
 };
 
-const DOMAIN_LABELS = { terminal: '终端', serial: '串口', tailnet: 'Tailnet', android: 'Android', ir: 'IR', device: '设备', ftp: 'FTP' };
-const DOMAIN_IDS = ['terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp'];
+const DOMAIN_LABELS = { ssh: 'SSH', terminal: '终端', websocket: 'WebSocket', serial: '串口', tailnet: 'Tailnet', android: 'Android', ir: 'IR', device: '设备', ftp: 'FTP' };
+const DOMAIN_IDS = ['ssh', 'terminal', 'websocket', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp'];
 const FOLD_KEYS = { serial: 'serial-presets', android: 'android-quickkeys', tailnet: 'tailnet-manual', device: 'device-trust', ir: 'ir-quick', ftp: 'ftp-transfer' };
 const FOLD_PANELS = { serial: 'serial-presets-panel', android: 'android-quickkeys-panel', tailnet: 'tailnet-tools-panel', device: 'device-tools-panel', ir: 'ir-tools-panel', ftp: 'ftp-tools-panel' };
 
@@ -150,9 +151,9 @@ async function main() {
     // ── 1. Global bar: sidebar cycle, view name, settings, + 新建, narrow ──
     try {
       const cycle = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         await win.click('[data-testid="global-sidebar-toggle"]');
-        await H.sleep(180);
+        await H.sleep(260);
         cycle.push(await win.evaluate(() => ({
           mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none',
           panel: !!document.querySelector('[data-testid="domain-panel"]'),
@@ -160,20 +161,21 @@ async function main() {
           stored: localStorage.getItem('seelelink-sidebar-mode'),
         })));
       }
-      check('BAR-SIDEBAR-CYCLE', '[≡] cycles expanded → icons → hidden → expanded with matching labels + persistence',
-        cycle[0].mode === 'icons' && !cycle[0].panel && cycle[1].mode === 'none' && !cycle[1].panel && cycle[2].mode === 'expanded' && cycle[2].panel
-          && cycle[0].stored === 'icons' && cycle[1].stored === 'hidden' && cycle[2].stored === 'expanded'
-          && cycle[0].label === '隐藏侧栏' && cycle[1].label === '展开侧栏' && cycle[2].label === '折叠侧栏',
-        { modes: ['icons', 'none', 'expanded'], labels: ['隐藏侧栏', '展开侧栏', '折叠侧栏'] }, cycle);
+      check('BAR-SIDEBAR-CYCLE', '[≡] toggles expanded ↔ icons (never fully hidden) with matching labels + persistence',
+        cycle.map((c) => c.mode).join(',') === 'icons,expanded,icons,expanded'
+          && !cycle[0].panel && cycle[1].panel && !cycle[2].panel && cycle[3].panel
+          && cycle[0].stored === 'icons' && cycle[1].stored === 'expanded' && cycle[2].stored === 'icons' && cycle[3].stored === 'expanded'
+          && cycle[0].label === '展开侧栏' && cycle[1].label === '折叠侧栏' && cycle[2].label === '展开侧栏' && cycle[3].label === '折叠侧栏',
+        { modes: ['icons', 'expanded', 'icons', 'expanded'], labels: ['展开侧栏', '折叠侧栏', '展开侧栏', '折叠侧栏'] }, cycle);
 
       const kb = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 2; i++) {
         await H.press(win, 'Meta+b');
         await H.sleep(120);
         kb.push(await win.evaluate(() => document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none'));
       }
-      check('BAR-SIDEBAR-CMD-B', '⌘B cycles sidebar expanded → icons → hidden → expanded',
-        kb[0] === 'icons' && kb[1] === 'none' && kb[2] === 'expanded', ['icons', 'none', 'expanded'], kb);
+      check('BAR-SIDEBAR-CMD-B', '⌘B toggles sidebar expanded ↔ icons (never fully hidden)',
+        kb[0] === 'icons' && kb[1] === 'expanded', ['icons', 'expanded'], kb);
 
       // view name from a domain view returns home
       await win.click('[data-testid="domain-rail-serial"]');
@@ -456,22 +458,25 @@ async function main() {
       rec.record('SEC2-FATAL', 'Omnibar', 'FAIL', 'no exception', e.stack || e.message);
     }
 
-    // ── 3. Left sidebar: 7 domains, panels, folds, discovery ──────────────
+    // ── 3. Left sidebar: 9 domains (SSH / 终端 / WebSocket separated), panels, folds, discovery
     try {
       await H.goHome(win);
       const rail = await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         domains: [...document.querySelectorAll('[data-testid="domain-rail"] [data-domain-id]')].map((e) => ({ id: e.getAttribute('data-domain-id'), label: e.getAttribute('aria-label') || e.getAttribute('title') || '' })),
         railWidth: Math.round(document.querySelector('[data-testid="domain-rail"]')?.getBoundingClientRect().width || 0),
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
         panelWidth: Math.round(document.querySelector('[data-testid="domain-panel"]')?.getBoundingClientRect().width || 0),
       }));
-      check('RAIL-7', 'left sidebar shows the 7 domains in order with full labels, 176px rail + 240px panel',
+      check('RAIL-9', 'left sidebar shows the 9 domains in order with full labels, 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
         rail.mode === 'expanded' && rail.domains.map((d) => d.id).join(',') === DOMAIN_IDS.join(',')
-          && rail.domains.every((d) => d.label === DOMAIN_LABELS[d.id]) && rail.railWidth === 176 && rail.panelWidth === 240,
-        { ids: DOMAIN_IDS, labels: DOMAIN_LABELS, railWidth: 176, panelWidth: 240 }, rail);
+          && rail.domains.every((d) => d.label === DOMAIN_LABELS[d.id]) && rail.railWidth === 176
+          && rail.iconRailWidth === 48 && rail.labelsWidth === 128 && rail.panelWidth === 240,
+        { ids: DOMAIN_IDS, labels: DOMAIN_LABELS, railWidth: 176, iconRail: 48, labels: 128, panelWidth: 240 }, rail);
 
       const domainResults = {};
-      for (const id of ['serial', 'tailnet', 'android', 'ir', 'device', 'ftp', 'terminal']) {
+      for (const id of DOMAIN_IDS) {
         await win.click(`[data-testid="domain-rail-${id}"]`);
         await H.sleep(id === 'android' ? 900 : 450);
         const info = await win.evaluate((domainId) => {
@@ -513,6 +518,12 @@ async function main() {
       }
 
       const dOk = {
+        ssh: domainResults.ssh.panelDomain === 'ssh' && domainResults.ssh.active === 'true' && domainResults.ssh.headerNew
+          && domainResults.ssh.libItems.includes('conn-ssh') && !domainResults.ssh.libItems.includes('conn-shell') && !domainResults.ssh.libItems.includes('conn-ws')
+          && domainResults.ssh.shellOpts.length === 0,
+        websocket: domainResults.websocket.panelDomain === 'websocket' && domainResults.websocket.active === 'true' && domainResults.websocket.headerNew
+          && domainResults.websocket.libItems.includes('conn-ws') && !domainResults.websocket.libItems.includes('conn-shell') && !domainResults.websocket.libItems.includes('conn-ssh')
+          && domainResults.websocket.shellOpts.length === 0,
         serial: domainResults.serial.panelDomain === 'serial' && domainResults.serial.active === 'true' && domainResults.serial.refresh
           && domainResults.serial.items.includes('serial:/dev/cu.seelelink-fake0') && domainResults.serial.items.includes('serial:/dev/cu.seelelink-fake1')
           && domainResults.serial.libItems.includes('conn-serial') && domainResults.serial.fold.before.expanded === 'false' && !domainResults.serial.fold.before.panel && domainResults.serial.fold.opened.expanded === 'true' && domainResults.serial.fold.opened.panel,
@@ -528,12 +539,29 @@ async function main() {
         ftp: domainResults.ftp.panelDomain === 'ftp' && domainResults.ftp.active === 'true' && domainResults.ftp.headerNew
           && domainResults.ftp.libItems.includes('conn-ftp') && domainResults.ftp.fold.before.expanded === 'false' && !domainResults.ftp.fold.before.panel && domainResults.ftp.fold.opened.panel,
         terminal: domainResults.terminal.panelDomain === 'terminal' && domainResults.terminal.active === 'true' && domainResults.terminal.headerNew
-          && domainResults.terminal.libItems.includes('conn-ssh') && domainResults.terminal.libItems.includes('conn-shell') && domainResults.terminal.shellOpts.length >= 1,
+          && domainResults.terminal.libItems.includes('conn-shell') && !domainResults.terminal.libItems.includes('conn-ssh') && !domainResults.terminal.libItems.includes('conn-ws')
+          && domainResults.terminal.shellOpts.length >= 1,
       };
-      for (const id of ['serial', 'tailnet', 'android', 'ir', 'device', 'ftp', 'terminal']) {
+      for (const id of DOMAIN_IDS) {
         check(`DOMAIN-${id.toUpperCase()}`, `${DOMAIN_LABELS[id]} domain: active state, panel, discovery/saved/empty, private fold collapsed by default then expands`,
           dOk[id], { panelDomain: id, active: 'true', fold: 'collapsed→expanded' }, domainResults[id]);
       }
+
+      // WebSocket domain + opens the WebSocket form directly (independent entry)
+      await win.click('[data-testid="domain-rail-websocket"]');
+      await H.sleep(300);
+      await win.click('[data-testid="domain-new-connection"]');
+      await win.locator('[data-testid="form-dialog"]').waitFor({ state: 'visible', timeout: 5000 });
+      const wsForm = await win.evaluate(() => ({
+        url: !!document.querySelector('[data-testid="conn-url"]'),
+        host: !!document.querySelector('[data-testid="conn-host"]'),
+        password: !!document.querySelector('[data-testid="conn-password"]'),
+        domain: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+      }));
+      await H.press(win, 'Escape');
+      await H.waitFor(async () => (await win.locator('[data-testid="form-dialog"]').count()) === 0, 3000);
+      check('DOMAIN-WEBSOCKET-NEW', 'WebSocket domain + opens the WebSocket connection form (url field, no SSH password field)',
+        wsForm.domain === 'websocket' && wsForm.url && wsForm.host && !wsForm.password, { domain: 'websocket', url: true, password: false }, wsForm);
 
       // serial refresh
       const serialBefore = session.readConfig().settings.serial;
@@ -706,13 +734,20 @@ async function main() {
       check('DOMAIN-FTP-OPEN', 'clicking a saved FTP connection opens an FTP session tab + page',
         ftpSession.viewName === '演示 FTP' && ftpSession.tabs >= 1 && ftpSession.page, { viewName: '演示 FTP', tabs: 1, page: true }, ftpSession);
 
-      // same-domain collapse → icons → hover tooltips for all 7 → click expands
+      // same-domain collapse → icons → hover tooltips for all 8 → click expands
       await win.click('[data-testid="domain-rail-ftp"]');
       await H.sleep(300);
       const collapsed = await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         railWidth: Math.round(document.querySelector('[data-testid="domain-rail"]')?.getBoundingClientRect().width || 0),
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       }));
       const tips = {};
       for (const id of DOMAIN_IDS) {
@@ -720,18 +755,34 @@ async function main() {
         await H.sleep(120);
         tips[id] = await win.evaluate(() => document.querySelector('[data-testid="domain-rail-tip"]')?.textContent || '');
       }
-      check('RAIL-COLLAPSE', 'clicking the active domain collapses the panel to a 48px icon rail',
-        collapsed.mode === 'icons' && !collapsed.panel && collapsed.railWidth === 48, { mode: 'icons', railWidth: 48 }, collapsed);
-      check('RAIL-TOOLTIPS', 'icons-only hover shows the full domain name tooltip for all 7 domains',
+      check('RAIL-COLLAPSE', 'clicking the active domain collapses the panel to a 48px icon rail (fixed 48px icon rail, 128px labels hidden)',
+        collapsed.mode === 'icons' && !collapsed.panel && collapsed.railWidth === 48 && collapsed.iconRailWidth === 48
+          && collapsed.labelsWidth === 128 && collapsed.labelsHidden === 'true',
+        { mode: 'icons', railWidth: 48, iconRail: 48, labels: 128 }, collapsed);
+      check('RAIL-TOOLTIPS', 'icons-only hover shows the full domain name tooltip for all 9 domains',
         DOMAIN_IDS.every((id) => tips[id] === DOMAIN_LABELS[id]), DOMAIN_LABELS, tips);
       await win.click('[data-testid="domain-rail-android"]');
       await H.sleep(350);
       const iconExpand = await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         panel: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       }));
       check('RAIL-ICON-EXPAND', 'clicking a domain in icons mode expands the rail with that panel',
         iconExpand.mode === 'expanded' && iconExpand.panel === 'android', { mode: 'expanded', panel: 'android' }, iconExpand);
+      const stableIcons = collapsed.iconRects.length === 9 && collapsed.iconRects.every((r, i) => {
+        const a = iconExpand.iconRects[i];
+        return a && a.id === r.id && ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - r[k]) <= 0.5);
+      });
+      check('RAIL-STABLE', 'icons stay fixed between icons and expanded states (all 9 icon rects within 0.5px)',
+        stableIcons && iconExpand.iconRailWidth === 48 && iconExpand.labelsWidth === 128 && iconExpand.labelsHidden === null,
+        { iconRail: 48, labels: 128, maxDeltaPx: 0.5 }, { before: collapsed.iconRects, after: iconExpand.iconRects });
       await app.shot('03-domain-android');
     } catch (e) {
       rec.record('SEC3-FATAL', 'left sidebar domains', 'FAIL', 'no exception', e.stack || e.message);
@@ -1001,8 +1052,8 @@ async function main() {
       await H.sleep(200);
 
       // SSH pane header follow toggle
-      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'terminal') {
-        await win.click('[data-testid="domain-rail-terminal"]');
+      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'ssh') {
+        await win.click('[data-testid="domain-rail-ssh"]');
         await H.sleep(300);
       }
       await win.locator('[data-lib-item="conn-ssh"]').click();

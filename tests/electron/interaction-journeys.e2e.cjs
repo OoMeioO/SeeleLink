@@ -128,18 +128,26 @@ async function main() {
       // Domain panels list the saved rows
       await H.goHome(win);
       if ((await win.locator('[data-testid="library-sidebar"]').getAttribute('data-sidebar-mode')) !== 'expanded') { await win.click('[data-testid="global-sidebar-toggle"]'); await H.sleep(250); }
-      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'terminal') { await win.click('[data-testid="domain-rail-terminal"]'); await H.sleep(300); }
+      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'ssh') { await win.click('[data-testid="domain-rail-ssh"]'); await H.sleep(300); }
+      const sshRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
+      await win.click('[data-testid="domain-rail-terminal"]'); await H.sleep(300);
       const terminalRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
+      await win.click('[data-testid="domain-rail-websocket"]'); await H.sleep(300);
+      const websocketRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
       await win.click('[data-testid="domain-rail-serial"]'); await H.sleep(300);
       const serialRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
       await win.click('[data-testid="domain-rail-ftp"]'); await H.sleep(300);
       const ftpRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
-      check('J-SAVED-ROWS', 'saved connections appear in their domain panels (terminal: ssh/shell/ws, serial: serial, ftp: ftp)',
-        terminalRows.length === 3 && serialRows.length === 1 && ftpRows.length === 1 && terminalRows.includes(sshConn.id),
-        { terminal: 3, serial: 1, ftp: 1 }, { terminalRows, serialRows, ftpRows });
+      const wsConn = all.find((c) => c.type === 'websocket');
+      check('J-SAVED-ROWS', 'saved connections appear in their separate domain panels (ssh: ssh; terminal: shell; websocket: ws; serial: serial; ftp: ftp)',
+        sshRows.length === 1 && sshRows.includes(sshConn.id)
+          && terminalRows.length === 1 && !terminalRows.includes(sshConn.id) && !terminalRows.includes(wsConn?.id)
+          && websocketRows.length === 1 && websocketRows.includes(wsConn?.id) && !websocketRows.includes(sshConn.id)
+          && serialRows.length === 1 && ftpRows.length === 1,
+        { ssh: 1, terminal: 1, websocket: 1, serial: 1, ftp: 1 }, { sshRows, terminalRows, websocketRows, serialRows, ftpRows });
 
       // ── J2. Edit / clone / favorite / delete / open via context menu ─────
-      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'terminal') { await win.click('[data-testid="domain-rail-terminal"]'); await H.sleep(300); }
+      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'ssh') { await win.click('[data-testid="domain-rail-ssh"]'); await H.sleep(300); }
       await win.click(`[data-testid="lib-more-${sshConn.id}"]`);
       await win.locator(`[data-lib-menu="${sshConn.id}"]`).waitFor({ state: 'visible', timeout: 4000 });
       const menuItems = await win.evaluate(() => [...document.querySelectorAll('[data-testid^="lib-menu-"]')].map((e) => e.getAttribute('data-testid')));
@@ -187,7 +195,7 @@ async function main() {
         runPresetView.panel && runPresetView.viewName === '预设', { panel: true, viewName: '预设' }, runPresetView);
       await H.goHome(win);
       if ((await win.locator('[data-testid="library-sidebar"]').getAttribute('data-sidebar-mode')) !== 'expanded') { await win.click('[data-testid="global-sidebar-toggle"]'); await H.sleep(250); }
-      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'terminal') { await win.click('[data-testid="domain-rail-terminal"]'); await H.sleep(350); }
+      if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'ssh') { await win.click('[data-testid="domain-rail-ssh"]'); await H.sleep(350); }
 
       // open SSH from menu → session with pane-follow
       await win.click(`[data-testid="lib-more-${sshConn.id}"]`);

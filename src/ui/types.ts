@@ -30,7 +30,7 @@ export type OmniActiveView =
 /** Connection library filter (N1 LibrarySidebar). */
 export type LibraryFilter =
   | 'all' | 'favorite' | 'recent'
-  | 'ssh' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket'
+  | 'ssh' | 'terminal' | 'serial' | 'netserial' | 'powershell' | 'cmd' | 'websocket'
   | 'android' | 'ftp' | 'device' | 'ir';
 
 /** UI preferences persisted to config.yaml (settings.ui) with localStorage fallback. */

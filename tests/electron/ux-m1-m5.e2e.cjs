@@ -63,7 +63,7 @@ async function main() {
   const { win } = session;
   try {
     // ── M-1: SSH / WS / FTP connect failure must not show 已连接 ──────────
-    await ensureDomain(win, 'terminal');
+    await ensureDomain(win, 'ssh');
     await win.locator('[data-lib-item="ux-ssh"]').click();
     await win.locator('[data-testid="terminal-error-block"]').waitFor({ state: 'visible', timeout: 12000 });
     await sleep(350);
@@ -87,7 +87,7 @@ async function main() {
     await shot(win, 'm1-ssh-fail.png');
 
     // open WS failure
-    await ensureDomain(win, 'terminal');
+    await ensureDomain(win, 'websocket');
     await win.locator('[data-lib-item="ux-ws"]').click();
     await win.waitForFunction(() => {
       const panes = [...document.querySelectorAll('[data-testid="pane-header"]')];
