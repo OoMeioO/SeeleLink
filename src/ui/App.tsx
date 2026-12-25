@@ -3154,6 +3154,7 @@ export default function App() {
             onExportLog={exportConnectionLog}
             onNewConnection={openProtocolPicker}
             onNewSsh={() => openConnectionForm('ssh')}
+            onNewWebsocket={() => openConnectionForm('websocket')}
             onNewFtp={() => openConnectionForm('ftp')}
             onOpenLocalShell={openLocalShell}
             serialPorts={availableComPorts}

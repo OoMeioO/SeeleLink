@@ -8,7 +8,7 @@
  *   node tests/electron/interaction-coverage.e2e.cjs --only shell|settings|journeys
  *
  * Suites:
- *   interaction-shell.e2e.cjs      §1–§6  global bar / Omnibar / 8 domains (SSH + 终端 separated) /
+ *   interaction-shell.e2e.cjs      §1–§6  global bar / Omnibar / 9 domains (SSH / 终端 / WebSocket separated) /
  *                                         Home / SessionTabs / PaneHeader / Inspector
  *   interaction-settings.e2e.cjs   §7–§10 settings 6 sections / embedded tools /
  *                                         shortcuts / switching / zoom H-2 / reload

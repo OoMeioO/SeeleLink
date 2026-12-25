@@ -575,16 +575,16 @@ describe('uiStore N1 fields', () => {
 // ── Component / App surface checks (static) ──────────────────────────────────
 
 describe('v4.3 domain model', () => {
-  it('lists the 8 functional domains in order (SSH and 终端 separated)', () => {
-    expect(DOMAIN_IDS).toEqual(['ssh', 'terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']);
-    expect(DOMAINS.map(d => d.label)).toEqual(['SSH', '终端', '串口', 'Tailnet', 'Android', 'IR', '设备', 'FTP']);
+  it('lists the 9 functional domains in order (SSH, 终端 and WebSocket separated)', () => {
+    expect(DOMAIN_IDS).toEqual(['ssh', 'terminal', 'websocket', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']);
+    expect(DOMAINS.map(d => d.label)).toEqual(['SSH', '终端', 'WebSocket', '串口', 'Tailnet', 'Android', 'IR', '设备', 'FTP']);
     expect(DOMAINS.filter(d => d.hasDiscovery).map(d => d.id)).toEqual(['serial', 'tailnet', 'android', 'ir', 'device']);
   });
 
   it('maps session kinds / connection types / tool ids to domains', () => {
     expect(domainForSessionKind('ssh')).toBe('ssh');
     expect(domainForSessionKind('cmd')).toBe('terminal');
-    expect(domainForSessionKind('websocket')).toBe('terminal');
+    expect(domainForSessionKind('websocket')).toBe('websocket');
     expect(domainForSessionKind('serial')).toBe('serial');
     expect(domainForSessionKind('netserial')).toBe('tailnet');
     expect(domainForSessionKind('android')).toBe('android');
@@ -594,12 +594,12 @@ describe('v4.3 domain model', () => {
     expect(domainForConnType('ssh')).toBe('ssh');
     expect(domainForConnType('powershell')).toBe('terminal');
     expect(domainForConnType('cmd')).toBe('terminal');
-    expect(domainForConnType('websocket')).toBe('terminal');
+    expect(domainForConnType('websocket')).toBe('websocket');
     expect(domainForConnType('netserial')).toBe('tailnet');
     expect(domainForToolId('ssh')).toBe('ssh');
     expect(domainForToolId('cmd')).toBe('terminal');
     expect(domainForToolId('powershell')).toBe('terminal');
-    expect(domainForToolId('websocket')).toBe('terminal');
+    expect(domainForToolId('websocket')).toBe('websocket');
     expect(domainForToolId('serial')).toBe('serial');
     expect(domainForToolId('presets')).toBeNull();
     expect(domainForToolId('settings')).toBeNull();
@@ -650,7 +650,7 @@ describe('v4.3 component surfaces (static)', () => {
     }
   });
 
-  it('LibrarySidebar is the 8-domain rail + detail panel (no bottom tools, no long discovery titles)', () => {
+  it('LibrarySidebar is the 9-domain rail + detail panel (no bottom tools, no long discovery titles)', () => {
     const src = read('src/ui/components/LibrarySidebar.tsx');
     for (const token of [
       'data-testid="library-sidebar"', 'data-testid="domain-rail"', 'data-testid="domain-panel"',
@@ -661,6 +661,7 @@ describe('v4.3 component surfaces (static)', () => {
       'aria-label="设备 Token"', 'device-trust-button', 'data-testid="tailnet-manual-add"',
       'data-testid="android-lan-scan"', 'SerialPresetBar', 'QuickKeys', 'netPairTarget',
       'deviceCtx.pairDevice', 'domain-fold-', 'overlay?: boolean;', '...(overlay ? {',
+      'onNewWebsocket?: () => void;', '新建 WebSocket 连接',
     ]) {
       expect(src, token).toContain(token);
     }

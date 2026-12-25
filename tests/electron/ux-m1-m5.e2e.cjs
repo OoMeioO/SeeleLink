@@ -87,7 +87,7 @@ async function main() {
     await shot(win, 'm1-ssh-fail.png');
 
     // open WS failure
-    await ensureDomain(win, 'terminal');
+    await ensureDomain(win, 'websocket');
     await win.locator('[data-lib-item="ux-ws"]').click();
     await win.waitForFunction(() => {
       const panes = [...document.querySelectorAll('[data-testid="pane-header"]')];

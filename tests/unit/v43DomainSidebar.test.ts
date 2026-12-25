@@ -1,7 +1,7 @@
 /**
  * v4.3 Omni shell regression tests (Owner R-0001 / item 90).
  *
- * Covers the 8-domain left sidebar (SSH / 终端 separated) + two-state toggle, global bar (5
+ * Covers the 9-domain left sidebar (SSH / 终端 / WebSocket separated) + two-state toggle, global bar (5
  * controls), home simplification, hidden empty SessionTabs, settings tools
  * section, private-tool folds and the Omni status bar.
  */
@@ -89,10 +89,11 @@ describe('v4.3 sidebar two-state store', () => {
 });
 
 describe('v4.3 domain + settings catalog', () => {
-  it('exposes 8 domains with SSH and 终端 separated', () => {
+  it('exposes 9 domains with SSH, 终端 and WebSocket separated', () => {
     expect(DOMAINS.map(d => `${d.id}:${d.label}:${d.icon}`)).toEqual([
       'ssh:SSH:ssh',
       'terminal:终端:terminal',
+      'websocket:WebSocket:websocket',
       'serial:串口:cable',
       'tailnet:Tailnet:network',
       'android:Android:smartphone',
@@ -102,24 +103,30 @@ describe('v4.3 domain + settings catalog', () => {
     ]);
   });
 
-  it('keeps SSH connections and terminal connections in separate domains/lists', () => {
+  it('keeps SSH, terminal and WebSocket connections in separate domains/lists', () => {
     const ssh = DOMAINS.find(d => d.id === 'ssh')!;
     const terminal = DOMAINS.find(d => d.id === 'terminal')!;
+    const websocket = DOMAINS.find(d => d.id === 'websocket')!;
     expect(ssh.connTypes).toEqual(['ssh']);
     expect(ssh.sessionKinds).toEqual(['ssh']);
     expect(ssh.libraryFilter).toBe('ssh');
-    expect(terminal.connTypes).toEqual(['powershell', 'cmd', 'websocket']);
-    expect(terminal.sessionKinds).toEqual(['powershell', 'cmd', 'websocket']);
+    expect(terminal.connTypes).toEqual(['powershell', 'cmd']);
+    expect(terminal.sessionKinds).toEqual(['powershell', 'cmd']);
     expect(terminal.libraryFilter).toBe('terminal');
+    expect(websocket.connTypes).toEqual(['websocket']);
+    expect(websocket.sessionKinds).toEqual(['websocket']);
+    expect(websocket.libraryFilter).toBe('websocket');
 
     expect(domainForSessionKind('ssh')).toBe('ssh');
     expect(domainForSessionKind('cmd')).toBe('terminal');
     expect(domainForSessionKind('powershell')).toBe('terminal');
-    expect(domainForSessionKind('websocket')).toBe('terminal');
+    expect(domainForSessionKind('websocket')).toBe('websocket');
     expect(domainForConnType('ssh')).toBe('ssh');
     expect(domainForConnType('cmd')).toBe('terminal');
+    expect(domainForConnType('websocket')).toBe('websocket');
     expect(domainForToolId('ssh')).toBe('ssh');
     expect(domainForToolId('cmd')).toBe('terminal');
+    expect(domainForToolId('websocket')).toBe('websocket');
 
     const connections: SavedConn[] = [
       { id: 'c-ssh', name: 'prod', type: 'ssh', host: '10.0.0.1' },
@@ -129,8 +136,10 @@ describe('v4.3 domain + settings catalog', () => {
     ];
     const sshRows = buildDomainSavedRows({ connections, domain: 'ssh', recentConnectionIds: [] });
     const terminalRows = buildDomainSavedRows({ connections, domain: 'terminal', recentConnectionIds: [] });
+    const websocketRows = buildDomainSavedRows({ connections, domain: 'websocket', recentConnectionIds: [] });
     expect(sshRows.map(r => r.conn.id)).toEqual(['c-ssh']);
-    expect(terminalRows.map(r => r.conn.id).sort()).toEqual(['c-cmd', 'c-ps', 'c-ws']);
+    expect(terminalRows.map(r => r.conn.id).sort()).toEqual(['c-cmd', 'c-ps']);
+    expect(websocketRows.map(r => r.conn.id)).toEqual(['c-ws']);
 
     const sshSession: WorkSession = { key: 's-ssh', kind: 'ssh', connId: 'ssh-1', title: 'prod', conn: connections[0] };
     const cmdSession: WorkSession = {
@@ -146,8 +155,11 @@ describe('v4.3 domain + settings catalog', () => {
     expect(matchesLibraryFilter(connections[0], 'terminal', meta, [])).toBe(false);
     expect(matchesLibraryFilter(connections[1], 'terminal', meta, [])).toBe(true);
     expect(matchesLibraryFilter(connections[2], 'terminal', meta, [])).toBe(true);
-    expect(matchesLibraryFilter(connections[3], 'terminal', meta, [])).toBe(true);
+    expect(matchesLibraryFilter(connections[3], 'terminal', meta, [])).toBe(false);
+    expect(matchesLibraryFilter(connections[3], 'websocket', meta, [])).toBe(true);
+    expect(matchesLibraryFilter(connections[2], 'websocket', meta, [])).toBe(false);
     expect(libraryFilterLabel('terminal')).toBe('终端');
+    expect(libraryFilterLabel('websocket')).toBe('WebSocket');
   });
 
   it('has 6 settings sections and 3 embedded tools', () => {
@@ -195,6 +207,8 @@ describe('v4.3 static surfaces', () => {
     expect(sidebar).toContain('aria-hidden={expanded ? undefined : \'true\'}');
     expect(globalBar).toContain('aria-expanded={sidebarMode === \'expanded\' ? \'true\' : \'false\'}');
     expect(globalBar).toContain('aria-controls="library-sidebar"');
+    expect(sidebar).toContain('onNewWebsocket?: () => void;');
+    expect(app).toContain('onNewWebsocket={() => openConnectionForm(\'websocket\')}');
   });
 
   it('shortcuts label reflects two-state sidebar toggle (expanded / icons)', () => {

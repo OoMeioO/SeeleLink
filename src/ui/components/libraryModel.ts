@@ -97,7 +97,8 @@ export function matchesLibraryFilter(
   if (!filter || filter === 'all') return true;
   if (filter === 'favorite') return meta.favorite;
   if (filter === 'recent') return recentOrder.includes(conn.id);
-  if (filter === 'terminal') return conn.type === 'powershell' || conn.type === 'cmd' || conn.type === 'websocket';
+  if (filter === 'terminal') return conn.type === 'powershell' || conn.type === 'cmd';
+  if (filter === 'websocket') return conn.type === 'websocket';
   return conn.type === filter;
 }
 

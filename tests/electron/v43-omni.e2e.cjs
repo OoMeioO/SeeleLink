@@ -1,7 +1,7 @@
 /**
  * v4.3 Omni shell E2E (hidden Electron window).
  *
- * Verifies the Owner-approved v4.3 shell: 5-control global bar, 8-domain
+ * Verifies the Owner-approved v4.3 shell: 5-control global bar, 9-domain
  * left sidebar (expanded / icons, no hidden state), simplified Home, hidden empty
  * SessionTabs, PaneHeader split/inspector, Settings (6 sections + embedded
  * tools), simplified Omni status bar, narrow drawer and TerminalPanel
@@ -135,7 +135,7 @@ function record(id, title, status, expected, actual) {
       homeInfo.page && homeInfo.title === '开始连接' && !homeInfo.hasQuick && !homeInfo.hasBanner && homeInfo.hasEmpty && homeInfo.hasNewBtn && !homeInfo.hasTools ? 'PASS' : 'FAIL',
       { title: '开始连接', noQuick: true, noBanner: true, empty: true, newBtn: true }, homeInfo);
 
-    // ── 3. Sidebar: 8 domains (SSH + 终端 separated), expanded rail + panel
+    // ── 3. Sidebar: 9 domains (SSH / 终端 / WebSocket separated), expanded rail + panel
     const railInfo = await win.evaluate(() => {
       const sb = document.querySelector('[data-testid="library-sidebar"]');
       const rail = document.querySelector('[data-testid="domain-rail"]');
@@ -153,14 +153,14 @@ function record(id, title, status, expected, actual) {
         noNew: !sb?.querySelector('[data-testid="library-new-connection"]'),
       };
     });
-    record('OMNI-RAIL', 'Sidebar expanded: 8 domain icons + 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
-      railInfo.mode === 'expanded' && railInfo.domains.length === 8 && railInfo.domains[0] === 'ssh' && railInfo.domains[1] === 'terminal'
+    record('OMNI-RAIL', 'Sidebar expanded: 9 domain icons + 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
+      railInfo.mode === 'expanded' && railInfo.domains.length === 9 && railInfo.domains[0] === 'ssh' && railInfo.domains[1] === 'terminal' && railInfo.domains[2] === 'websocket'
         && railInfo.panel && railInfo.noTools && railInfo.noNew
         && Math.round(railInfo.railWidth) === 176 && Math.round(railInfo.iconRailWidth) === 48
         && Math.round(railInfo.labelsWidth) === 128 && Math.round(railInfo.panelWidth) === 240 ? 'PASS' : 'FAIL',
-      { domains: 8, first: ['ssh', 'terminal'], rail: 176, iconRail: 48, labels: 128, panel: 240 }, railInfo);
+      { domains: 9, first: ['ssh', 'terminal', 'websocket'], rail: 176, iconRail: 48, labels: 128, panel: 240 }, railInfo);
 
-    // SSH and 终端 are separate domains: ssh list vs local-shell/websocket list
+    // SSH / 终端 / WebSocket are separate domains
     await win.click('[data-testid="domain-rail-ssh"]');
     await win.waitForTimeout(300);
     const sshPanel = await win.evaluate(() => ({
@@ -184,6 +184,22 @@ function record(id, title, status, expected, actual) {
         && termPanel.domain === 'terminal' && termPanel.viewName === '终端' && termPanel.shell >= 1
         && termPanel.sections.includes('local-shell') ? 'PASS' : 'FAIL',
       { ssh: 'SSH', terminal: '终端 + 本地 Shell' }, { sshPanel, termPanel });
+
+    await win.click('[data-testid="global-view-name"]');
+    await win.waitForTimeout(300);
+    await win.click('[data-testid="domain-rail-websocket"]');
+    await win.waitForTimeout(300);
+    const wsPanel = await win.evaluate(() => ({
+      domain: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+      viewName: document.querySelector('[data-testid="global-view-name"]')?.textContent || '',
+      shell: document.querySelectorAll('[data-testid^="local-shell-"]').length,
+      newLabel: document.querySelector('[data-testid="domain-new-connection"]')?.getAttribute('aria-label') || '',
+      sections: [...document.querySelectorAll('[data-domain-section]')].map((s) => s.getAttribute('data-domain-section')),
+    }));
+    record('OMNI-WEBSOCKET-DOMAIN', 'WebSocket is its own rail domain/panel (no local shell, WebSocket-specific + action)',
+      wsPanel.domain === 'websocket' && wsPanel.viewName === 'WebSocket' && wsPanel.shell === 0
+        && !wsPanel.sections.includes('local-shell') && wsPanel.newLabel === '新建 WebSocket 连接' ? 'PASS' : 'FAIL',
+      { domain: 'websocket', viewName: 'WebSocket', newLabel: '新建 WebSocket 连接' }, wsPanel);
 
     await win.waitForTimeout(3300); // let the first-run toast clear for screenshots
     await shot('01-home-expanded-terminal.png');
@@ -272,11 +288,11 @@ function record(id, title, status, expected, actual) {
     record('OMNI-ANDROID', 'Android panel: scan/manual IP + folded quick keys',
       androidInfo.mode === 'expanded' && androidInfo.domain === 'android' && androidInfo.lanScan && androidInfo.manualIp && androidInfo.fold === 'false' ? 'PASS' : 'FAIL',
       { domain: 'android', lanScan: true, manualIp: true, fold: 'false' }, androidInfo);
-    const railStable = iconsInfo.iconRects.length === 8 && iconsInfo.iconRects.every((r, i) => {
+    const railStable = iconsInfo.iconRects.length === 9 && iconsInfo.iconRects.every((r, i) => {
       const a = androidInfo.iconRects[i];
       return a && a.id === r.id && ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - r[k]) <= 0.5);
     });
-    record('RAIL-STABLE', 'Icons do not move between icons and expanded states (all 8 icon rects within 0.5px)',
+    record('RAIL-STABLE', 'Icons do not move between icons and expanded states (all 9 icon rects within 0.5px)',
       railStable && Math.round(androidInfo.iconRailWidth) === 48 && Math.round(androidInfo.labelsWidth) === 128
         && androidInfo.labelsHidden === null ? 'PASS' : 'FAIL',
       { iconRail: 48, labels: 128, maxDeltaPx: 0.5 }, { before: iconsInfo.iconRects, after: androidInfo.iconRects });

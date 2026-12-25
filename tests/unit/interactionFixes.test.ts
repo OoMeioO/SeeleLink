@@ -42,9 +42,11 @@ describe('interaction fixes (D-01..D-12)', () => {
     });
     persistRestorableActiveView({ kind: 'tool', id: 'serial' });
     expect(JSON.parse(mem.get(ACTIVE_VIEW_STORAGE_KEY)!)).toEqual({ kind: 'tool', id: 'serial' });
+    persistRestorableActiveView({ kind: 'tool', id: 'websocket' });
+    expect(JSON.parse(mem.get(ACTIVE_VIEW_STORAGE_KEY)!)).toEqual({ kind: 'tool', id: 'websocket' });
     persistRestorableActiveView({ kind: 'tool', id: 'settings' });
     persistRestorableActiveView('home');
-    expect(JSON.parse(mem.get(ACTIVE_VIEW_STORAGE_KEY)!)).toEqual({ kind: 'tool', id: 'serial' });
+    expect(JSON.parse(mem.get(ACTIVE_VIEW_STORAGE_KEY)!)).toEqual({ kind: 'tool', id: 'websocket' });
     vi.unstubAllGlobals();
   });
 

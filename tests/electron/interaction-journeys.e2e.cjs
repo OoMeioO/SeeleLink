@@ -132,15 +132,19 @@ async function main() {
       const sshRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
       await win.click('[data-testid="domain-rail-terminal"]'); await H.sleep(300);
       const terminalRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
+      await win.click('[data-testid="domain-rail-websocket"]'); await H.sleep(300);
+      const websocketRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
       await win.click('[data-testid="domain-rail-serial"]'); await H.sleep(300);
       const serialRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
       await win.click('[data-testid="domain-rail-ftp"]'); await H.sleep(300);
       const ftpRows = await win.evaluate(() => [...document.querySelectorAll('[data-lib-item]')].map((e) => e.getAttribute('data-lib-item')));
-      check('J-SAVED-ROWS', 'saved connections appear in their separate domain panels (ssh: ssh; terminal: shell/ws; serial: serial; ftp: ftp)',
+      const wsConn = all.find((c) => c.type === 'websocket');
+      check('J-SAVED-ROWS', 'saved connections appear in their separate domain panels (ssh: ssh; terminal: shell; websocket: ws; serial: serial; ftp: ftp)',
         sshRows.length === 1 && sshRows.includes(sshConn.id)
-          && terminalRows.length === 2 && !terminalRows.includes(sshConn.id)
+          && terminalRows.length === 1 && !terminalRows.includes(sshConn.id) && !terminalRows.includes(wsConn?.id)
+          && websocketRows.length === 1 && websocketRows.includes(wsConn?.id) && !websocketRows.includes(sshConn.id)
           && serialRows.length === 1 && ftpRows.length === 1,
-        { ssh: 1, terminal: 2, serial: 1, ftp: 1 }, { sshRows, terminalRows, serialRows, ftpRows });
+        { ssh: 1, terminal: 1, websocket: 1, serial: 1, ftp: 1 }, { sshRows, terminalRows, websocketRows, serialRows, ftpRows });
 
       // ── J2. Edit / clone / favorite / delete / open via context menu ─────
       if ((await win.locator('[data-testid="domain-panel"]').getAttribute('data-domain-panel')) !== 'ssh') { await win.click('[data-testid="domain-rail-ssh"]'); await H.sleep(300); }

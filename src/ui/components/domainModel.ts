@@ -2,9 +2,9 @@
  * domainModel.ts — pure data model for the v4.3 left sidebar (domain icons
  * + domain detail panel).
  *
- * The rail only lists real functional domains (ssh / terminal / serial /
- * tailnet / android / ir / device / ftp). Owner 12-25: SSH connections and
- * terminal connections (local shell + WebSocket) are separate domains.
+ * The rail only lists real functional domains (ssh / terminal / websocket /
+ * serial / tailnet / android / ir / device / ftp). Owner 12-25: SSH,
+ * terminal (local shell) and WebSocket are separate domains.
  * Tools (presets / log sessions / IR library / ADB Bridge) live in Settings
  * and are intentionally absent here.
  */
@@ -23,10 +23,10 @@ import {
 } from '../connectionFormat';
 import type { LibraryConnectionRow } from './libraryModel';
 
-export type DomainId = 'ssh' | 'terminal' | 'serial' | 'tailnet' | 'android' | 'ir' | 'device' | 'ftp';
+export type DomainId = 'ssh' | 'terminal' | 'websocket' | 'serial' | 'tailnet' | 'android' | 'ir' | 'device' | 'ftp';
 
 export type DomainIconKey =
-  | 'ssh' | 'terminal' | 'cable' | 'network' | 'smartphone' | 'ir' | 'device' | 'folder';
+  | 'ssh' | 'terminal' | 'websocket' | 'cable' | 'network' | 'smartphone' | 'ir' | 'device' | 'folder';
 
 export interface DomainDef {
   id: DomainId;
@@ -37,7 +37,7 @@ export interface DomainDef {
   /** ActiveView tool id used when navigating to the domain overview. */
   toolId: OmniToolId;
   /** TabType / library filter used when the domain page opens. */
-  tab: 'ssh' | 'cmd' | 'serial' | 'netserial' | 'android' | 'ir' | 'device' | 'ftp';
+  tab: 'ssh' | 'cmd' | 'websocket' | 'serial' | 'netserial' | 'android' | 'ir' | 'device' | 'ftp';
   libraryFilter: LibraryFilter;
   /** Saved connection types that belong to this domain. */
   connTypes: Array<SavedConn['type']>;
@@ -74,11 +74,25 @@ export const DOMAINS: DomainDef[] = [
     toolId: 'cmd',
     tab: 'cmd',
     libraryFilter: 'terminal',
-    connTypes: ['powershell', 'cmd', 'websocket'],
-    sessionKinds: ['powershell', 'cmd', 'websocket'],
+    connTypes: ['powershell', 'cmd'],
+    sessionKinds: ['powershell', 'cmd'],
     hasDiscovery: false,
     discoveryEmpty: '',
     refreshLabel: '新建终端连接',
+  },
+  {
+    id: 'websocket',
+    label: 'WebSocket',
+    icon: 'websocket',
+    badge: 'websocket',
+    toolId: 'websocket',
+    tab: 'websocket',
+    libraryFilter: 'websocket',
+    connTypes: ['websocket'],
+    sessionKinds: ['websocket'],
+    hasDiscovery: false,
+    discoveryEmpty: '',
+    refreshLabel: '新建 WebSocket 连接',
   },
   {
     id: 'serial',
@@ -176,6 +190,7 @@ export function getDomain(id: DomainId): DomainDef {
 export function domainForSessionKind(kind: SessionKind | string | null | undefined): DomainId {
   switch (kind) {
     case 'ssh': return 'ssh';
+    case 'websocket': return 'websocket';
     case 'serial': return 'serial';
     case 'netserial': return 'tailnet';
     case 'android': return 'android';
@@ -184,7 +199,6 @@ export function domainForSessionKind(kind: SessionKind | string | null | undefin
     case 'ftp': return 'ftp';
     case 'powershell':
     case 'cmd':
-    case 'websocket':
     default:
       return 'terminal';
   }
@@ -194,12 +208,12 @@ export function domainForSessionKind(kind: SessionKind | string | null | undefin
 export function domainForConnType(type: string | null | undefined): DomainId {
   switch (type) {
     case 'ssh': return 'ssh';
+    case 'websocket': return 'websocket';
     case 'serial': return 'serial';
     case 'netserial': return 'tailnet';
     case 'ftp': return 'ftp';
     case 'powershell':
     case 'cmd':
-    case 'websocket':
     default:
       return 'terminal';
   }
@@ -209,9 +223,9 @@ export function domainForConnType(type: string | null | undefined): DomainId {
 export function domainForToolId(id: string | null | undefined): DomainId | null {
   switch (id) {
     case 'ssh': return 'ssh';
+    case 'websocket': return 'websocket';
     case 'powershell':
     case 'cmd':
-    case 'websocket':
       return 'terminal';
     case 'serial': return 'serial';
     case 'netserial': return 'tailnet';
