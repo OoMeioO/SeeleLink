@@ -80,7 +80,7 @@ export function describeConnectionError(
   }
   if (/os keychain migration failed|password unavailable|cannot be decrypted on this machine|os keychain decryption failed|not stored in the os keychain/.test(lower)) {
     return {
-      message: '无法读取已保存的密码：密码绑定原机器/用户或应用签名已变化，本机无法解密，请编辑该连接并重新输入密码。',
+      message: '无法读取已保存的密码：密码绑定原机器/用户或应用签名已变化，本机无法解密，请编辑该连接并重新输入密码，或直接在下方输入新密码重试。',
       detail,
     };
   }

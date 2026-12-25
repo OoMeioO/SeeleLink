@@ -39,6 +39,20 @@ function redactConnectionForLog(conn) {
   return { ...rest, password: password ? '***' : undefined };
 }
 
+/**
+ * Return a new list with `incoming` replacing the stored connection that has
+ * the same id (or appended). Never mutates `stored`, so callers can pass the
+ * pre-edit stored list to `prepareForSave` as the source of existing secrets.
+ */
+function upsertConnection(stored, incoming) {
+  const list = (Array.isArray(stored) ? stored : []).slice();
+  if (!incoming || typeof incoming !== 'object') return list;
+  const idx = list.findIndex((c) => c && c.id === incoming.id);
+  if (idx >= 0) list[idx] = incoming;
+  else list.push(incoming);
+  return list;
+}
+
 function createConnectionStore({ secretStore, legacyDecrypt } = {}) {
   if (!secretStore) throw new Error('connection-store: secretStore required');
 
@@ -100,8 +114,17 @@ function createConnectionStore({ secretStore, legacyDecrypt } = {}) {
         delete out.password;
         delete out.passwordUnavailable;
       } else if (secretStore.isEncrypted(out.password)) {
-        // Already an OS-keychain blob.
-        delete out.passwordUnavailable;
+        // Already an OS-keychain blob. Keep an explicit unavailable flag (or
+        // one carried over from the stored record when the blob is unchanged):
+        // saving a sibling connection must not silently mark a cross-machine
+        // blob as usable again.
+        if (out.passwordUnavailable === true) {
+          out.passwordUnavailable = true;
+        } else if (prev && prev.passwordUnavailable && out.password === prev.password) {
+          out.passwordUnavailable = true;
+        } else {
+          delete out.passwordUnavailable;
+        }
       } else if (LEGACY_AES_RE.test(out.password)) {
         // Legacy machine-AES blob passed through unchanged.
         out.passwordUnavailable = true;
@@ -222,5 +245,6 @@ module.exports = {
   LEGACY_AES_RE,
   publicConnection,
   redactConnectionForLog,
+  upsertConnection,
   createConnectionStore,
 };

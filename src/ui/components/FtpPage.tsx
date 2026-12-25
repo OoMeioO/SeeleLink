@@ -21,7 +21,7 @@ import { ConfirmDialog, PromptDialog } from './ui';
 
 interface FtpPageProps {
   // Optional: a saved FTP connection to prefill when opened from the sidebar.
-  prefill?: { id?: string; host?: string; port?: string; username?: string; password?: string; hasPassword?: boolean } | null;
+  prefill?: { id?: string; name?: string; host?: string; port?: string; username?: string; password?: string; hasPassword?: boolean; passwordUnavailable?: boolean } | null;
   /** 由 App 传入的稳定会话 id(多标签);缺省时内部生成 */
   connId?: string;
   /** 打开时自动连接(类似 SSH 标签) */
@@ -61,6 +61,10 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   const [port, setPort] = useState(prefill?.port || '21');
   const [username, setUsername] = useState(prefill?.username || '');
   const [password, setPassword] = useState(prefill?.password || '');
+  const [passwordDirty, setPasswordDirty] = useState(false);
+  const [savedConnId, setSavedConnId] = useState(prefill?.id || '');
+  const [updatePasswordPrompt, setUpdatePasswordPrompt] = useState(false);
+  const [updatePasswordError, setUpdatePasswordError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -87,7 +91,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   // 远端同名文件冲突:弹窗提示,不发起覆盖上传
   const [uploadConflict, setUploadConflict] = useState<string | null>(null);
   // 连接名(保存到左侧连接列表)
-  const [profileName, setProfileName] = useState('');
+  const [profileName, setProfileName] = useState(prefill?.name || '');
   const progressCbRef = useRef<(evt: FtpProgressEvent) => void | null>(null);
 
   // 默认下载目录 = workspace/ftp(未单独填写时)
@@ -98,16 +102,27 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // 保存当前表单为连接(存入 connections.json,左侧边栏可见,同 SSH 一样可多开)
+  // 保存/更新连接。未输入新密码时省略 password 字段，由主进程保留原密文，
+  // 避免“保存其他字段却把已保存密码清空”。
+  const persistConnection = async (passwordOverride?: string) => {
+    if (!host.trim()) throw new Error('请先填写主机');
+    const name = profileName.trim() || host.trim();
+    const savedId = savedConnId || prefill?.id || ('ftp-' + Date.now().toString(36));
+    const pw = passwordOverride !== undefined ? passwordOverride : password;
+    const payload: Record<string, unknown> = {
+      id: savedId, name, type: 'ftp',
+      host: host.trim(), port: String(port || '21'), username,
+    };
+    if (pw) payload.password = pw;
+    await window.electronAPI?.saveConnection(payload as any);
+    setSavedConnId(savedId);
+  };
+
   const saveAsConnection = async () => {
     if (!host.trim()) { setError('请先填写主机再保存'); return; }
-    const name = profileName.trim() || host.trim();
-    const savedId = (prefill as any)?.id || ('ftp-' + Date.now().toString(36));
     try {
-      await window.electronAPI?.saveConnection({
-        id: savedId, name, type: 'ftp',
-        host: host.trim(), port: String(port || '21'), username, password,
-      });
+      await persistConnection();
+      setPasswordDirty(false);
       setSavedMsg('已保存到左侧连接列表,可点击打开多个 FTP');
       setTimeout(() => setSavedMsg(''), 3500);
       setError('');
@@ -119,10 +134,11 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
   // Prefill sync (when opened from a saved connection)
   useEffect(() => {
     if (prefill) {
+      if (prefill.name) setProfileName(prev => prev || prefill.name || '');
       if (prefill.host) setHost(prefill.host);
       if (prefill.port) setPort(prefill.port);
       if (prefill.username) setUsername(prefill.username);
-      if (prefill.password) setPassword(prefill.password);
+      if (prefill.password) { setPassword(prefill.password); setPasswordDirty(false); }
     }
   }, [prefill]);
 
@@ -158,12 +174,18 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     if (!host.trim()) { setError('主机地址不能为空'); return; }
     setConnecting(true);
     setError('');
+    const enteredPassword = password;
+    const shouldAskUpdate = !!enteredPassword && passwordDirty && !!(savedConnId || prefill?.id);
     useSessionStatusStore.getState().setStatus(connId, { state: 'connecting' });
     try {
-      const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password, connectionId: prefill?.id });
+      const res = await window.electronAPI.ftpConnect({ connId, host: host.trim(), port: port || '21', username, password, connectionId: savedConnId || prefill?.id });
       if (res.ok) {
         setConnected(true);
         useSessionStatusStore.getState().setStatus(connId, { state: 'connected' });
+        if (shouldAskUpdate) {
+          setUpdatePasswordError('');
+          setUpdatePasswordPrompt(true);
+        }
         // 重连/重挂载后回到该会话最后浏览的目录(登录目录 → 历史路径)
         const loginDir = res.cwd || '/';
         const last = lastDirByConn.get(connId);
@@ -188,7 +210,7 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
     } finally {
       setConnecting(false);
     }
-  }, [connId, host, port, username, password]);
+  }, [connId, host, port, username, password, passwordDirty, savedConnId, prefill?.id]);
 
   // 从侧栏打开时自动连接(类似 SSH 标签)
   useEffect(() => {
@@ -419,8 +441,8 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
               data-testid="ftp-password"
               type={showPassword ? 'text' : 'password'}
               value={password}
-              onChange={e => setPassword(e.target.value)}
-              placeholder="••••••"
+              onChange={e => { setPassword(e.target.value); setPasswordDirty(true); setUpdatePasswordError(''); }}
+              placeholder={prefill?.passwordUnavailable ? '密码已失效，请输入新密码' : '••••••'}
               style={{ ...inputStyle, paddingRight: 26 }}
               disabled={connected}
             />
@@ -687,6 +709,36 @@ export const FtpPage: React.FC<FtpPageProps> = ({ prefill, connId: connIdProp, a
           onConfirm={() => setUploadConflict(null)}
           onCancel={() => setUploadConflict(null)}
         />
+      )}
+      {updatePasswordPrompt && (
+        <ConfirmDialog
+          open
+          title="是否更新保存的密码？"
+          message={`连接成功。是否将本次输入的新密码更新保存到连接「${profileName.trim() || prefill?.name || host.trim()}」？`}
+          confirmLabel="更新保存的密码"
+          cancelLabel="暂不更新"
+          onCancel={() => { setUpdatePasswordPrompt(false); setUpdatePasswordError(''); }}
+          onConfirm={async () => {
+            try {
+              await persistConnection(password);
+              setPasswordDirty(false);
+              setSavedMsg('已更新保存的密码');
+              setTimeout(() => setSavedMsg(''), 3500);
+              setUpdatePasswordPrompt(false);
+              setUpdatePasswordError('');
+            } catch (e: any) {
+              setUpdatePasswordError('更新保存的密码失败: ' + (e?.message || ''));
+              throw e;
+            }
+          }}
+        >
+          <div data-testid="ftp-update-password-prompt" style={{ fontSize: 11, color: colors.textTertiary, lineHeight: 1.6, marginBottom: 12 }}>
+            确认后才会更新已保存的密码；选择「暂不更新」将保留原保存密码，本次连接不受影响。
+            {updatePasswordError && (
+              <div data-testid="ftp-update-password-error" style={{ color: colors.error, marginTop: 6 }}>{updatePasswordError}</div>
+            )}
+          </div>
+        </ConfirmDialog>
       )}
     </div>
   );
