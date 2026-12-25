@@ -1665,6 +1665,7 @@ export default function App() {
       lastUsedAt: 0,
     };
     delete clone.password;
+    delete clone.passwordUnavailable;
     try {
       await window.electronAPI?.saveConnection?.(clone);
       setSavedConns(prev => (prev.some(c => c.id === clone.id) ? prev : [...prev, clone]));
@@ -3685,6 +3686,7 @@ export default function App() {
                 type: editingConn.type,
               };
               if (!conn.password) delete merged.password;
+              else delete merged.passwordUnavailable;
               await window.electronAPI.saveConnection(merged);
               setSavedConns(prev => prev.map(c => (c.id === merged.id ? merged : c)));
               showToast(`已保存连接：${merged.name}`);
@@ -4456,7 +4458,7 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
             {activeTab === 'ssh' && <>
               <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="22" />
               <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} />
-              <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
+              <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : undefined} />
             </>}
             {activeTab === 'websocket' && <SimpleInput label="地址（URL）" icon={<Globe size={11} />} value={localForm.url} onChange={v => setLocalForm({ ...localForm, url: v })} placeholder="ws://localhost:8080" />}
           </>
@@ -4507,8 +4509,13 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
             <SimpleInput label="主机" icon={<Globe size={11} />} value={localForm.host} onChange={v => setLocalForm({ ...localForm, host: v })} placeholder="192.168.1.100" />
             <SimpleInput label="端口" icon={<Hash size={11} />} value={localForm.port} onChange={v => setLocalForm({ ...localForm, port: v })} placeholder="21" />
             <SimpleInput label="用户名" icon={<Monitor size={11} />} value={localForm.username} onChange={v => setLocalForm({ ...localForm, username: v })} placeholder="anonymous" />
-            <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} />
+            <SimpleInput label="密码" icon={<Command size={11} />} type="password" value={localForm.password} onChange={v => setLocalForm({ ...localForm, password: v })} placeholder={editing?.passwordUnavailable ? '密码已失效，请重新输入' : undefined} />
           </>
+        )}
+        {editing?.passwordUnavailable && (
+          <div data-testid="conn-password-unavailable-hint" style={{ fontSize: 11, color: colors.warning || '#f59e0b', lineHeight: 1.5, marginBottom: 4 }}>
+            已保存的密码无法在本机解密（密钥绑定原机器/用户或应用签名已变化），请重新输入密码后保存。
+          </div>
         )}
     </FormDialog>
   );

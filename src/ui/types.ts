@@ -129,6 +129,8 @@ export interface SavedConn {
   password?: string;
   /** Public API view: true when a password is stored in the OS keychain. */
   hasPassword?: boolean;
+  /** Public API view: stored password exists but cannot be decrypted on this machine (keychain/machine-bound). */
+  passwordUnavailable?: boolean;
   serialPort?: string;
   baudRate?: string;
   url?: string;

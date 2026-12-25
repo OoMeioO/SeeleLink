@@ -16,6 +16,7 @@
     "dist:mac": "npm run build && electron-builder --mac pkg dmg",
     "release": "npm run build && electron-builder --publish always",
     "check:public": "node scripts/check-public.cjs",
+    "check:config-secrets": "node scripts/check-config-secrets.cjs",
     "gen:api": "node scripts/gen-api-inventory.cjs",
     "check:sync": "node scripts/publish-github.cjs --check",
     "render:icon": "electron scripts/render-icon.cjs",
