@@ -125,12 +125,15 @@ class ScreenRecordSession extends EventEmitter {
     if (!this.serverPath) return;
     try {
       const control = this.createControlSession
-        ? this.createControlSession()
+        ? this.createControlSession({ screenSize: this.screenSize })
         : new ScrcpyControlSession({
             adbPath: this.adbPath,
             serial: this.serial,
             serverPath: this.serverPath,
             log: this.log,
+            // control-only server 直接按设备像素注入坐标; 传入 wm size 让
+            // 发送前把 720p/1080p 流坐标映射到设备坐标(与 adb-input 一致)。
+            screenSize: this.screenSize,
           });
       await control.start();
       if (this.stopping) {

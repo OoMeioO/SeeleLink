@@ -2878,7 +2878,7 @@ export default function App() {
                             data-testid={`workspace-item-mode-${key}`}
                             onClick={() => setWorkspaceItem(key, { mode: mode === 'workspace' ? 'custom' : 'workspace', path: item?.path || '' })}
                             style={{
-                              ...settingsBtnStyle, height: 26, padding: '0 8px', fontSize: 10.5,
+                              ...settingsBtnStyle, height: 28, padding: '0 8px', fontSize: 11,
                               backgroundColor: mode === 'custom' ? 'var(--primary-subtle, #7FA8FF1F)' : 'var(--bg-tertiary, #17191E)',
                               color: mode === 'custom' ? 'var(--primary, #7FA8FF)' : 'var(--text-secondary, #A6AAB3)',
                             }}
@@ -4077,7 +4077,7 @@ function WebBridgeSettings() {
             data-testid="webbridge-token-save"
             onClick={handleSaveToken}
             disabled={saving}
-            style={{ ...styles.button, height: 26, padding: '0 10px', fontSize: 11 }}
+            style={{ ...styles.button, height: 28, padding: '0 10px', fontSize: 11, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
           >
             {saving ? '保存中...' : '保存'}
           </button>
@@ -4087,9 +4087,12 @@ function WebBridgeSettings() {
             onClick={handleRegenerateToken}
             style={{
               ...styles.button,
-              height: 26,
+              height: 28,
               padding: '0 10px',
               fontSize: 11,
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               color: colors.warning || '#f59e0b',
               ...(highlightReset ? {
                 border: `1px solid ${colors.warning || '#f59e0b'}`,
@@ -4207,7 +4210,8 @@ function UpdateSettings() {
   const showVersionInfo = !!state?.latestVersion && ['available', 'not-available', 'downloaded', 'downloading', 'verifying', 'installing', 'restarting', 'error'].includes(status);
 
   const btn = (primary?: boolean) => ({
-    padding: '4px 14px', fontSize: 11, borderRadius: 4,
+    height: 28, padding: '0 12px', fontSize: 11, borderRadius: 4,
+    display: 'inline-flex', alignItems: 'center', justifyContent: 'center', boxSizing: 'border-box' as const,
     border: `1px solid ${primary ? colors.primary : colors.border}`,
     backgroundColor: primary ? colors.primary : colors.bg,
     color: primary ? '#fff' : colors.text,
@@ -4299,7 +4303,7 @@ function UpdateSettings() {
               默认按顺序尝试 106（10.18.224.106:8088）、177（10.18.224.177:8088）内网只读静态服务与 Gitee 仓库 main 分支的 update-manifest.json，再回退 GitHub Release；清单内多个资产镜像/分卷会逐个尝试并校验 SHA-256 与固定代码签名身份。也可填入自定义清单地址（https，或回环/内网 http）。
             </div>
             <button type="button" data-testid="update-auto-check" onClick={toggleAuto}
-              style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '4px 0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
+              style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', height: 28, padding: '0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
               <span style={{ width: 32, height: 18, borderRadius: 9, position: 'relative', flexShrink: 0, backgroundColor: autoCheck ? colors.primary : colors.bgTertiary, transition: 'all 0.15s' }}>
                 <span style={{ position: 'absolute', top: 2, left: autoCheck ? 16 : 2, width: 14, height: 14, borderRadius: 7, backgroundColor: '#fff', transition: 'all 0.15s' }} />
               </span>
