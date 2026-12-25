@@ -175,7 +175,7 @@ describe('MED-02 narrow window (<960px) rail/drawer + Inspector overlay', () => 
   it('App tracks narrow width and renders a drawer/rail', () => {
     expect(APP).toContain('window.innerWidth < 960');
     expect(APP).toContain('const [narrowDrawerOpen, setNarrowDrawerOpen] = useState(false);');
-    expect(APP).toContain('const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : sidebarCollapsed;');
+    expect(APP).toContain('const effectiveSidebarCollapsed = isNarrow ? !narrowDrawerOpen : false;');
     expect(APP).toContain('data-testid="library-drawer-backdrop"');
     expect(APP).toContain('data-inspector-overlay={isNarrow ? \'true\' : \'false\'}');
     expect(APP).toContain('style={inspectorVisible ? (isNarrow ? undefined : { marginRight: ui.inspectorWidth }) : undefined}');

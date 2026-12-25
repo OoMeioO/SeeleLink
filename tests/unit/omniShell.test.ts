@@ -341,6 +341,8 @@ describe('LibrarySidebar model', () => {
     expect(recent.recent[0].conn.id).toBe('c-shell');
     const ssh = buildLibraryModel({ connections: CONNS, meta, groups, filter: 'ssh' });
     expect(ssh.groups.flatMap(g => g.rows).map(r => r.conn.id)).toEqual(['c-ssh']);
+    const terminal = buildLibraryModel({ connections: CONNS, meta, groups, filter: 'terminal' });
+    expect(terminal.groups.flatMap(g => g.rows).map(r => r.conn.id)).toEqual(['c-shell']);
   });
 
   it('searches by name / host / type / endpoint and reports no matches', () => {
@@ -372,6 +374,7 @@ describe('LibrarySidebar model', () => {
     expect(LIBRARY_DISCOVERY_SOURCES).toHaveLength(5);
     expect(libraryFilterLabel('favorite')).toBe('收藏');
     expect(libraryFilterLabel('recent')).toBe('最近');
+    expect(libraryFilterLabel('terminal')).toBe('终端');
     expect(libraryFilterLabel('netserial')).toBe('Tailnet 串口');
   });
 });
@@ -572,14 +575,14 @@ describe('uiStore N1 fields', () => {
 // ── Component / App surface checks (static) ──────────────────────────────────
 
 describe('v4.3 domain model', () => {
-  it('lists the 7 functional domains in order', () => {
-    expect(DOMAIN_IDS).toEqual(['terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']);
-    expect(DOMAINS.map(d => d.label)).toEqual(['终端', '串口', 'Tailnet', 'Android', 'IR', '设备', 'FTP']);
+  it('lists the 8 functional domains in order (SSH and 终端 separated)', () => {
+    expect(DOMAIN_IDS).toEqual(['ssh', 'terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']);
+    expect(DOMAINS.map(d => d.label)).toEqual(['SSH', '终端', '串口', 'Tailnet', 'Android', 'IR', '设备', 'FTP']);
     expect(DOMAINS.filter(d => d.hasDiscovery).map(d => d.id)).toEqual(['serial', 'tailnet', 'android', 'ir', 'device']);
   });
 
   it('maps session kinds / connection types / tool ids to domains', () => {
-    expect(domainForSessionKind('ssh')).toBe('terminal');
+    expect(domainForSessionKind('ssh')).toBe('ssh');
     expect(domainForSessionKind('cmd')).toBe('terminal');
     expect(domainForSessionKind('websocket')).toBe('terminal');
     expect(domainForSessionKind('serial')).toBe('serial');
@@ -588,8 +591,15 @@ describe('v4.3 domain model', () => {
     expect(domainForSessionKind('ir')).toBe('ir');
     expect(domainForSessionKind('device')).toBe('device');
     expect(domainForSessionKind('ftp')).toBe('ftp');
+    expect(domainForConnType('ssh')).toBe('ssh');
     expect(domainForConnType('powershell')).toBe('terminal');
+    expect(domainForConnType('cmd')).toBe('terminal');
+    expect(domainForConnType('websocket')).toBe('terminal');
     expect(domainForConnType('netserial')).toBe('tailnet');
+    expect(domainForToolId('ssh')).toBe('ssh');
+    expect(domainForToolId('cmd')).toBe('terminal');
+    expect(domainForToolId('powershell')).toBe('terminal');
+    expect(domainForToolId('websocket')).toBe('terminal');
     expect(domainForToolId('serial')).toBe('serial');
     expect(domainForToolId('presets')).toBeNull();
     expect(domainForToolId('settings')).toBeNull();
@@ -605,8 +615,10 @@ describe('v4.3 domain model', () => {
     expect(serial.map(r => r.conn.id)).toEqual(['c-serial']);
     const ftp = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: [], domain: 'ftp' });
     expect(ftp.map(r => r.conn.id)).toEqual(['c-ftp']);
+    const ssh = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: ['c-shell'], domain: 'ssh' });
+    expect(ssh.map(r => r.conn.id)).toEqual(['c-ssh']);
     const terminal = buildDomainSavedRows({ connections: CONNS, meta, recentConnectionIds: ['c-shell'], domain: 'terminal' });
-    expect(terminal.map(r => r.conn.id)).toEqual(['c-shell', 'c-ssh']);
+    expect(terminal.map(r => r.conn.id)).toEqual(['c-shell']);
   });
 
   it('derives platform-aware local shell options', () => {
@@ -638,7 +650,7 @@ describe('v4.3 component surfaces (static)', () => {
     }
   });
 
-  it('LibrarySidebar is the 7-domain rail + detail panel (no bottom tools, no long discovery titles)', () => {
+  it('LibrarySidebar is the 8-domain rail + detail panel (no bottom tools, no long discovery titles)', () => {
     const src = read('src/ui/components/LibrarySidebar.tsx');
     for (const token of [
       'data-testid="library-sidebar"', 'data-testid="domain-rail"', 'data-testid="domain-panel"',

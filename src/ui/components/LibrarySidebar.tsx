@@ -1,9 +1,9 @@
 /**
- * LibrarySidebar — Omni v4.3 left sidebar: 7 functional domain icons +
+ * LibrarySidebar — Omni v4.3 left sidebar: 8 functional domain icons +
  * second-level domain detail panel.
  *
  * 第 1 级：功能域图标轨（48px 仅图标，悬停出全名称；176px 图标 + 全名称）
- *   终端 · 串口 · Tailnet · Android · IR · 设备 · FTP
+ *   SSH · 终端 · 串口 · Tailnet · Android · IR · 设备 · FTP
  * 第 2 级：选中域详情面板（240px，最多 3 节）
  *   自动发现 / 已保存·最近 / 私有工具折叠区（默认折叠）
  *
@@ -15,7 +15,7 @@ import {
   Terminal, Cable, Waypoints, Smartphone, RadioTower, HardDrive, FolderOpen,
   RefreshCw, Loader, Star, MoreHorizontal, X, Power, RotateCcw, Copy,
   Pencil, CopyPlus, Columns, Download, Play, Folder, ChevronDown, ChevronRight,
-  ShieldCheck, Network, Plus, Wifi,
+  ShieldCheck, Network, Plus, Wifi, Server,
   type LucideIcon,
 } from 'lucide-react';
 import type {
@@ -49,6 +49,7 @@ import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
+  ssh: Server,
   terminal: Terminal,
   cable: Cable,
   network: Waypoints,
@@ -115,6 +116,7 @@ export interface LibrarySidebarProps {
   onOpenInSplit?: (conn: SavedConn) => void;
   onExportLog?: (conn: SavedConn) => void;
   onNewConnection: () => void;
+  onNewSsh?: () => void;
   onNewFtp?: () => void;
   onOpenLocalShell?: (opt: LocalShellOption) => void;
   serialPorts: ComPortInfo[];
@@ -210,6 +212,7 @@ export function LibrarySidebar({
   onOpenInSplit,
   onExportLog,
   onNewConnection,
+  onNewSsh,
   onNewFtp,
   onOpenLocalShell,
   serialPorts,
@@ -1248,9 +1251,13 @@ export function LibrarySidebar({
     <button
       type="button"
       data-testid={selectedDomain === 'ftp' ? 'domain-new-ftp' : 'domain-new-connection'}
-      aria-label={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
-      title={selectedDomain === 'ftp' ? '新建 FTP 连接' : '新建连接'}
-      onClick={() => { if (selectedDomain === 'ftp') onNewFtp?.(); else onNewConnection(); }}
+      aria-label={selectedDomain === 'ftp' ? '新建 FTP 连接' : selectedDomain === 'ssh' ? '新建 SSH 连接' : selectedDomain === 'terminal' ? '新建终端连接' : '新建连接'}
+      title={selectedDomain === 'ftp' ? '新建 FTP 连接' : selectedDomain === 'ssh' ? '新建 SSH 连接' : selectedDomain === 'terminal' ? '新建终端连接' : '新建连接'}
+      onClick={() => {
+        if (selectedDomain === 'ftp') onNewFtp?.();
+        else if (selectedDomain === 'ssh' && onNewSsh) onNewSsh();
+        else onNewConnection();
+      }}
       style={headerAddBtnStyle}
     >
       <Plus size={14} />

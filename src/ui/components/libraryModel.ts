@@ -97,6 +97,7 @@ export function matchesLibraryFilter(
   if (!filter || filter === 'all') return true;
   if (filter === 'favorite') return meta.favorite;
   if (filter === 'recent') return recentOrder.includes(conn.id);
+  if (filter === 'terminal') return conn.type === 'powershell' || conn.type === 'cmd' || conn.type === 'websocket';
   return conn.type === filter;
 }
 
@@ -172,6 +173,7 @@ export function libraryFilterLabel(filter: LibraryFilter): string {
     case 'favorite': return '收藏';
     case 'recent': return '最近';
     case 'ssh': return 'SSH';
+    case 'terminal': return '终端';
     case 'serial': return 'Serial';
     case 'netserial': return 'Tailnet 串口';
     case 'powershell': return 'PowerShell';

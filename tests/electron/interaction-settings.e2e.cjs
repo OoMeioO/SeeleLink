@@ -699,10 +699,10 @@ async function main() {
       check('KEY-CMD-N', '⌘N opens the protocol picker; ESC closes; global shortcuts are suppressed while a modal is open',
         modeBeforeModal === 'expanded' && modeDuringModal === 'expanded' && pickerClosed, { picker: true, sidebarUnchanged: true, escCloses: true }, { modeBeforeModal, modeDuringModal, pickerClosed });
 
-      // ⌘B cycle
+      // ⌘B toggle (two-state: expanded ↔ icons, never fully hidden)
       const bModes = [];
-      for (let i = 0; i < 3; i++) { await H.press(win, 'Meta+b'); await H.sleep(150); bModes.push(await win.evaluate(() => document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none')); }
-      check('KEY-CMD-B', '⌘B cycles sidebar expanded → icons → hidden → expanded', bModes.join(',') === 'icons,none,expanded', ['icons', 'none', 'expanded'], bModes);
+      for (let i = 0; i < 2; i++) { await H.press(win, 'Meta+b'); await H.sleep(150); bModes.push(await win.evaluate(() => document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none')); }
+      check('KEY-CMD-B', '⌘B toggles sidebar expanded ↔ icons (never fully hidden)', bModes.join(',') === 'icons,expanded', ['icons', 'expanded'], bModes);
 
       // ⌘/ shortcuts sheet
       await H.press(win, 'Meta+/');
@@ -1048,8 +1048,8 @@ async function main() {
         invHome.controlCount >= 5 && invHome.unnamed.length === 0 && invHome.rightClipped.length === 0 && invHome.viewport.scrollWidth <= invHome.viewport.innerWidth + 1,
         { unnamed: 0, rightClipped: 0, noOverflow: true }, { count: invHome.controlCount, unnamed: invHome.unnamed, rightClipped: invHome.rightClipped, viewport: invHome.viewport });
 
-      // walk 7 domain panels and settings sections for inventory coverage
-      for (const id of ['terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']) {
+      // walk 8 domain panels and settings sections for inventory coverage
+      for (const id of ['ssh', 'terminal', 'serial', 'tailnet', 'android', 'ir', 'device', 'ftp']) {
         const mode = await win.locator('[data-testid="library-sidebar"]').getAttribute('data-sidebar-mode');
         if (mode !== 'expanded') { await win.click(`[data-testid="domain-rail-${id}"]`); await H.sleep(250); }
         else {

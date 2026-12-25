@@ -23,8 +23,12 @@ import {
 
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'seelelink-sidebar-collapsed';
 export const SIDEBAR_MODE_STORAGE_KEY = 'seelelink-sidebar-mode';
-/** v4.3 three-state left sidebar: expanded (names + panel) / icons (48px rail) / hidden. */
-export type SidebarMode = 'expanded' | 'icons' | 'hidden';
+/**
+ * Left sidebar mode: expanded (names + panel) / icons (48px rail).
+ * Owner 12-25: no fully-hidden state — the sidebar collapses at most to the
+ * icon-only rail.
+ */
+export type SidebarMode = 'expanded' | 'icons';
 export const INSPECTOR_OPEN_STORAGE_KEY = 'seelelink-inspector-open';
 export const RECENT_CONNECTIONS_STORAGE_KEY = 'seelelink-recent-connections';
 export const SPLIT_LAYOUT_STORAGE_KEY = 'seelelink-split-layout';
@@ -112,13 +116,22 @@ function writeRecentConnections(ids: string[]): void {
   }
 }
 
+/** Normalize a stored/legacy sidebar preference into the two-state model. */
+export function normalizeSidebarMode(raw: string | null | undefined, legacyCollapsed: boolean): SidebarMode {
+  if (raw === 'expanded' || raw === 'icons') return raw;
+  // Legacy 'hidden' mode and the legacy boolean collapse preference clamp
+  // to the icon-only rail (no fully-hidden sidebar state).
+  if (raw === 'hidden' || legacyCollapsed) return 'icons';
+  return 'expanded';
+}
+
 function readSidebarMode(): SidebarMode {
   try {
     if (typeof localStorage === 'undefined') return 'expanded';
-    const raw = localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY);
-    if (raw === 'expanded' || raw === 'icons' || raw === 'hidden') return raw;
-    // Migrate the legacy boolean collapse preference.
-    return readStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, false) ? 'hidden' : 'expanded';
+    return normalizeSidebarMode(
+      localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY),
+      readStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, false),
+    );
   } catch {
     return 'expanded';
   }
@@ -129,7 +142,7 @@ function writeSidebarMode(mode: SidebarMode): void {
     if (typeof localStorage === 'undefined') return;
     localStorage.setItem(SIDEBAR_MODE_STORAGE_KEY, mode);
   } catch { /* ignore */ }
-  writeStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, mode === 'hidden');
+  writeStoredBool(SIDEBAR_COLLAPSED_STORAGE_KEY, mode === 'icons');
 }
 
 function readSplitLayout(): string[] | null {
@@ -166,9 +179,9 @@ export interface UiState {
   shortcutsOpen: boolean;
   /** Inspector panel state (placeholder in N0; consumed in N1/N2). */
   inspectorOpen: boolean;
-  /** Sidebar collapse state (legacy boolean; true when sidebarMode === 'hidden'). */
+  /** Sidebar collapse state (legacy boolean; true when sidebarMode === 'icons'). */
   sidebarCollapsed: boolean;
-  /** v4.3 three-state sidebar mode (expanded / icons / hidden). */
+  /** Two-state sidebar mode (expanded / icons); never fully hidden. */
   sidebarMode: SidebarMode;
   /** Layout preset (omni default / classic fallback). */
   layoutPreset: LayoutPreset;
@@ -194,7 +207,7 @@ export interface UiState {
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
   setSidebarMode: (mode: SidebarMode) => void;
-  /** Cycle expanded → icons → hidden → expanded (global bar [≡] / ⌘B). */
+  /** Toggle expanded ↔ icons (global bar [≡] / ⌘B). */
   cycleSidebarMode: () => SidebarMode;
   /** Update layout preset state + localStorage (config.yaml sync is done by App). */
   setLayoutPreset: (preset: LayoutPreset | string) => LayoutPreset;
@@ -208,7 +221,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   paletteOpen: false,
   shortcutsOpen: false,
   inspectorOpen: readStoredBool(INSPECTOR_OPEN_STORAGE_KEY, true),
-  sidebarCollapsed: readSidebarMode() === 'hidden',
+  sidebarCollapsed: readSidebarMode() === 'icons',
   sidebarMode: readSidebarMode(),
   layoutPreset: getLayoutPreset(),
   recentConnectionIds: readRecentConnections(),
@@ -257,25 +270,26 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   setSidebarCollapsed: (collapsed) => {
-    const mode: SidebarMode = collapsed ? 'hidden' : 'expanded';
+    const mode: SidebarMode = collapsed ? 'icons' : 'expanded';
     writeSidebarMode(mode);
     set({ sidebarCollapsed: collapsed, sidebarMode: mode });
   },
   toggleSidebar: () => {
     const next = !get().sidebarCollapsed;
-    const mode: SidebarMode = next ? 'hidden' : 'expanded';
+    const mode: SidebarMode = next ? 'icons' : 'expanded';
     writeSidebarMode(mode);
     set({ sidebarCollapsed: next, sidebarMode: mode });
   },
   setSidebarMode: (mode) => {
-    writeSidebarMode(mode);
-    set({ sidebarMode: mode, sidebarCollapsed: mode === 'hidden' });
+    const next: SidebarMode = mode === 'icons' || (mode as string) === 'hidden' ? 'icons' : 'expanded';
+    writeSidebarMode(next);
+    set({ sidebarMode: next, sidebarCollapsed: next === 'icons' });
   },
   cycleSidebarMode: () => {
     const cur = get().sidebarMode;
-    const next: SidebarMode = cur === 'expanded' ? 'icons' : cur === 'icons' ? 'hidden' : 'expanded';
+    const next: SidebarMode = cur === 'expanded' ? 'icons' : 'expanded';
     writeSidebarMode(next);
-    set({ sidebarMode: next, sidebarCollapsed: next === 'hidden' });
+    set({ sidebarMode: next, sidebarCollapsed: next === 'icons' });
     return next;
   },
 

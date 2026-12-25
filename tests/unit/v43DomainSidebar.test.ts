@@ -1,7 +1,7 @@
 /**
  * v4.3 Omni shell regression tests (Owner R-0001 / item 90).
  *
- * Covers the 7-domain left sidebar + three-state toggle, global bar (5
+ * Covers the 8-domain left sidebar (SSH / 终端 separated) + two-state toggle, global bar (5
  * controls), home simplification, hidden empty SessionTabs, settings tools
  * section, private-tool folds and the Omni status bar.
  */
@@ -11,12 +11,23 @@ import { resolve } from 'path';
 import {
   useUiStore,
   resetUiStoreForTests,
+  normalizeSidebarMode,
   SIDEBAR_MODE_STORAGE_KEY,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
   type SidebarMode,
 } from '../../src/ui/store/uiStore';
 import { SETTINGS_SECTIONS, SETTINGS_TOOLS } from '../../src/ui/components/settingsModel';
-import { DOMAINS } from '../../src/ui/components/domainModel';
+import {
+  DOMAINS,
+  buildDomainSavedRows,
+  buildExtraDomainSessions,
+  domainForConnType,
+  domainForSessionKind,
+  domainForToolId,
+} from '../../src/ui/components/domainModel';
+import { matchesLibraryFilter, libraryFilterLabel } from '../../src/ui/components/libraryModel';
+import type { SavedConn } from '../../src/ui/types';
+import type { WorkSession } from '../../src/ui/store/workspaceStore';
 
 const read = (rel: string) => readFileSync(resolve(__dirname, '../..', rel), 'utf-8');
 
@@ -27,13 +38,13 @@ class MemoryStorage {
   removeItem(k: string) { this.map.delete(k); }
 }
 
-describe('v4.3 sidebar three-state store', () => {
+describe('v4.3 sidebar two-state store', () => {
   beforeEach(() => {
     resetUiStoreForTests();
     vi.unstubAllGlobals();
   });
 
-  it('cycles expanded → icons → hidden → expanded and persists the mode', () => {
+  it('toggles expanded ↔ icons and persists the mode (no hidden state)', () => {
     const storage = new MemoryStorage();
     vi.stubGlobal('localStorage', storage);
     expect(useUiStore.getState().sidebarMode).toBe('expanded');
@@ -41,12 +52,8 @@ describe('v4.3 sidebar three-state store', () => {
 
     expect(useUiStore.getState().cycleSidebarMode()).toBe('icons');
     expect(useUiStore.getState().sidebarMode).toBe('icons');
-    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
-    expect(storage.getItem(SIDEBAR_MODE_STORAGE_KEY)).toBe('icons');
-
-    expect(useUiStore.getState().cycleSidebarMode()).toBe('hidden');
-    expect(useUiStore.getState().sidebarMode).toBe('hidden');
     expect(useUiStore.getState().sidebarCollapsed).toBe(true);
+    expect(storage.getItem(SIDEBAR_MODE_STORAGE_KEY)).toBe('icons');
     expect(storage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('1');
 
     expect(useUiStore.getState().cycleSidebarMode()).toBe('expanded');
@@ -55,19 +62,36 @@ describe('v4.3 sidebar three-state store', () => {
     expect(storage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY)).toBe('0');
   });
 
-  it('setSidebarMode keeps the legacy collapsed flag in sync', () => {
+  it('setSidebarMode keeps the legacy collapsed flag in sync and clamps legacy hidden to icons', () => {
     useUiStore.getState().setSidebarMode('hidden' as SidebarMode);
+    expect(useUiStore.getState().sidebarMode).toBe('icons');
     expect(useUiStore.getState().sidebarCollapsed).toBe(true);
     useUiStore.getState().setSidebarMode('icons');
-    expect(useUiStore.getState().sidebarCollapsed).toBe(false);
+    expect(useUiStore.getState().sidebarMode).toBe('icons');
+    expect(useUiStore.getState().sidebarCollapsed).toBe(true);
     useUiStore.getState().setSidebarCollapsed(true);
-    expect(useUiStore.getState().sidebarMode).toBe('hidden');
+    expect(useUiStore.getState().sidebarMode).toBe('icons');
+    useUiStore.getState().setSidebarCollapsed(false);
+    expect(useUiStore.getState().sidebarMode).toBe('expanded');
+    useUiStore.getState().toggleSidebar();
+    expect(useUiStore.getState().sidebarMode).toBe('icons');
+    useUiStore.getState().toggleSidebar();
+    expect(useUiStore.getState().sidebarMode).toBe('expanded');
+  });
+
+  it('normalizes legacy stored modes to expanded/icons only', () => {
+    expect(normalizeSidebarMode('hidden', false)).toBe('icons');
+    expect(normalizeSidebarMode(null, true)).toBe('icons');
+    expect(normalizeSidebarMode('icons', false)).toBe('icons');
+    expect(normalizeSidebarMode('expanded', true)).toBe('expanded');
+    expect(normalizeSidebarMode(null, false)).toBe('expanded');
   });
 });
 
 describe('v4.3 domain + settings catalog', () => {
-  it('exposes 7 domains with the owner-approved icons/order', () => {
+  it('exposes 8 domains with SSH and 终端 separated', () => {
     expect(DOMAINS.map(d => `${d.id}:${d.label}:${d.icon}`)).toEqual([
+      'ssh:SSH:ssh',
       'terminal:终端:terminal',
       'serial:串口:cable',
       'tailnet:Tailnet:network',
@@ -76,6 +100,54 @@ describe('v4.3 domain + settings catalog', () => {
       'device:设备:device',
       'ftp:FTP:folder',
     ]);
+  });
+
+  it('keeps SSH connections and terminal connections in separate domains/lists', () => {
+    const ssh = DOMAINS.find(d => d.id === 'ssh')!;
+    const terminal = DOMAINS.find(d => d.id === 'terminal')!;
+    expect(ssh.connTypes).toEqual(['ssh']);
+    expect(ssh.sessionKinds).toEqual(['ssh']);
+    expect(ssh.libraryFilter).toBe('ssh');
+    expect(terminal.connTypes).toEqual(['powershell', 'cmd', 'websocket']);
+    expect(terminal.sessionKinds).toEqual(['powershell', 'cmd', 'websocket']);
+    expect(terminal.libraryFilter).toBe('terminal');
+
+    expect(domainForSessionKind('ssh')).toBe('ssh');
+    expect(domainForSessionKind('cmd')).toBe('terminal');
+    expect(domainForSessionKind('powershell')).toBe('terminal');
+    expect(domainForSessionKind('websocket')).toBe('terminal');
+    expect(domainForConnType('ssh')).toBe('ssh');
+    expect(domainForConnType('cmd')).toBe('terminal');
+    expect(domainForToolId('ssh')).toBe('ssh');
+    expect(domainForToolId('cmd')).toBe('terminal');
+
+    const connections: SavedConn[] = [
+      { id: 'c-ssh', name: 'prod', type: 'ssh', host: '10.0.0.1' },
+      { id: 'c-ps', name: 'PowerShell', type: 'powershell' },
+      { id: 'c-cmd', name: 'Zsh', type: 'cmd' },
+      { id: 'c-ws', name: 'WS', type: 'websocket', url: 'ws://localhost:9000' },
+    ];
+    const sshRows = buildDomainSavedRows({ connections, domain: 'ssh', recentConnectionIds: [] });
+    const terminalRows = buildDomainSavedRows({ connections, domain: 'terminal', recentConnectionIds: [] });
+    expect(sshRows.map(r => r.conn.id)).toEqual(['c-ssh']);
+    expect(terminalRows.map(r => r.conn.id).sort()).toEqual(['c-cmd', 'c-ps', 'c-ws']);
+
+    const sshSession: WorkSession = { key: 's-ssh', kind: 'ssh', connId: 'ssh-1', title: 'prod', conn: connections[0] };
+    const cmdSession: WorkSession = {
+      key: 's-cmd', kind: 'cmd', connId: 'cmd-temp', title: 'Zsh',
+      conn: { id: 'local-cmd', name: 'Zsh', type: 'cmd' },
+    };
+    expect(buildExtraDomainSessions({ sessions: [sshSession, cmdSession], savedRows: sshRows, domain: 'ssh' })).toEqual([]);
+    expect(buildExtraDomainSessions({ sessions: [sshSession, cmdSession], savedRows: terminalRows, domain: 'terminal' }).map(s => s.key)).toEqual(['s-cmd']);
+
+    const meta = { favorite: false, groupId: null, lastUsedAt: 0 };
+    expect(matchesLibraryFilter(connections[0], 'ssh', meta, [])).toBe(true);
+    expect(matchesLibraryFilter(connections[2], 'ssh', meta, [])).toBe(false);
+    expect(matchesLibraryFilter(connections[0], 'terminal', meta, [])).toBe(false);
+    expect(matchesLibraryFilter(connections[1], 'terminal', meta, [])).toBe(true);
+    expect(matchesLibraryFilter(connections[2], 'terminal', meta, [])).toBe(true);
+    expect(matchesLibraryFilter(connections[3], 'terminal', meta, [])).toBe(true);
+    expect(libraryFilterLabel('terminal')).toBe('终端');
   });
 
   it('has 6 settings sections and 3 embedded tools', () => {
