@@ -1,6 +1,6 @@
 {
   "name": "seelelink",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Unified connector tool - SSH, Serial, PowerShell, Bash, WebSocket, Android, IR, FTP",
   "author": "SeeleLink Team",
   "main": "electron/main.cjs",
