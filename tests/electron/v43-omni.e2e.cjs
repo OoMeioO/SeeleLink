@@ -146,16 +146,19 @@ function record(id, title, status, expected, actual) {
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         width: sb?.getBoundingClientRect().width,
         railWidth: rail?.getBoundingClientRect().width,
+        iconRailWidth: document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width,
+        labelsWidth: document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width,
         panelWidth: document.querySelector('[data-testid="domain-panel"]')?.getBoundingClientRect().width,
         noTools: !sb?.querySelector('[data-testid^="library-tool-"]'),
         noNew: !sb?.querySelector('[data-testid="library-new-connection"]'),
       };
     });
-    record('OMNI-RAIL', 'Sidebar expanded: 8 domain icons + 176px names rail + 240px panel',
+    record('OMNI-RAIL', 'Sidebar expanded: 8 domain icons + 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
       railInfo.mode === 'expanded' && railInfo.domains.length === 8 && railInfo.domains[0] === 'ssh' && railInfo.domains[1] === 'terminal'
         && railInfo.panel && railInfo.noTools && railInfo.noNew
-        && Math.round(railInfo.railWidth) === 176 && Math.round(railInfo.panelWidth) === 240 ? 'PASS' : 'FAIL',
-      { domains: 8, first: ['ssh', 'terminal'], rail: 176, panel: 240 }, railInfo);
+        && Math.round(railInfo.railWidth) === 176 && Math.round(railInfo.iconRailWidth) === 48
+        && Math.round(railInfo.labelsWidth) === 128 && Math.round(railInfo.panelWidth) === 240 ? 'PASS' : 'FAIL',
+      { domains: 8, first: ['ssh', 'terminal'], rail: 176, iconRail: 48, labels: 128, panel: 240 }, railInfo);
 
     // SSH and 终端 are separate domains: ssh list vs local-shell/websocket list
     await win.click('[data-testid="domain-rail-ssh"]');
@@ -216,16 +219,26 @@ function record(id, title, status, expected, actual) {
     const iconsInfo = await win.evaluate(() => {
       const sb = document.querySelector('[data-testid="library-sidebar"]');
       const rail = document.querySelector('[data-testid="domain-rail"]');
+      const iconRail = document.querySelector('[data-testid="domain-icon-rail"]');
+      const labels = document.querySelector('[data-testid="domain-labels"]');
       return {
         mode: sb?.getAttribute('data-sidebar-mode'),
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         railWidth: rail?.getBoundingClientRect().width,
+        iconRailWidth: iconRail?.getBoundingClientRect().width,
+        labelsWidth: labels?.getBoundingClientRect().width,
+        labelsHidden: labels?.getAttribute('aria-hidden'),
         asideWidth: sb?.getBoundingClientRect().width,
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       };
     });
-    record('OMNI-ICONS', 'Same-domain click collapses panel to 48px icon rail',
-      iconsInfo.mode === 'icons' && !iconsInfo.panel && Math.round(iconsInfo.railWidth) === 48 && Math.round(iconsInfo.asideWidth) === 48 ? 'PASS' : 'FAIL',
-      { mode: 'icons', railWidth: 48 }, iconsInfo);
+    record('OMNI-ICONS', 'Same-domain click collapses panel to 48px icon rail (fixed 48px icon rail, 128px labels hidden)',
+      iconsInfo.mode === 'icons' && !iconsInfo.panel && Math.round(iconsInfo.railWidth) === 48 && Math.round(iconsInfo.asideWidth) === 48
+        && Math.round(iconsInfo.iconRailWidth) === 48 && Math.round(iconsInfo.labelsWidth) === 128 && iconsInfo.labelsHidden === 'true' ? 'PASS' : 'FAIL',
+      { mode: 'icons', railWidth: 48, iconRail: 48, labels: 128 }, iconsInfo);
     try {
       await win.hover('[data-testid="domain-rail-android"]');
       await win.waitForSelector('[data-testid="domain-rail-tip"]', { timeout: 2500 }).catch(() => {});
@@ -247,17 +260,32 @@ function record(id, title, status, expected, actual) {
         lanScan: !!document.querySelector('[data-testid="android-lan-scan"]'),
         manualIp: !!document.querySelector('input[aria-label="手动 IP"]'),
         fold: document.querySelector('[data-testid="domain-fold-android-quickkeys"]')?.getAttribute('aria-expanded'),
+        iconRailWidth: document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width,
+        labelsWidth: document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width,
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       };
     });
     record('OMNI-ANDROID', 'Android panel: scan/manual IP + folded quick keys',
       androidInfo.mode === 'expanded' && androidInfo.domain === 'android' && androidInfo.lanScan && androidInfo.manualIp && androidInfo.fold === 'false' ? 'PASS' : 'FAIL',
       { domain: 'android', lanScan: true, manualIp: true, fold: 'false' }, androidInfo);
+    const railStable = iconsInfo.iconRects.length === 8 && iconsInfo.iconRects.every((r, i) => {
+      const a = androidInfo.iconRects[i];
+      return a && a.id === r.id && ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - r[k]) <= 0.5);
+    });
+    record('RAIL-STABLE', 'Icons do not move between icons and expanded states (all 8 icon rects within 0.5px)',
+      railStable && Math.round(androidInfo.iconRailWidth) === 48 && Math.round(androidInfo.labelsWidth) === 128
+        && androidInfo.labelsHidden === null ? 'PASS' : 'FAIL',
+      { iconRail: 48, labels: 128, maxDeltaPx: 0.5 }, { before: iconsInfo.iconRects, after: androidInfo.iconRects });
 
     // ── 7. Global bar [≡] toggles expanded ↔ icons (no hidden state) ──────
     const modes = [];
     for (let i = 0; i < 4; i++) {
       await win.click('[data-testid="global-sidebar-toggle"]');
-      await win.waitForTimeout(200);
+      await win.waitForTimeout(260);
       modes.push(await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none',
         panel: !!document.querySelector('[data-testid="domain-panel"]'),

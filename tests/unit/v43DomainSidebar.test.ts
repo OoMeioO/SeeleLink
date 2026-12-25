@@ -176,13 +176,32 @@ describe('v4.3 static surfaces', () => {
     }
   });
 
-  it('domain rail supports icons-only hover tooltip and expanded names + panel', () => {
+  it('domain rail is a fixed 48px icon rail + collapsible 128px label column + 240px panel', () => {
     expect(sidebar).toContain('data-testid="domain-rail-tip"');
     expect(sidebar).toContain('data-testid="domain-rail"');
+    expect(sidebar).toContain('data-testid="domain-icon-rail"');
+    expect(sidebar).toContain('data-testid="domain-labels"');
     expect(sidebar).toContain('mode === \'expanded\'');
     expect(sidebar).toContain('const expanded = mode === \'expanded\';');
     expect(sidebar).toContain('width: expanded ? 176 : 48');
+    expect(sidebar).toContain('width: 48,');
+    expect(sidebar).toContain('width: 128,');
     expect(sidebar).toContain('width: 240');
+    expect(sidebar).toContain('transition: animate ? \'width 180ms cubic-bezier(0.2, 0, 0, 1)\' : \'none\'');
+    expect(sidebar).toContain('aria-current={active ? \'page\' : undefined}');
+    expect(sidebar).not.toContain('aria-pressed={active');
+    expect(sidebar).toContain('<Icon size={18} />');
+    expect(sidebar).not.toContain('size={17}');
+    expect(sidebar).toContain('aria-hidden={expanded ? undefined : \'true\'}');
+    expect(globalBar).toContain('aria-expanded={sidebarMode === \'expanded\' ? \'true\' : \'false\'}');
+    expect(globalBar).toContain('aria-controls="library-sidebar"');
+  });
+
+  it('shortcuts label reflects two-state sidebar toggle (expanded / icons)', () => {
+    const shortcuts = read('src/ui/shortcuts.ts');
+    expect(shortcuts).toContain('侧栏：展开 / 折叠为图标栏');
+    expect(shortcuts).toContain('Omni 布局（切换）');
+    expect(shortcuts).not.toContain('仅图标 / 隐藏');
   });
 
   it('private tools are folded by default (empty foldOpen map)', () => {

@@ -69,7 +69,7 @@ export const DOMAINS: DomainDef[] = [
     id: 'terminal',
     label: '终端',
     icon: 'terminal',
-    badge: 'device',
+    badge: 'terminal',
     // Cross-platform local-shell tab anchors the Omni terminal domain view.
     toolId: 'cmd',
     tab: 'cmd',

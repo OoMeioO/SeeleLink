@@ -76,7 +76,8 @@ export function GlobalBar({
         type="button"
         data-testid="global-sidebar-toggle"
         aria-label={sidebarLabel}
-        aria-pressed={sidebarMode === 'icons' ? 'true' : 'false'}
+        aria-expanded={sidebarMode === 'expanded' ? 'true' : 'false'}
+        aria-controls="library-sidebar"
         title={sidebarTitle}
         onClick={onToggleSidebar}
         style={{

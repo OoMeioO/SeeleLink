@@ -164,7 +164,7 @@ export function shortcutReference(platform: ShortcutPlatform): ShortcutReference
     { action: 'open-settings', keys: getShortcutLabel('open-settings', platform), label: '打开设置' },
     { action: 'shortcut-sheet', keys: getShortcutLabel('shortcut-sheet', platform), label: '快捷键速查' },
     { action: 'toggle-inspector', keys: getShortcutLabel('toggle-inspector', platform), label: '切换检查器', note: 'Omni 布局' },
-    { action: 'toggle-sidebar', keys: getShortcutLabel('toggle-sidebar', platform), label: '侧栏：展开 / 仅图标 / 隐藏', note: 'Omni 布局（循环切换）' },
+    { action: 'toggle-sidebar', keys: getShortcutLabel('toggle-sidebar', platform), label: '侧栏：展开 / 折叠为图标栏', note: 'Omni 布局（切换）' },
     { action: 'toggle-split', keys: getShortcutLabel('toggle-split', platform), label: '切换左右分屏', note: '需要至少两个终端会话' },
     { action: 'close-tab', keys: getShortcutLabel('close-tab', platform), label: '关闭当前会话 / 标签', note: isMac ? '终端内同样生效' : '终端内使用 Ctrl+Shift+W' },
     { action: 'next-tab', keys: getShortcutLabel('next-tab', platform), label: '下一个会话' },

@@ -152,7 +152,7 @@ async function main() {
       const cycle = [];
       for (let i = 0; i < 4; i++) {
         await win.click('[data-testid="global-sidebar-toggle"]');
-        await H.sleep(180);
+        await H.sleep(260);
         cycle.push(await win.evaluate(() => ({
           mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode') || 'none',
           panel: !!document.querySelector('[data-testid="domain-panel"]'),
@@ -464,12 +464,15 @@ async function main() {
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         domains: [...document.querySelectorAll('[data-testid="domain-rail"] [data-domain-id]')].map((e) => ({ id: e.getAttribute('data-domain-id'), label: e.getAttribute('aria-label') || e.getAttribute('title') || '' })),
         railWidth: Math.round(document.querySelector('[data-testid="domain-rail"]')?.getBoundingClientRect().width || 0),
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
         panelWidth: Math.round(document.querySelector('[data-testid="domain-panel"]')?.getBoundingClientRect().width || 0),
       }));
-      check('RAIL-8', 'left sidebar shows the 8 domains in order with full labels, 176px rail + 240px panel',
+      check('RAIL-8', 'left sidebar shows the 8 domains in order with full labels, 176px rail (48px fixed icon rail + 128px labels) + 240px panel',
         rail.mode === 'expanded' && rail.domains.map((d) => d.id).join(',') === DOMAIN_IDS.join(',')
-          && rail.domains.every((d) => d.label === DOMAIN_LABELS[d.id]) && rail.railWidth === 176 && rail.panelWidth === 240,
-        { ids: DOMAIN_IDS, labels: DOMAIN_LABELS, railWidth: 176, panelWidth: 240 }, rail);
+          && rail.domains.every((d) => d.label === DOMAIN_LABELS[d.id]) && rail.railWidth === 176
+          && rail.iconRailWidth === 48 && rail.labelsWidth === 128 && rail.panelWidth === 240,
+        { ids: DOMAIN_IDS, labels: DOMAIN_LABELS, railWidth: 176, iconRail: 48, labels: 128, panelWidth: 240 }, rail);
 
       const domainResults = {};
       for (const id of DOMAIN_IDS) {
@@ -718,6 +721,13 @@ async function main() {
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         panel: !!document.querySelector('[data-testid="domain-panel"]'),
         railWidth: Math.round(document.querySelector('[data-testid="domain-rail"]')?.getBoundingClientRect().width || 0),
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       }));
       const tips = {};
       for (const id of DOMAIN_IDS) {
@@ -725,8 +735,10 @@ async function main() {
         await H.sleep(120);
         tips[id] = await win.evaluate(() => document.querySelector('[data-testid="domain-rail-tip"]')?.textContent || '');
       }
-      check('RAIL-COLLAPSE', 'clicking the active domain collapses the panel to a 48px icon rail',
-        collapsed.mode === 'icons' && !collapsed.panel && collapsed.railWidth === 48, { mode: 'icons', railWidth: 48 }, collapsed);
+      check('RAIL-COLLAPSE', 'clicking the active domain collapses the panel to a 48px icon rail (fixed 48px icon rail, 128px labels hidden)',
+        collapsed.mode === 'icons' && !collapsed.panel && collapsed.railWidth === 48 && collapsed.iconRailWidth === 48
+          && collapsed.labelsWidth === 128 && collapsed.labelsHidden === 'true',
+        { mode: 'icons', railWidth: 48, iconRail: 48, labels: 128 }, collapsed);
       check('RAIL-TOOLTIPS', 'icons-only hover shows the full domain name tooltip for all 8 domains',
         DOMAIN_IDS.every((id) => tips[id] === DOMAIN_LABELS[id]), DOMAIN_LABELS, tips);
       await win.click('[data-testid="domain-rail-android"]');
@@ -734,9 +746,23 @@ async function main() {
       const iconExpand = await win.evaluate(() => ({
         mode: document.querySelector('[data-testid="library-sidebar"]')?.getAttribute('data-sidebar-mode'),
         panel: document.querySelector('[data-testid="domain-panel"]')?.getAttribute('data-domain-panel') || '',
+        iconRailWidth: Math.round(document.querySelector('[data-testid="domain-icon-rail"]')?.getBoundingClientRect().width || 0),
+        labelsWidth: Math.round(document.querySelector('[data-testid="domain-labels"]')?.getBoundingClientRect().width || 0),
+        labelsHidden: document.querySelector('[data-testid="domain-labels"]')?.getAttribute('aria-hidden'),
+        iconRects: [...document.querySelectorAll('[data-testid="domain-icon-rail"] [data-domain-id]')].map((el) => {
+          const r = el.querySelector('svg')?.getBoundingClientRect();
+          return { id: el.getAttribute('data-domain-id'), left: r?.left, top: r?.top, width: r?.width, height: r?.height };
+        }),
       }));
       check('RAIL-ICON-EXPAND', 'clicking a domain in icons mode expands the rail with that panel',
         iconExpand.mode === 'expanded' && iconExpand.panel === 'android', { mode: 'expanded', panel: 'android' }, iconExpand);
+      const stableIcons = collapsed.iconRects.length === 8 && collapsed.iconRects.every((r, i) => {
+        const a = iconExpand.iconRects[i];
+        return a && a.id === r.id && ['left', 'top', 'width', 'height'].every((k) => Math.abs(a[k] - r[k]) <= 0.5);
+      });
+      check('RAIL-STABLE', 'icons stay fixed between icons and expanded states (all 8 icon rects within 0.5px)',
+        stableIcons && iconExpand.iconRailWidth === 48 && iconExpand.labelsWidth === 128 && iconExpand.labelsHidden === null,
+        { iconRail: 48, labels: 128, maxDeltaPx: 0.5 }, { before: collapsed.iconRects, after: iconExpand.iconRects });
       await app.shot('03-domain-android');
     } catch (e) {
       rec.record('SEC3-FATAL', 'left sidebar domains', 'FAIL', 'no exception', e.stack || e.message);
