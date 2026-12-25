@@ -122,7 +122,7 @@ app_field() {
 }
 
 app_dr() {
-  capture codesign -d -r- "$1" | awk '/^designated =>/ { sub(/^designated =>[[:space:]]*/, ""); print; exit }'
+  capture codesign -d -r- "$1" | awk '/^#?[[:space:]]*designated =>/ { sub(/^#?[[:space:]]*designated =>[[:space:]]*/, ""); print; exit }'
 }
 
 app_asar_sha() {

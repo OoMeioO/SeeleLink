@@ -99,8 +99,8 @@ function readAppInfo(appPath) {
   }
   const drRun = runCapture('codesign', ['-d', '-r-', appPath]);
   if (drRun.status !== 0) throw new Error(`codesign -d -r- failed: ${drRun.output.trim()}`);
-  const drLine = drRun.output.split('\n').find((l) => l.trim().startsWith('designated =>'));
-  const designatedRequirement = drLine ? drLine.trim().replace(/^designated =>\s*/, '') : '';
+  const drLine = drRun.output.split('\n').find((l) => /^#?\s*designated =>/.test(l.trim()));
+  const designatedRequirement = drLine ? drLine.trim().replace(/^#?\s*designated =>\s*/, '') : '';
   if (!designatedRequirement) throw new Error('could not determine designated requirement');
   const asarPath = path.join(appPath, 'Contents', 'Resources', 'app.asar');
   let asarSha256 = null;
