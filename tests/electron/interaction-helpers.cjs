@@ -102,6 +102,7 @@ async function launchApp(opts = {}) {
     fakeSerialPorts,
     runDir,
     prepare,
+    waitForGlobalBar,
   } = opts;
   ensureDir(evidenceDir);
   ensureDir(path.join(evidenceDir, 'dom'));
@@ -128,6 +129,7 @@ async function launchApp(opts = {}) {
     config: mergedConfig,
     tailscaleStatus: tailscaleStatus(tailscale),
     env,
+    ...(waitForGlobalBar !== undefined ? { waitForGlobalBar } : {}),
     ...(effectiveRunDir ? { runDir: effectiveRunDir } : {}),
     ...(fakeSerialPorts !== undefined ? { fakeSerialPorts } : {}),
   });
