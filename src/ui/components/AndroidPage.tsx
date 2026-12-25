@@ -128,6 +128,11 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
       if (existing) clearTimeout(existing);
       const timer = setTimeout(() => {
         pendingStopsRef.current.delete(prev);
+        // 若当前活动 tab 就是同一台设备(或同一设备仍有其它 tab 在投屏), 不能按 deviceId 停掉共用会话
+        const st = useAndroidStore.getState();
+        const prevTab = st.tabs.find(t => t.id === prev);
+        const otherActiveSameDevice = st.tabs.some(t => t.id !== prev && t.deviceId === prevTab?.deviceId && (t.streaming || t.id === st.activeTabId));
+        if (otherActiveSameDevice) return;
         stopStream(prev);
       }, 20000);
       pendingStopsRef.current.set(prev, timer);

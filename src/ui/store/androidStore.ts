@@ -509,6 +509,9 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       set({ activeTabId: existing.id, error: '' });
       return;
     }
+    // 双击/连点设备时并发 connect 会创建重复 tab(两个 tab 共用同一 deviceId,
+    // 切 tab 的延迟 stop 会误杀正在投屏的会话) → 同一设备连接中直接忽略。
+    if (get().connecting && get().connectingId === deviceId) return;
 
     set({ connecting: true, connectingId: deviceId, error: '' });
 
@@ -545,6 +548,12 @@ export const useAndroidStore = create<AndroidState>((set, get) => {
       // 从发现列表移除已连接的设备
       set(s => ({ lanDiscoveredDevices: s.lanDiscoveredDevices.filter(d => d.id !== deviceId) }));
 
+      // await 期间可能已有同一设备的 tab 被创建 → 复用, 不再新增重复 tab
+      const dup = get().tabs.find(t => t.deviceId === deviceFull.id);
+      if (dup) {
+        set({ activeTabId: dup.id, error: '' });
+        return;
+      }
       const newTab: AndroidConnTab = { id: `android_${Date.now()}`, deviceId: deviceFull.id, device: deviceFull, connected: true };
       set(s => ({ tabs: [...s.tabs, newTab], activeTabId: newTab.id }));
 
