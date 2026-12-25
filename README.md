@@ -54,9 +54,13 @@ npm run build           # 仅构建
 npm run test:offline    # 离线回环测试门禁
 npm run dist:win        # Windows 安装包（NSIS exe）
 npm run dist:mac        # macOS 安装包（pkg + dmg）
+npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份（私钥仅存登录钥匙串）
+npm run mac:build:upgrade  # macOS 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json）
+npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # 原地升级 /Applications/SeeleLink.app，保留 ~/.seelelink 与钥匙串
 ```
 
 > 发布流程、签名/公证、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)；依赖治理/CI/SBOM 见 [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md)；macOS 安装、权限（屏幕录制/辅助功能）、Gatekeeper 与构建说明见 [docs/macos.md](docs/macos.md)。
+> macOS 本地更新请走「升级包 + 原地升级」流程（固定签名身份，升级不再丢密码），详见 [docs/RELEASE.md](docs/RELEASE.md#macos-升级式更新固定签名身份不丢密码)。
 >
 > 截图黑屏？用 `npm run electron:dev -- --debug-gpu` 禁用硬件加速，或在 Settings 配置截图模式（auto / foreground / gdi）。
 

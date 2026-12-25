@@ -16,7 +16,8 @@ SeeleLink 已支持 macOS（Apple Silicon + Intel）。本文覆盖安装、权�
 | 屏幕截图（应用窗口） | 可用（Electron `capturePage`） |
 | 系统级鼠标/键盘自动化 | **未实现**（`features.automation=false`，命令返回明确错误） |
 | 自动更新 | 校验 sha256 digest 后下载 `.pkg` 并打开系统安装器（无静默升级） |
-| 代码签名/公证 | 发布工作流已配置 hardened runtime + 公证并要求 secrets；本地未配置证书时跳过签名 |
+| 本地升级（推荐） | `npm run mac:build:upgrade` 出固定签名升级包，`npm run mac:upgrade -- <zip>` 原地替换 `/Applications/SeeleLink.app`，保留 `~/.seelelink` 与钥匙串（升级不丢密码） |
+| 代码签名/公证 | 发布工作流已配置 hardened runtime + 公证并要求 secrets；本地升级使用登录钥匙串中的自签固定身份 `SeeleLink Local Signing`（不导出到仓库、不加入信任根） |
 
 ## 安装
 
@@ -26,6 +27,21 @@ SeeleLink 已支持 macOS（Apple Silicon + Intel）。本文覆盖安装、权�
    - 右键 App → **打开** → “仍要打开”；或
    - `xattr -dr com.apple.quarantine /Applications/SeeleLink.app`
 4. 从旧版本升级时，pkg 安装脚本会先结束正在运行的 `SeeleLink.app`。
+
+### 升级（保留已保存密码）
+
+macOS 本地更新不要手工 `rm -rf /Applications/SeeleLink.app` 重装，使用固定签名身份的升级包流程：
+
+```bash
+npm run mac:signing:setup       # 每台机器/用户只需一次：在登录钥匙串创建自签代码签名身份
+npm run mac:build:upgrade       # 构建 + 固定签名 + 校验 + 打包 release/SeeleLink-*-upgrade.zip
+npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip
+```
+
+- 固定签名使 designated requirement 稳定为 `identifier "com.seelelink.app" and certificate leaf = H"<证书 SHA-1>"`，Electron safeStorage 的钥匙串 ACL 跨版本持续有效，`~/.seelelink/config.yaml` 中的 `safe:v1:` 密码/token 不会因升级失效。
+- 升级脚本先校验 zip 的 SHA-256 与代码签名，备份旧版到 `~/Library/Application Support/seelelink-backup/`，再同卷原地切换并校验，失败自动回滚；不会改动 `~/.seelelink` 或钥匙串条目。
+- 从旧的 ad-hoc 签名版本首次迁移到固定证书时，第一次启动会弹一次钥匙串授权，点「始终允许」后即可继续解密旧密码；此后每次升级都不再弹窗。若钥匙串条目已丢失或配置来自其它机器/用户，旧密文不可恢复，需要重新输入密码。
+- 详细说明与安全取舍见 [RELEASE.md](RELEASE.md#macos-升级式更新固定签名身份不丢密码)。
 
 ## 权限
 
@@ -77,7 +93,7 @@ SeeleLink-<version>-mac-x64.dmg
 ## 已知限制
 
 1. **桌面自动化**：`DarwinControl.cjs` 是有限实现。截图可用；鼠标/键盘依赖可选的 `cliclick`（`brew install cliclick`）+ 辅助功能权限，但能力位仍为 `automation:false`，主进程会拒绝 `control:mouse:*` / `control:keyboard:*`（**设计如此**）。MCP 键盘工具（`control_keyboard_*`）共用同一个能力门禁，不会绕过 Control API 的拒绝。需要完整自动化时再实现 CGEvent 并打开能力位。
-2. **自动更新**：仍走 `.pkg` 安装器（非 Squirrel 静默替换）；应用检查 GitHub Release，要求资产带有效 `sha256` digest 并校验大小/哈希后再打开安装器，需要用户确认 + 管理员密码。
+2. **自动更新**：应用内 GitHub Release 检查仍走 `.pkg` 安装器（非 Squirrel 静默替换），要求资产带有效 `sha256` digest 并校验大小/哈希后再打开安装器，需要用户确认 + 管理员密码；本地/受控升级使用 `npm run mac:build:upgrade` + `npm run mac:upgrade` 的 zip 原地升级（见上文）。
 3. **登录项隐藏启动**：macOS 登录项不支持 `--hidden` 参数；应用用 `wasOpenedAtLogin + launchHidden` 判断是否隐藏启动。macOS 13+ 可能需要在“系统设置 → 通用 → 登录项”允许。
 4. **ADB Bridge**：需要系统 SSH 客户端（macOS 自带 `/usr/bin/ssh`）。若 PATH 异常，应用会回退到 `/usr/local/bin/ssh`、`/opt/homebrew/bin/ssh`、`which ssh`。
 5. **IR 小板**：macOS 的 `SerialPort.list()` 可能不提供 `pnpId`/`manufacturer`；应用会额外匹配 `friendlyName`、`serialNumber` 和 `/dev/cu.usb*` 路径。

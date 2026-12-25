@@ -54,11 +54,15 @@ npm run build          # build only
 npm run test:offline    # offline loopback test gate
 npm run dist:win       # Windows installer (NSIS exe)
 npm run dist:mac       # macOS installer (pkg + dmg, arm64 + x64)
+npm run mac:signing:setup  # one-time local stable code-signing identity (key stays in login Keychain)
+npm run mac:build:upgrade  # build signed in-place upgrade zip (release/*-upgrade.zip + .sha256 + .meta.json)
+npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # upgrade /Applications/SeeleLink.app in place, keeping ~/.seelelink and Keychain
 ```
 
 > Release, signing/notarization, auto-update and icon notes: [docs/RELEASE.md](docs/RELEASE.md).
 > Dependency governance, CI and SBOM: [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md).
 > macOS install, permissions (Screen Recording/Accessibility), Gatekeeper and build notes: [docs/macos.md](docs/macos.md).
+> For local macOS updates use the upgrade-package flow (stable signing identity; saved passwords survive upgrades), see [docs/RELEASE.md](docs/RELEASE.md).
 >
 > Screenshot black screen? Use `npm run electron:dev -- --debug-gpu` to disable hardware acceleration, or configure the capture mode in Settings (auto / foreground / gdi).
 

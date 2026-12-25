@@ -115,6 +115,76 @@ npx electron-builder --win nsis --x64 -c.electronDist=/tmp/electron-win
 
 本地免签打包仅用于开发冒烟，可在命令行临时加 `-c.mac.identity=null`；正式发布必须走签名/公证工作流。
 
+## macOS 升级式更新（固定签名身份，不丢密码）
+
+### 为什么以前每次更新都要重输密码
+
+- 连接密码、WebBridge token、deviceToken 都用 Electron `safeStorage` 加密为 `safe:v1:` 存入 `~/.seelelink/config.yaml`；macOS 上密钥保存在登录钥匙串条目 `seelelink Safe Storage`（account `seelelink Key`）。
+- 钥匙串条目的 ACL 信任的是应用的 **designated requirement**。此前本地构建用 ad-hoc 签名（`codesign --sign -`），designated requirement 是 `cdhash H"..."`，每次重新编译 cdhash 都会变，钥匙串认为是不受信任的新应用：轻则弹授权框，重则解密失败/被标记 `passwordUnavailable`，表现为每次更新都要重新输入密码。
+- 现在本地构建固定使用同一个代码签名身份（自签证书 `SeeleLink Local Signing`），designated requirement 稳定为：
+
+  ```
+  identifier "com.seelelink.app" and certificate leaf = H"<证书 SHA-1>"
+  ```
+
+  只要证书不变，后续重建/升级的 designated requirement 完全一致，钥匙串 ACL 持续满足，无需重新授权，`safe:v1:` 密文继续可用。
+
+### 一次性准备（每台机器/每个用户一次）
+
+```bash
+npm run mac:signing:setup
+```
+
+- 在登录钥匙串创建自签代码签名证书 `SeeleLink Local Signing`（10 年有效），私钥 ACL 仅允许 Apple 的 `/usr/bin/codesign` 使用（不使用 `-A`，不添加系统/用户信任根，不导出私钥或证书到仓库）。
+- 脚本幂等；重复运行会输出已有身份的 SHA-1/SHA-256。证书/私钥只存在钥匙串中，**绝不写入仓库**（`.gitignore` 也已忽略 `*.pem` / `*.p12` 等）。
+- 可用 `SEELELINK_SIGNING_CN` / `SEELELINK_SIGNING_KEYCHAIN` 覆盖身份名与钥匙串路径。
+- 安全取舍：本地自签身份只用于本机受控升级，不改变正式发布链路；CI 正式 Release 仍要求 Developer ID 证书 + hardened runtime + Apple 公证。本地自签构建不启用 hardened runtime（自签证书没有 TeamIdentifier，开启后 Electron Framework 会被库校验拒绝），也不做公证。
+
+### 构建升级包
+
+```bash
+npm run mac:build:upgrade
+# 或指定架构/输出目录
+scripts/macos-build-upgrade.sh --arch arm64 --out-dir release
+```
+
+流程：`npm run build` → `electron-builder --dir` 生成 `.app` → `scripts/macos-sign-app.cjs` 用固定身份自内向外重签并校验 → 打包 `ditto` zip。产物：
+
+```
+release/SeeleLink-<version>-mac-<arch>-upgrade.zip
+release/SeeleLink-<version>-mac-<arch>-upgrade.zip.sha256
+release/SeeleLink-<version>-mac-<arch>-upgrade.zip.meta.json   # 版本、commit、asar SHA-256、签名身份、designated requirement
+```
+
+### 原地升级（替代手工删掉整包重装）
+
+```bash
+npm run mac:upgrade -- release/SeeleLink-<version>-mac-<arch>-upgrade.zip
+# 等价：scripts/macos-upgrade.sh release/SeeleLink-<version>-mac-<arch>-upgrade.zip
+```
+
+脚本会：
+
+1. 校验 zip 的 `.sha256`（或 `--sha256 <hex>`）；拒绝无校验包的输入。
+2. 校验新包 `codesign --verify --deep --strict`、bundle id `com.seelelink.app`，并拒绝 ad-hoc 包。
+3. 比较新旧 designated requirement：相同则直接升级；旧版是 ad-hoc、新版是固定证书时允许一次性迁移并提示；其它身份变化默认拒绝（可显式 `--allow-identity-change`）。
+4. 优雅退出正在运行的 SeeleLink，把旧版完整备份到 `~/Library/Application Support/seelelink-backup/SeeleLink-<old-version>-<asar8>-<timestamp>.app`。
+5. 在 `/Applications` 同卷暂存并 `rename` 原地切换 `/Applications/SeeleLink.app`，切换后再次校验签名与 asar SHA-256，失败自动回滚。
+6. 全程不碰 `~/.seelelink` 和钥匙串条目；记录并报告升级前后 config.yaml 哈希与 `seelelink Safe Storage` 条目是否存在。
+7. 默认重新启动新版；`--no-launch` 可只升级不启动。`--app <path>` 可指定其它安装路径（测试用）。
+
+常用选项：`--app`、`--backup-dir`、`--sha256`、`--keychain-service`、`--allow-identity-change`、`--no-launch`、`--summary-file <json>`。
+
+回滚：`rm -rf /Applications/SeeleLink.app && ditto "<backup>" /Applications/SeeleLink.app`（脚本输出的 `backup=` 路径）。
+
+### 从旧 ad-hoc 安装首次迁移 / 旧密文处理
+
+- **首次迁移**：当前 `/Applications/SeeleLink.app` 是 ad-hoc 签名；升级到固定证书签名后，**第一次启动**会弹一次钥匙串授权（`SeeleLink 想要使用钥匙串中的机密信息 "seelelink Safe Storage"`），点「始终允许」即可。之后同一证书签名的所有升级都不再弹窗，已保存密码继续可用。
+- **旧 `safe:v1:` 密文**：只要本机登录钥匙串条目 `seelelink Safe Storage` 还在，授权一次后旧密文仍可解密（密钥未变，只是 ACL 增加新应用的 designated requirement）。如果钥匙串条目被删除，或 `config.yaml` 来自其它机器/用户，则旧密文不可恢复，只能重新输入密码（应用会标记 `passwordUnavailable` 并提示重新输入）。旧 Windows 的 legacy machine-AES 密文换机后同样不可恢复。
+- **升级后新保存的密码**：使用固定证书签名后写入的 `safe:v1:` 密文，后续用同一证书升级均可继续解密，不会再要求重输。
+
+> 应用内「软件更新」检查 GitHub Release 时仍按 `.pkg` 安装器流程；本地/受控环境的构建与升级统一走上面的 `mac:build:upgrade` + `mac:upgrade` zip 原地升级流程。
+
 ## 更新机制
 
 - **Windows**：`electron-updater` 读取 Release 里的 `latest.yml`（含 NSIS 包 sha512），后台下载
