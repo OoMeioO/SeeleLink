@@ -419,6 +419,7 @@ textarea:hover:not(:focus):not(:disabled) {
 }
 .settings-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -429,7 +430,7 @@ textarea:hover:not(:focus):not(:disabled) {
 .settings-row-main { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
 .settings-row-label { font-size: 13px; font-weight: 500; color: var(--text, #ECEDEF); }
 .settings-row-desc { font-size: 11px; color: var(--text-secondary, #A6AAB3); margin-top: 2px; line-height: 1.45; }
-.settings-row-control { flex-shrink: 0; margin-left: 16px; }
+.settings-row-control { flex-shrink: 0; margin-left: 16px; max-width: 100%; min-width: 0; }
 .settings-theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

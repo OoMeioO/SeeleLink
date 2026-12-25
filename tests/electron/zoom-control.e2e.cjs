@@ -362,6 +362,10 @@ async function main() {
     try {
       await win.click('[data-testid="zoom-preset-100"]');
       await H.sleep(250);
+      // Explicit focus: in the hidden/offscreen harness a mouse click can land
+      // while the window is unfocused, leaving activeElement on body; focusing
+      // the button first makes the Tab-order assertion deterministic.
+      await win.focus('[data-testid="zoom-preset-100"]');
       await win.keyboard.press('Tab');
       await H.sleep(150);
       const focus1 = await win.evaluate(() => {

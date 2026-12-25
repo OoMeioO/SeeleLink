@@ -61,7 +61,8 @@ export const AdbBridgeSettings: React.FC<AdbBridgeSettingsProps> = ({
           onClick={(e) => { e.stopPropagation(); onAdd(); setExpanded(true); }}
           title="新建隧道并展开配置"
           style={{
-            display: 'inline-flex', alignItems: 'center', gap: 4, padding: '3px 10px', fontSize: 11,
+            display: 'inline-flex', alignItems: 'center', gap: 4, height: 28, padding: '0 10px', fontSize: 11.5,
+            boxSizing: 'border-box',
             background: 'var(--primary, #7FA8FF)', color: 'var(--on-primary, #0B1020)', border: 'none', borderRadius: 'var(--radius-sm, 6px)', cursor: 'pointer', flexShrink: 0,
           }}
         ><Plus size={12} /> 新建隧道</button>

@@ -240,8 +240,10 @@ export const PresetPage: React.FC<{ onOpenLogs?: () => void }> = ({ onOpenLogs }
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
           <span style={{ fontWeight: 600, fontSize: 13, opacity: 0.9 }}>操作预设</span>
           <button data-testid="preset-refresh" onClick={load} style={{
-            background: 'transparent', border: 'none', color: colors.primary, cursor: 'pointer',
-            display: 'flex', alignItems: 'center', gap: 4, fontSize: 12,
+            height: 28, padding: '0 8px', boxSizing: 'border-box',
+            background: 'var(--surface, #17191E)', border: '1px solid var(--border, #262A33)', borderRadius: 6,
+            color: colors.primary, cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0,
+            display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5,
           }}>
             <RefreshCw size={13} /> 刷新
           </button>

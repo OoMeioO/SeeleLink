@@ -134,5 +134,7 @@ describe('createIrAutoRefresh', () => {
     expect(src).toContain('if (probe && !silent) setIrBoardProbing(true);');
     expect(src).toContain('data-testid="ir-sidebar-detect-board"');
     expect(src).toContain('自动检测中');
+    // 面板头刷新按钮也必须走探测，不能只读缓存（0.1.7 回归：点刷新不探测）。
+    expect(src).toContain("loadIrBoards({ force: true, probe: true })");
   });
 });
