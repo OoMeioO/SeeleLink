@@ -156,6 +156,8 @@ describe('ScrcpyManager fallback', () => {
     async stop() { this.stopped = true; this.emit('event', { type: 'closed' }); }
     sendControl(msg: any) { this.controls.push(msg); return { ok: true }; }
     getBootstrap() { return { ok: this.started }; }
+    captureAlive = true;
+    isCaptureAlive() { return this.captureAlive; }
   }
 
   it('falls back to screenrecord when scrcpy fails and reports mode', async () => {
@@ -178,9 +180,16 @@ describe('ScrcpyManager fallback', () => {
     expect(r.fallbackReason).toContain('failed to set system property');
     expect(scrcpy.stopped).toBe(true);
     expect(fallback.started).toBe(true);
-    expect(manager.status('192.168.1.50:5555')).toMatchObject({ ok: true, streaming: true, mode: 'screenrecord' });
+    expect(manager.status('192.168.1.50:5555')).toMatchObject({ ok: true, streaming: true, mode: 'screenrecord', rawFrames: 0, captureAlive: true });
     fallback.emit('event', { type: 'session', width: 1280, height: 720 });
     expect(events).toEqual([{ type: 'session', width: 1280, height: 720 }]);
+    // 看门狗健康信号: 原始帧计数 / 采集存活 / bootstrap 补齐逻辑分辨率
+    fallback.emit('event', { type: 'data', keyframe: true, pts: 1, data: new Uint8Array([1]) });
+    fallback.emit('event', { type: 'data', keyframe: false, pts: 2, data: new Uint8Array([2]) });
+    expect(manager.status('192.168.1.50:5555')).toMatchObject({ rawFrames: 2, captureAlive: true });
+    fallback.captureAlive = false;
+    expect(manager.status('192.168.1.50:5555')).toMatchObject({ rawFrames: 2, captureAlive: false });
+    expect(manager.getBootstrap('192.168.1.50:5555')).toMatchObject({ ok: true, width: 1280, height: 720, mode: 'screenrecord' });
     expect(manager.sendControl('192.168.1.50:5555', { type: 'key', action: 0, keycode: 20 })).toEqual({ ok: true });
     expect(fallback.controls).toHaveLength(1);
     await manager.stop('192.168.1.50:5555');

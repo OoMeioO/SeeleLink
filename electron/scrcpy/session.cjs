@@ -687,7 +687,11 @@ class ScrcpyManager {
   getBootstrap(deviceId) {
     const session = this.sessions.get(deviceId);
     if (!session) return { ok: false, error: 'not streaming' };
-    return session.getBootstrap();
+    const boot = session.getBootstrap();
+    if (session.info) {
+      return { ...boot, width: session.info.width, height: session.info.height, mode: session.info.mode };
+    }
+    return boot;
   }
 
   status(deviceId) {

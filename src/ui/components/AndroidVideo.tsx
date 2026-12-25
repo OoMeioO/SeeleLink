@@ -347,7 +347,14 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
     (async () => {
       try {
         const boot = await api.androidStreamBootstrap?.(deviceId);
-        if (!boot || !boot.ok || !boot.keyframe || gotKeyframeRef.current) return;
+        if (!boot || !boot.ok) return;
+        // 组件重挂载(如断连重连)后可能错过 session 事件, 用主进程 bootstrap 补齐逻辑分辨率,
+        // 否则鼠标/触控坐标换算会拿显示背板尺寸当设备分辨率而偏移。
+        if (boot.width && boot.height) {
+          sizeRef.current = { width: boot.width, height: boot.height };
+          cbRef.current.onSession?.(boot.width, boot.height);
+        }
+        if (!boot.keyframe || gotKeyframeRef.current) return;
         if (!configRef.current && boot.config) configRef.current = boot.config;
         const decoder = ensureDecoder(boot.codec || 'avc1.42E01E');
         const config = configRef.current || boot.config || new Uint8Array(0);

@@ -190,10 +190,18 @@ class ScreenRecordSession extends EventEmitter {
           }
         },
       });
+      // 这台电视 screenrecord 只在画面变化时出帧: 静态画面起流可能长时间没有首帧,
+      // 只要采集进程还活着就不能当失败(否则静态起流会误报「投屏失败/重试」)。
+      // 给 1.5s 首帧窗口; 无帧但进程存活 → 视为已启动, 等画面变化后由 parser 继续发帧。
       timer = setTimeout(() => {
+        if (this.proc === proc && !this.stopping && proc.exitCode === null && proc.signalCode === null) {
+          this._log('screenrecord alive, no frame yet (static screen), continuing');
+          settle();
+          return;
+        }
         try { proc.kill(); } catch (e) { /* ignore */ }
         settle(new Error('screenrecord 启动超时 (未收到视频帧)'));
-      }, 10000);
+      }, 1500);
       proc.stdout.on('data', (d) => parser.push(d));
       proc.stderr.on('data', (d) => { stderr += d.toString(); });
       proc.on('error', (e) => {

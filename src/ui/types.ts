@@ -757,7 +757,7 @@ export interface WindowAPI {
   androidStreamStart: (deviceId: string, options?: { maxSize?: number; maxFps?: number; videoBitRate?: number; videoCodec?: string }) => Promise<AndroidStreamInfo>;
   androidStreamStop: (deviceId: string) => Promise<{ ok: boolean; error?: string }>;
   androidStreamStatus: (deviceId: string) => Promise<{ ok: boolean; streaming: boolean; deviceName?: string; codec?: string; width?: number; height?: number; mode?: string; rawFrames?: number; lastRawFrameAt?: number; captureAlive?: boolean }>;
-  androidStreamBootstrap: (deviceId: string) => Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string }>;
+  androidStreamBootstrap: (deviceId: string) => Promise<{ ok: boolean; codec?: string; config?: Uint8Array | null; keyframe?: { data: Uint8Array; pts: number } | null; error?: string; width?: number; height?: number; mode?: string }>;
   androidStreamControl: (deviceId: string, event: AndroidControlEvent) => void;
   onAndroidVideo: (deviceId: string, cb: (ev: AndroidVideoEvent) => void) => () => void;
 
