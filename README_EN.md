@@ -58,7 +58,7 @@ npm run mac:signing:setup  # one-time local stable code-signing identity (key st
 npm run mac:keychain:fix   # one-time: add req:<designated requirement> to the Keychain item partition list (interactive Owner prompt)
 npm run mac:build:upgrade  # build signed in-place upgrade zip (release/*-upgrade.zip + .sha256 + .meta.json + update-manifest.json)
 npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # upgrade /Applications/SeeleLink.app in place, keeping ~/.seelelink and Keychain
-npm run publish:ota -- --notes "notes"  # build multi-mirror/split manifest, sync 106/177 static servers (optional --gitee-upload; token only from GITEE_TOKEN)
+npm run publish:ota -- --notes "notes"  # build 3-platform-reserved manifest/parts/SHA256SUMS, sync 106/177 (keep latest 3 versions), commit manifest+checksums to Gitee main (no package bodies on Gitee)
 # In-app OTA: Settings → About & Updates → Software Update → Check / Upgrade Now (download+verify → atomic replace → auto restart)
 ```
 
