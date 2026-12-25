@@ -73,7 +73,7 @@ interface WebAPI {
   androidText: (connId: string, text: string) => Promise<void>;
   androidKey: (connId: string, keycode: number) => Promise<void>;
   androidGetLocalIp: () => Promise<{ name: string; ip: string; netmask: string; mac: string }[]>;
-  androidScanNetwork: (options: { timeout?: number; targetIp?: string; port?: number; allowSubnetScan?: boolean }) => Promise<{ ok: boolean; devices: AndroidDevice[]; scanned?: number; error?: string }>;
+  androidScanNetwork: (options: { timeout?: number; targetIp?: string; port?: number; allowSubnetScan?: boolean }) => Promise<{ ok: boolean; devices: AndroidDevice[]; scanned?: number; openPorts?: number; mdnsServices?: number; timeouts?: number; hint?: string; error?: string }>;
   onAndroidData: (connId: string, cb: (data: string) => void) => void;
 
   // scrcpy 实时投屏

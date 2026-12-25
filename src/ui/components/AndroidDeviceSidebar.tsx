@@ -18,6 +18,7 @@ import { useTheme, textColorForBg } from '../themes';
 import { RefreshCw, Wifi, Cable, Plus, AlertTriangle, Smartphone, Loader, Search } from 'lucide-react';
 import type { AndroidDevice } from '../types';
 import { useAndroidStore } from '../store/androidStore';
+import { useAndroidAutoScan } from './useAndroidAutoScan';
 
 export const AndroidDeviceSidebar: React.FC = () => {
   const { theme, styles } = useTheme();
@@ -37,6 +38,7 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const connecting = useAndroidStore(s => s.connecting);
   const connectingId = useAndroidStore(s => s.connectingId);
   const error = useAndroidStore(s => s.error);
+  const discoveryNote = useAndroidStore(s => s.discoveryNote);
   const autoScan = useAndroidStore(s => s.autoScan);
   const manualIp = useAndroidStore(s => s.manualIp);
   const tabs = useAndroidStore(s => s.tabs);
@@ -45,27 +47,13 @@ export const AndroidDeviceSidebar: React.FC = () => {
   const scanDevices = useAndroidStore(s => s.scanDevices);
   const refreshDevices = useAndroidStore(s => s.refreshDevices);
   const handleLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
-  const backgroundScan = useAndroidStore(s => s.backgroundScan);
   const manualConnect = useAndroidStore(s => s.manualConnect);
   const connect = useAndroidStore(s => s.connect);
 
   // ── 自动扫描:开启即扫一次,轮询时标题旁显示小圈(不闪主按钮/进度条);
   // 完成后按结果自调度(有设备 30s / 无设备 5s),扫描结果成功替换、失败保留,
   // 所以设备会一直显示直到确认不可达(成功空结果)才清除。 ──
-  useEffect(() => {
-    if (!autoScan) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const tick = async () => {
-      if (cancelled) return;
-      await backgroundScan();
-      if (cancelled) return;
-      const n = useAndroidStore.getState().lanDiscoveredDevices.length;
-      timer = setTimeout(tick, n > 0 ? 30000 : 5000);
-    };
-    tick();
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [autoScan, backgroundScan]);
+  useAndroidAutoScan(true);
 
   // ADB 设备增删/状态变化(main 进程 1s 轮询,变化才推送)→ 静默刷新设备列表,
   // 插拔设备不用等局域网自动扫描(30s)才能看到。
@@ -254,6 +242,11 @@ export const AndroidDeviceSidebar: React.FC = () => {
         <div style={{ padding: '4px 12px', borderBottom: `1px solid ${colors.border}`, fontSize: 11, color: colors.primary, display: 'flex', alignItems: 'center', gap: 6 }}>
           {lanScanning && <Loader size={11} style={{ animation: 'spin 1s linear infinite' }} />}
           <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{lanScanProgress}</span>
+        </div>
+      )}
+      {discoveryNote && !lanScanProgress && !error && (
+        <div data-testid="android-sidebar-discovery-note" style={{ padding: '4px 12px', borderBottom: `1px solid ${colors.border}`, fontSize: 10.5, color: colors.textTertiary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={discoveryNote}>
+          {discoveryNote}
         </div>
       )}
 

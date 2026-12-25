@@ -48,6 +48,8 @@ import {
 } from '../connectionFormat';
 import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
+import { useAndroidAutoScan } from './useAndroidAutoScan';
+import { useIrAutoRefresh } from './irAutoRefresh';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
   ssh: Server,
@@ -261,7 +263,10 @@ export function LibrarySidebar({
   const androidScanning = useAndroidStore(s => s.scanning || s.refreshingDevices || s.lanScanning);
   const androidLanScanning = useAndroidStore(s => s.lanScanning);
   const androidError = useAndroidStore(s => s.error);
-  const androidScan = useAndroidStore(s => s.scanDevices);
+  const androidDiscoveryNote = useAndroidStore(s => s.discoveryNote);
+  const androidAutoScan = useAndroidStore(s => s.autoScan);
+  const toggleAndroidAutoScan = useAndroidStore(s => s.toggleAutoScan);
+  const androidRefreshDevices = useAndroidStore(s => s.refreshDevices);
   const androidLanDiscovery = useAndroidStore(s => s.handleLanDiscovery);
   const androidManualIp = useAndroidStore(s => s.manualIp);
   const setAndroidManualIp = useAndroidStore(s => s.setManualIp);
@@ -297,6 +302,7 @@ export function LibrarySidebar({
   const domain = getDomain(selectedDomain);
   const domainDef: DomainDef = domain;
   const expanded = mode === 'expanded';
+  useAndroidAutoScan(expanded && !homeOverview && selectedDomain === 'android');
 
   // Enable transitions only after the first paint so initial render never animates in.
   useEffect(() => {
@@ -316,16 +322,27 @@ export function LibrarySidebar({
     return () => window.clearTimeout(t);
   }, [expanded]);
 
-  const loadIrBoards = useCallback(async (opts?: { force?: boolean; probe?: boolean }) => {
+  const loadIrBoards = useCallback(async (opts?: { force?: boolean; probe?: boolean; silent?: boolean }) => {
     const probe = opts?.probe === true;
-    if (probe) setIrBoardProbing(true);
+    const silent = opts?.silent === true;
+    if (probe && !silent) setIrBoardProbing(true);
     try {
       const r = await window.electronAPI?.irBoardList?.({ force: opts?.force === true, probe });
       setIrBoards(Array.isArray(r) ? r : []);
     } catch { /* ignore */ } finally {
-      if (probe) setIrBoardProbing(false);
+      if (probe && !silent) setIrBoardProbing(false);
     }
   }, []);
+
+  // IR 域自动刷新：进入 IR 域即探测一次，之后定时兜底探测 + 串口热插拔刷新，
+  // 不再依赖手动点「检测红外小板」。主进程侧会跳过已连接/占用中的串口。
+  const probeIrBoardsSilently = useCallback(async () => {
+    await loadIrBoards({ probe: true, silent: true });
+  }, [loadIrBoards]);
+  useIrAutoRefresh(expanded && !homeOverview && selectedDomain === 'ir', {
+    probeBoards: probeIrBoardsSilently,
+    refreshDevices: onRefreshIr,
+  });
 
   // Load net config once; explicit panel-open read-only refreshes.
   useEffect(() => {
@@ -340,11 +357,10 @@ export function LibrarySidebar({
       if (!netConfigLoaded) void netLoadConfig();
       if (!netDiscoverLoaded && !netDiscovering) void netRunDiscover();
     } else if (selectedDomain === 'android') {
-      // adb devices list only (read-only); LAN scan stays an explicit button.
-      void androidScan(true);
+      // 进入 Android 域先刷新 adb 列表 + 局域网/mDNS 发现;自动扫描继续在面板打开时轮询。
+      void androidRefreshDevices(true);
     } else if (selectedDomain === 'ir') {
       onRefreshIr();
-      void loadIrBoards();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expanded, homeOverview, selectedDomain]);
@@ -867,7 +883,16 @@ export function LibrarySidebar({
             <button type="button" data-testid="android-open-page" onClick={onOpenAndroidPage} style={{ ...miniBtnStyle, border: 'none', background: 'transparent', color: 'var(--primary, #7FA8FF)' }}>
               全部设备…
             </button>
+            <label title="自动扫描：无设备 5 秒 / 有设备 30 秒" style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+              <input data-testid="android-domain-autoscan" type="checkbox" checked={androidAutoScan} onChange={e => toggleAndroidAutoScan(e.target.checked)} style={{ margin: 0 }} />
+              自动扫描
+            </label>
           </div>
+          {androidDiscoveryNote && !androidError && (
+            <div data-testid="android-discovery-note" style={{ padding: '2px 12px 4px', fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={androidDiscoveryNote}>
+              {androidDiscoveryNote}
+            </div>
+          )}
           {androidError && (
             <div data-testid="domain-error-android" role="alert" style={{ ...panelErrorStyle, margin: '4px 12px 4px' }}>
               <span>{androidError}</span>
@@ -914,7 +939,7 @@ export function LibrarySidebar({
           </div>
           {!hasAny && (
             <div data-testid="domain-empty-ir" style={emptyLineStyle}>
-              <span>{irBoardProbing ? '正在检测红外小板…' : '未发现 IR 设备（插上小板后点「检测红外小板」）'}</span>
+              <span>{irBoardProbing ? '正在检测红外小板…' : '未发现 IR 设备（自动检测中，插入小板后会自动识别）'}</span>
             </div>
           )}
           {irItems.map(dev => (
@@ -1317,7 +1342,7 @@ export function LibrarySidebar({
       onClick={() => {
         if (selectedDomain === 'serial') onRefreshSerial();
         else if (selectedDomain === 'tailnet') void netRunDiscover();
-        else if (selectedDomain === 'android') void androidScan();
+        else if (selectedDomain === 'android') void androidRefreshDevices();
         else if (selectedDomain === 'ir') { onRefreshIr(); void loadIrBoards(); }
         else if (selectedDomain === 'device') void deviceCtx.refreshDiscovery();
       }}

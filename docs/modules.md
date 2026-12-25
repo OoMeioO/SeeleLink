@@ -302,7 +302,7 @@ border: '#3C3C3C', borderLight: '#2D2D2D'
 | 功能 | 说明 |
 |------|------|
 | 设备扫描 | adb server `host:track-devices` 推送(即时);不可用时 1s 轮询兜底;左栏收到变化后静默重扫 |
-| LAN 设备发现 | 扫描 5555 端口,自动扫描无设备 5s / 有设备 30s |
+| LAN 设备发现 | 私有 LAN 网段扫描 5555 端口 + `adb mdns services` 发现 Android 11+ 无线调试(`_adb-tls-connect._tcp` 随机端口);仅扫 Wi-Fi/以太网私网接口(忽略 utun/VPN/link-local),按 netmask 计算范围(大网段封顶 /24);Omni 与经典布局均自动扫描(无设备 5s / 有设备 30s),失败/权限问题在面板显示诊断提示 |
 | 实时投屏 | scrcpy 4.1 视频流(WebCodecs → canvas)+ 控制 socket;默认开启,失败自动回退截图轮询。详见 `docs/scrcpy-streaming.md` |
 | 设备截图 | 兜底/Agent 用:自动刷新(默认 1s,可选 0/1s/3s/5s/10s);投屏中暂停轮询,「保存截图」现取一张 |
 | 掉线处理 | 设备消失 / offline / unauthorized → 会话标记「已断开」、清截图、停刷新/停投屏、按钮置灰;回插自动恢复 |

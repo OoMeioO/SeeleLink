@@ -15,6 +15,7 @@
 - **自定义 server**:支持 `ADB_SERVER_SOCKET=tcp:host:port`(与 adb 官方环境变量一致)。
 - tracker 在线时以推送结果为准,`adb:getStatus` 不再用一次性轮询结果覆盖它。
 - **新设备快速发现**:Android 左栏订阅推送后静默重扫设备列表(不闪"扫描中"),插拔 USB 设备即时出现,不必等局域网自动扫描。
+- **局域网/无线调试自动发现**:UI 自动扫描会显式扫描私有 LAN 网段 5555 端口,并调用 `adb mdns services` 解析 `_adb-tls-connect._tcp`(Android 11+ 无线调试随机端口)后 `adb connect`;自动扫描失败或本机无私有 LAN 接口时不再静默吞错,会在面板显示诊断提示(macOS 本地网络权限/防火墙提示)。Control API / WebBridge / MCP 的 `android:scanNetwork` 仍要求显式 `allowSubnetScan:true` 或 `targetIp`。
 - **掉线即断开**:推送同时同步到 `androidStore.syncAdbDevices()`。设备从列表消失 / `offline` / `unauthorized` 时,对应会话立即标记 `connected=false`:头部徽标变红「已断开」、画面显示「设备已断开」、停止自动截屏、控制按钮置灰;设备回插后自动恢复「已连接」并继续刷新(会话标签保留,不丢上下文)。
 - 手动 IP 连接保留(Android 左栏「手动 IP」)。
 - WebBridge/IPC:`adb:getStatus`(快照);MCP:`android_devices`。

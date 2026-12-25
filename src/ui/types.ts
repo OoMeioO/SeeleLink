@@ -282,6 +282,8 @@ export interface AndroidStreamInfo {
   codec?: string;
   width?: number;
   height?: number;
+  mode?: string;
+  fallbackReason?: string;
   error?: string;
 }
 
@@ -732,6 +734,10 @@ export interface WindowAPI {
       error?: string;
     }[];
     scanned?: number;
+    openPorts?: number;
+    mdnsServices?: number;
+    timeouts?: number;
+    hint?: string;
     error?: string;
   }>;
 
