@@ -6763,7 +6763,7 @@ async function startMcpServer(cfg) {
     // Factory: fresh McpServer per HTTP request (SDK requires separate Protocol per connection)
     function createMcpServer() {
       const srv = new McpServer(
-        { name: 'SeeleLink', version: '0.1.0' },
+        { name: 'SeeleLink', version: app.getVersion() },
         { capabilities: { tools: {} } }
       );
     srv.setRequestHandler(ListToolsRequestSchema, async () => ({
