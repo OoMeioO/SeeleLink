@@ -12,10 +12,13 @@
  *             全程不修改 ~/.seelelink 与钥匙串条目（密码/Token 继续可解密）。
  *   Linux   — 只检查版本，提供 Release 页链接。
  *
- * 更新源：默认读取 Gitee raw main 上的 update-manifest.json（GitHub Release
- * 作为回退）；也可在设置页配置自定义更新 URL（本地/内网静态目录，支持
- * https 或回环/内网 http），或通过 SEELELINK_UPDATE_MANIFEST_URL 覆盖（仅
- * 未打包开发环境或显式 SEELELINK_ALLOW_UPDATE_OVERRIDE=1 的受控环境）。
+ * 更新源：默认按顺序尝试 106/177 内网只读静态服务上的 update-manifest.json，
+ * 再回退到 Gitee raw main 与 GitHub Release；清单内可带多个资产镜像 URL
+ * （urls）与分卷列表（parts，每卷独立 url/sha256/size）。超时/404/校验失败
+ * 会自动切到下一个源或镜像，全部失败给出中文错误。也可在设置页配置自定义
+ * 更新 URL（本地/内网静态目录，支持 https 或回环/内网 http），或通过
+ * SEELELINK_UPDATE_MANIFEST_URL 覆盖（仅未打包开发环境或显式
+ * SEELELINK_ALLOW_UPDATE_OVERRIDE=1 的受控环境）。
  * 策略与纯校验逻辑见 update-policy.cjs。
  */
 
@@ -28,6 +31,7 @@ const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { app, shell, ipcMain, net } = require('electron');
 const updatePolicy = require('./update-policy.cjs');
+const otaSource = require('./ota-source.cjs');
 
 // Electron patches `fs` so paths ending in .asar are treated as archives; use
 // original-fs to hash/read the raw app.asar file inside a bundle.
@@ -45,9 +49,10 @@ const isNewer = updatePolicy.isNewerVersion;
 
 // 用 Electron 的 net.fetch 而不是 Node https：它会自动走系统代理，
 // 国内用户开着 Clash/系统代理时也能正常检查更新。
-async function requestJson(url) {
+async function requestJson(url, timeoutMs = MANIFEST_TIMEOUT_MS) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), MANIFEST_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
   try {
     const res = await net.fetch(url, {
       headers: {
@@ -63,32 +68,66 @@ async function requestJson(url) {
       throw err;
     }
     return await res.json();
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`连接更新源超时（${Math.max(1, Math.round(timeoutMs / 1000))} 秒）`);
+    }
+    if (err && err.name === 'AbortError') throw new Error('连接更新源超时');
+    if (!err || !err.status) {
+      throw new Error(`无法连接更新源：${err && err.message ? err.message : String(err)}`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function downloadFile(url, dest, onProgress, expectedSize) {
-  const res = await net.fetch(url, {
-    headers: { 'User-Agent': `SeeleLink/${app.getVersion()}` },
-  });
-  if (!res.ok) {
-    const err = new Error(`下载失败（HTTP ${res.status}）`);
-    err.status = res.status;
-    throw err;
-  }
-  const headerTotal = Number.parseInt(res.headers.get('content-length') || '0', 10);
-  const total = headerTotal > 0 ? headerTotal : (expectedSize || 0);
-  let received = 0;
-  const body = Readable.fromWeb(res.body);
-  body.on('data', (chunk) => {
-    received += chunk.length;
-    if (total > 0 && typeof onProgress === 'function') {
-      onProgress(Math.min(100, Math.floor((received / total) * 100)));
+async function downloadFile(url, dest, onProgress, expectedSize, timeoutMs) {
+  const controller = new AbortController();
+  let abortReason = '';
+  let timer = null;
+  const arm = (ms, reason) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => { abortReason = reason; controller.abort(); }, Math.max(1, ms));
+  };
+  const connectTimeout = timeoutMs || updatePolicy.DEFAULT_PUBLIC_TIMEOUT_MS;
+  const idleTimeout = 30000;
+  arm(connectTimeout, `连接超时（${Math.max(1, Math.round(connectTimeout / 1000))} 秒）`);
+  try {
+    const res = await net.fetch(url, {
+      headers: { 'User-Agent': `SeeleLink/${app.getVersion()}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = new Error(`下载失败（HTTP ${res.status}）`);
+      err.status = res.status;
+      throw err;
     }
-  });
-  await pipeline(body, fs.createWriteStream(dest));
-  return { size: received };
+    if (!res.body) throw new Error('下载失败（响应内容为空）');
+    const headerTotal = Number.parseInt(res.headers.get('content-length') || '0', 10);
+    const total = headerTotal > 0 ? headerTotal : (expectedSize || 0);
+    let received = 0;
+    const body = Readable.fromWeb(res.body);
+    arm(idleTimeout, '下载中断超时');
+    body.on('data', (chunk) => {
+      received += chunk.length;
+      arm(idleTimeout, '下载中断超时');
+      if (total > 0 && typeof onProgress === 'function') {
+        onProgress(Math.min(100, Math.floor((received / total) * 100)));
+      }
+    });
+    await pipeline(body, fs.createWriteStream(dest));
+    return { size: received };
+  } catch (err) {
+    if (abortReason) {
+      const timeoutErr = new Error(`下载超时：${abortReason}`);
+      timeoutErr.code = 'ETIMEDOUT';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function sha256File(file) {
@@ -512,30 +551,21 @@ function createUpdater({ log, getWindow, onBeforeInstall, currentVersion, getMan
   async function fetchManifest() {
     if (configError) throw configError;
     const urls = Array.isArray(config.manifestUrls) ? config.manifestUrls : [];
-    if (!urls.length) throw new Error('未配置更新源地址');
-    let lastErr = null;
-    for (const url of urls) {
-      try {
-        const raw = await requestJson(url);
-        const allowInsecureAssetHttp = config.manifestUrlSource !== 'default' || !isPackaged;
-        const validated = updatePolicy.validateManifest(raw, {
-          manifestUrl: url,
-          platform,
-          arch: process.arch,
-          expectedSigning: updatePolicy.PINNED_SIGNING,
-          allowInsecureAssetHttp,
-        });
-        return { ...validated, manifestUrl: url };
-      } catch (err) {
-        lastErr = err;
-        // Only fall through to the next mirror when the manifest itself is missing.
-        if (!(err && err.status === 404)) break;
-      }
-    }
-    if (lastErr && lastErr.status === 404) {
-      throw new Error('更新源未找到更新清单（HTTP 404），可能尚未发布更新');
-    }
-    throw lastErr || new Error('检查更新失败');
+    // Manifest sources are tried in order; timeout/HTTP error/validation
+    // failure falls through to the next source. Intranet http asset mirrors
+    // are allowed because the manifest itself is pinned by signing identity.
+    return otaSource.fetchManifestWithFallback({
+      urls,
+      fetchJson: requestJson,
+      timeoutForUrl: (url) => updatePolicy.mirrorTimeoutMs(url),
+      validate: (raw, url) => updatePolicy.validateManifest(raw, {
+        manifestUrl: url,
+        platform,
+        arch: process.arch,
+        expectedSigning: updatePolicy.PINNED_SIGNING,
+        allowInsecureAssetHttp: true,
+      }),
+    });
   }
 
   async function check() {
@@ -567,9 +597,14 @@ function createUpdater({ log, getWindow, onBeforeInstall, currentVersion, getMan
           signing: manifest.signing,
           asset: {
             name: manifest.asset.name,
+            url: manifest.asset.url,
+            urls: manifest.asset.urls || [manifest.asset.url],
             sha256: manifest.asset.sha256,
             size: manifest.asset.size,
             asarSha256: manifest.asset.asarSha256,
+            parts: manifest.asset.parts
+              ? manifest.asset.parts.map((p) => ({ name: p.name, size: p.size, sha256: p.sha256, urls: p.urls }))
+              : null,
           },
           checkedAt: Date.now(),
           error: null,
@@ -643,14 +678,26 @@ function createUpdater({ log, getWindow, onBeforeInstall, currentVersion, getMan
       });
       let result;
       try {
-        result = await downloadFile(asset.url, zipPath, (p) => setState({ progress: p }), asset.size);
+        result = await otaSource.downloadAsset({
+          asset,
+          destDir: tmpDir,
+          zipPath,
+          manifestUrl: manifest.manifestUrl,
+          downloadOne: (url, dest, opts) => downloadFile(url, dest, opts.onProgress, opts.expectedSize, opts.timeoutMs),
+          sha256File,
+          onProgress: (p) => setState({ progress: p }),
+          onAttempt: () => setState({ status: 'downloading', stage: 'downloading' }),
+          onVerify: () => setState({ status: 'verifying', stage: 'verifying', progress: 100 }),
+          timeoutForUrl: (url) => updatePolicy.mirrorTimeoutMs(url, { privateMs: 4000, publicMs: 15000 }),
+        });
       } catch (err) {
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
         throw err;
       }
 
       setState({ status: 'verifying', stage: 'verifying', progress: 100 });
-      if (asset.size && result.size !== asset.size) {
+      const mergedStat = fs.statSync(zipPath);
+      if (asset.size && mergedStat.size !== asset.size) {
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
         throw new Error('更新包校验失败（文件大小与更新清单不一致），已拒绝安装');
       }
@@ -660,7 +707,7 @@ function createUpdater({ log, getWindow, onBeforeInstall, currentVersion, getMan
         throw new Error('更新包校验失败（SHA-256 与更新清单不一致），已拒绝安装');
       }
 
-      downloaded = { zipPath, tmpDir, asset, manifest };
+      downloaded = { zipPath, tmpDir, asset, manifest, source: result.source || asset.url };
       return setState({ status: 'downloaded', stage: 'downloaded', progress: 100, error: null, notes: manifest.notes });
     } catch (err) {
       return handleError(err);

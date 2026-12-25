@@ -216,10 +216,39 @@ macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现�
   }
   ```
   `assets` 按 `darwin-<arch>` 选择当前架构；也兼容顶层 `url`/`sha256` 单包写法。`npm run mac:build:upgrade` 会自动在输出目录生成 `update-manifest.json`。
-- **更新源**：默认读取 Gitee 仓库 `main` 分支的 `update-manifest.json`（`https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json`），GitHub Release 清单作为回退；也可在设置页「更新源」填入自定义 URL（https，或本机回环/内网静态目录 http），或开发/受控环境用 `SEELELINK_UPDATE_MANIFEST_URL` + `SEELELINK_ALLOW_UPDATE_OVERRIDE=1` 覆盖。
+- **更新源（多源 + 多镜像 + 分卷）**：默认按顺序尝试：
+  1. `http://10.18.224.106:8088/update-manifest.json`（106 内网只读静态服务，主源）
+  2. `http://10.18.224.177:8088/update-manifest.json`（177 内网镜像）
+  3. `https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json`（Gitee raw 公网回退）
+  4. `https://github.com/OoMeioO/SeeleLink/releases/latest/download/update-manifest.json`（GitHub Release 兜底）
+
+  内网地址连接超时 3 秒、公网 15 秒；清单超时/HTTP 错误/校验失败会自动切到下一个源，全部失败时给出中文错误并列出每个源的失败原因。也可在设置页「更新源」填入自定义 URL（https，或本机回环/内网静态目录 http），或开发/受控环境用 `SEELELINK_UPDATE_MANIFEST_URL`（可用逗号分隔多个源）+ `SEELELINK_ALLOW_UPDATE_OVERRIDE=1` 覆盖。
+- **多镜像与分卷清单字段**：`assets["darwin-<arch>"]` 支持 `url`（主地址）+ `urls`（按顺序尝试的镜像数组）；若提供 `parts` 数组，则每卷含 `name`/`size`/`sha256`/`url`/`urls`，updater 逐卷下载（每卷内逐个镜像尝试，超时/404/大小或 SHA-256 不符自动切下一个）、校验后按序合并，再校验整包 `size` 与 `sha256`，任一步失败都会清理临时文件并给出中文错误。与 manifest 同源的镜像会被优先尝试。分卷 `size` 之和必须等于整包 `size`，否则清单校验直接拒绝。
 - **安全校验**：清单的 `signing` 必须匹配内置固定签名身份（bundle id + 证书 SHA-1 + authority + DR）；下载后校验大小与 SHA-256；解压后校验 `codesign --verify --deep --strict`、Identifier、非 ad-hoc、Authority、DR、Info.plist 版本与清单一致、可选 app.asar SHA-256 一致；版本低于当前版本直接拒绝降级。任一失败都会给出中文错误提示并保留旧版。
-- **发布一次更新**：提升 `package.json` 版本号 → `npm run mac:build:upgrade -- --notes "更新说明" --asset-base-url https://gitee.com/OoMeioO/SeeleLink/releases/download/v<version>`（或把 zip 与 manifest 放到内网静态目录）→ 把 `release/SeeleLink-<version>-mac-<arch>-upgrade.zip` 上传到 Release / 静态目录 → 把生成的 `update-manifest.json` 提交到 `main`（或放到自定义更新源）。当前仓库根目录的 `update-manifest.json` 为 0.1.0 示例清单。
-- **验证**：单测 `tests/unit/updatePolicy.test.ts`；Electron 动态校验 `npm run test:updater`（`tests/updater-integrity.cjs`）；应用内 OTA 端到端 `tests/electron/ota-upgrade.e2e.cjs`（旧版 App 内点击升级 → 新版自动重启 → 隔离钥匙串假密码仍可解密，需先用 `macos-build-upgrade.sh` 构建 0.1.0 与 0.1.1 两个测试包，详见脚本头注释）。
+- **Gitee 容量与分卷**：Gitee 社区版 Release 附件单文件 ≤100MB、单仓库附件总量 ≤1GB。当前 Electron macOS 升级包约 135MB（即使 `zip -9` 重压缩 / 裁剪 locale 后仍 >100MB：Electron Framework + resources.pak + icudtl 压缩后已 >100MB），因此必须分卷：每卷 ≤95MB（默认 95,000,000 字节），v0.1.0 分为 2 卷。按 135.45MB/版计算，Gitee 1GB 附件总量约可放 **7 个完整版本**（8 版超限）。建议 Gitee 仅保留最近 2–3 个版本作为公网回退源，旧版附件及时清理；106/177 内网静态服务为主源，不占 Gitee 配额。
+- **发布一次更新（一键脚本）**：
+
+  ```bash
+  # 1) 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json）
+  npm run mac:build:upgrade -- --notes "更新说明"
+  # 2) 生成清单/分卷 → 同步 106/177（原子替换，清单最后上传）→ 可选上传 Gitee Release
+  npm run publish:ota -- --notes "更新说明" --gitee-upload
+  # 无 Gitee token 时脚本会给出清晰提示并跳过上传；也可手动上传分卷：
+  #   release/SeeleLink-<version>-mac-<arch>-upgrade.zip.part1
+  #   release/SeeleLink-<version>-mac-<arch>-upgrade.zip.part2
+  # 3) 提交并 push 到 Gitee main，更新 Gitee raw 回退清单
+  ```
+
+  `scripts/publish-ota.cjs` 只从环境变量 `GITEE_TOKEN` 读取 token（不打印、不落盘，需仓库写权限）；默认同步主机 `amax-106,dev-177`、远端目录 `~/seelelink-ota`（普通账号 HOME 下），并更新仓库根 `update-manifest.json`。当前仓库根目录的 `update-manifest.json` 为 v0.1.0 多源/分卷清单。
+- **106/177 自建只读静态服务**：普通账号在 `~/seelelink-ota/` 放 `update-manifest.json`、升级 zip 与分卷；`scripts/ota-static-server.py`（Python 3.6+，GET/HEAD、禁用目录列表、无鉴权/无上传）监听 `0.0.0.0:8088`。启动命令：
+
+  ```bash
+  cd ~/seelelink-ota && setsid nohup /usr/bin/python3 ota-static-server.py 8088 >> server.log 2>&1 < /dev/null &
+  # 或 scripts/ota-static-server-start.sh（幂等；已加入 crontab @reboot + */5 看护）
+  ```
+
+  访问地址：`http://10.18.224.106:8088/update-manifest.json`、`http://10.18.224.177:8088/update-manifest.json`。
+- **验证**：单测 `tests/unit/updatePolicy.test.ts`、`tests/unit/otaSource.test.ts`；Electron 动态校验 `npm run test:updater`（`tests/updater-integrity.cjs`）；应用内 OTA 端到端 `tests/electron/ota-upgrade.e2e.cjs`（旧版 App 内点击升级 → 新版自动重启 → 隔离钥匙串假密码仍可解密，需先用 `macos-build-upgrade.sh` 构建 0.1.0 与 0.1.1 两个测试包，详见脚本头注释）。
 
 ## 更新机制
 

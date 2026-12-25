@@ -18,6 +18,7 @@
     "mac:keychain:fix": "bash scripts/macos-keychain-partition-fix.sh",
     "mac:build:upgrade": "bash scripts/macos-build-upgrade.sh",
     "mac:upgrade": "bash scripts/macos-upgrade.sh",
+    "publish:ota": "node scripts/publish-ota.cjs",
     "release": "npm run build && electron-builder --publish always",
     "check:public": "node scripts/check-public.cjs",
     "check:config-secrets": "node scripts/check-config-secrets.cjs",
