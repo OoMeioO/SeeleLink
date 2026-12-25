@@ -13,6 +13,9 @@ import type { AndroidControlEvent, AndroidVideoEvent } from '../types';
 
 interface AndroidVideoProps {
   deviceId: string;
+  /** 主进程 start 返回的逻辑分辨率，作为 bootstrap 前的坐标换算兜底 */
+  initialWidth?: number;
+  initialHeight?: number;
   onSession?: (width: number, height: number) => void;
   onStats?: (stats: { fps: number; width: number; height: number }) => void;
   onError?: (message: string) => void;
@@ -78,7 +81,7 @@ function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   return out;
 }
 
-export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession, onStats, onError, onFirstFrame }) => {
+export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, initialWidth, initialHeight, onSession, onStats, onError, onFirstFrame }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const decoderRef = useRef<VideoDecoder | null>(null);
   const codecRef = useRef<string | null>(null);
@@ -86,7 +89,10 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
   const needKeyframeRef = useRef(true);
   const gotKeyframeRef = useRef(false);
   const firstFrameRef = useRef(false);
-  const sizeRef = useRef({ width: 0, height: 0 });
+  const sizeRef = useRef({
+    width: Number(initialWidth) > 0 ? Number(initialWidth) : 0,
+    height: Number(initialHeight) > 0 ? Number(initialHeight) : 0,
+  });
   const framesRef = useRef(0);
   const droppedRef = useRef(0);
   const decodeErrorTimesRef = useRef<number[]>([]);
@@ -102,6 +108,13 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
   const moveRafRef = useRef<number | null>(null);
   const cbRef = useRef({ onSession, onStats, onError, onFirstFrame });
   cbRef.current = { onSession, onStats, onError, onFirstFrame };
+
+  // 父组件可能在挂载后才拿到 start 结果（切 tab/重连）：补齐坐标换算尺寸。
+  useEffect(() => {
+    if (initialWidth && initialHeight && !sizeRef.current.width) {
+      sizeRef.current = { width: initialWidth, height: initialHeight };
+    }
+  }, [initialWidth, initialHeight]);
 
   const send = (event: AndroidControlEvent) => {
     window.electronAPI?.androidStreamControl?.(deviceId, event);

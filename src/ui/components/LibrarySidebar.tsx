@@ -749,7 +749,6 @@ export function LibrarySidebar({
           {serialItems.length === 0 ? (
             <div data-testid="domain-empty-serial" style={emptyLineStyle}>
               <span>未发现串口</span>
-              <button type="button" data-testid="serial-empty-refresh" onClick={onRefreshSerial} style={inlineRefreshStyle} title="刷新串口" aria-label="刷新串口"><RefreshCw size={11} /></button>
             </div>
           ) : serialItems.map(p => (
             <button
@@ -831,9 +830,6 @@ export function LibrarySidebar({
           {!hasAny && (
             <div data-testid="domain-empty-tailnet" style={emptyLineStyle}>
               <span>{netDiscoverError || '未发现节点'}</span>
-              <button type="button" data-testid="tailnet-empty-refresh" onClick={() => void netRunDiscover()} disabled={netDiscovering} style={inlineRefreshStyle} title="刷新" aria-label="刷新">
-                {netDiscovering ? <Loader size={11} /> : <RefreshCw size={11} />}
-              </button>
             </div>
           )}
           <button type="button" data-testid="tailnet-manual-add" onClick={onOpenNetSerialPage} style={linkRowStyle}>
@@ -1343,7 +1339,8 @@ export function LibrarySidebar({
         if (selectedDomain === 'serial') onRefreshSerial();
         else if (selectedDomain === 'tailnet') void netRunDiscover();
         else if (selectedDomain === 'android') void androidRefreshDevices();
-        else if (selectedDomain === 'ir') { onRefreshIr(); void loadIrBoards(); }
+        // 显式点刷新等同于「检测红外小板」：强制重新枚举并探测（主进程会避开占用中的串口）。
+        else if (selectedDomain === 'ir') { onRefreshIr(); void loadIrBoards({ force: true, probe: true }); }
         else if (selectedDomain === 'device') void deviceCtx.refreshDiscovery();
       }}
       disabled={(selectedDomain === 'tailnet' && netDiscovering) || (selectedDomain === 'android' && androidScanning)}
@@ -1601,7 +1598,8 @@ function FoldHeader({ id, label, open, onToggle }: { id: string; label: string; 
       style={{
         width: '100%',
         minHeight: 28,
-        padding: '8px 12px 4px',
+        padding: '4px 12px',
+        boxSizing: 'border-box',
         border: 'none',
         background: 'transparent',
         display: 'flex',
@@ -1613,7 +1611,9 @@ function FoldHeader({ id, label, open, onToggle }: { id: string; label: string; 
         textAlign: 'left',
       }}
     >
-      {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      <span style={{ display: 'inline-flex', alignItems: 'center', flexShrink: 0 }}>
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      </span>
       <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{label}</span>
     </button>
   );

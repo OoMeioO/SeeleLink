@@ -101,7 +101,7 @@ export function HomePage({
               data-testid="home-new-connection"
               onClick={onNewConnection}
               style={{
-                height: 30,
+                height: 32,
                 padding: '0 12px',
                 display: 'inline-flex',
                 alignItems: 'center',

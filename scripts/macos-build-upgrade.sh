@@ -64,6 +64,18 @@ done
 
 [ "$(uname -s)" = "Darwin" ] || die "this script only supports macOS"
 [ -d node_modules ] || die "node_modules not found; run: npm ci"
+# electron-builder 26 collects production deps via `npm list --omit dev`.
+# With a symlinked node_modules (common in Orca worktrees), npm 11 marks every
+# package as extraneous and returns no dependency tree, so electron-builder
+# only packs direct deps and silently drops transitive ones (asn1 for ssh2,
+# @serialport/parser-byte-length for serialport -> packaged app fails with
+# "Cannot find module ..."). Materialize a real directory before building.
+if [ -L node_modules ]; then
+  REAL_NM="$(node -e "console.log(require('fs').realpathSync('node_modules'))")"
+  echo "node_modules is a symlink -> $REAL_NM; materializing for electron-builder..."
+  rm node_modules
+  cp -cR "$REAL_NM" node_modules 2>/dev/null || cp -R "$REAL_NM" node_modules
+fi
 [ -x node_modules/.bin/electron-builder ] || die "electron-builder not found; run: npm ci"
 [ -d node_modules/electron/dist ] || die "Electron binary not installed; run: npm run electron:install"
 
@@ -96,6 +108,13 @@ for candidate in "$OUT_DIR/mac-$ARCH/SeeleLink.app" "$OUT_DIR/mac/SeeleLink.app"
   if [ -d "$candidate" ]; then APP="$candidate"; break; fi
 done
 [ -n "$APP" ] || die "built SeeleLink.app not found under $OUT_DIR (arch=$ARCH)"
+
+# Fail fast if electron-builder dropped any production/transitive module.
+node scripts/verify-packaged-deps.cjs "$APP/Contents/Resources/app.asar"
+for unpacked in node-pty @serialport; do
+  [ -d "$APP/Contents/Resources/app.asar.unpacked/node_modules/$unpacked" ] \
+    || die "app.asar.unpacked is missing native module directory: $unpacked"
+done
 
 SIGN_JSON="$(node scripts/macos-sign-app.cjs "$APP" --identity "$IDENTITY" --keychain "$KEYCHAIN" --json)"
 node -e '

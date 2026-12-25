@@ -70,6 +70,15 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
   // 切 tab / 重新起流时,先显示占位层;第一帧真正画到 canvas 后再淡入
   const [videoReady, setVideoReady] = useState(false);
   useEffect(() => { setVideoReady(false); }, [activeTabId, activeTab?.streaming]);
+  // 静态画面(screenrecord 不出帧)时首帧可能永远不来: 占位层只显示 3s 就淡出,
+  // 且始终 pointerEvents:none —— 否则会挡住画布, 导致鼠标点击完全无响应。
+  const [startingOverlayDismissed, setStartingOverlayDismissed] = useState(false);
+  useEffect(() => {
+    setStartingOverlayDismissed(false);
+    if (!activeTab?.streaming) return;
+    const t = window.setTimeout(() => setStartingOverlayDismissed(true), 3000);
+    return () => window.clearTimeout(t);
+  }, [activeTabId, activeTab?.streaming]);
   useEffect(() => {
     if (!activeTab?.streaming || activeTab.connected === false || activeTab.streamError) {
       streamStartedAtRef.current = 0;
@@ -475,6 +484,8 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
                     <AndroidVideo
                       key={activeTab.id}
                       deviceId={activeTab.deviceId}
+                      initialWidth={activeTab.videoWidth}
+                      initialHeight={activeTab.videoHeight}
                       onFirstFrame={() => setVideoReady(true)}
                       onSession={(w, h) => {
                         useAndroidStore.setState(s => ({
@@ -515,10 +526,12 @@ export const AndroidPage: React.FC<AndroidPageProps> = ({ visible = true, showQu
               {/* 切 tab / 起流过渡层:遮住上一帧和黑屏,第一帧到了再淡出 */}
               {activeTab.connected !== false && liveEnabled && visible && !activeTab.streamError && (
                 <div
+                  data-testid="android-stream-overlay"
                   style={{
                     position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center',
                     background: 'rgba(0,0,0,0.45)', transition: 'opacity 0.25s',
-                    opacity: videoReady ? 0 : 1, pointerEvents: videoReady ? 'none' : 'auto',
+                    // 绝不拦截指针事件：静态画面无首帧时用户仍必须能点击/拖动反控。
+                    opacity: videoReady || startingOverlayDismissed ? 0 : 1, pointerEvents: 'none',
                   }}
                 >
                   <div style={{ textAlign: 'center', color: '#fff' }}>

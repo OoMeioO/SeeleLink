@@ -68,12 +68,16 @@ import type { PaletteRow } from './components/commandPaletteModel';
 import {
   SETTINGS_SECTIONS,
   SETTINGS_TOOLS,
-  ZOOM_PRESETS,
+  ZOOM_MAX,
+  ZOOM_MIN,
+  ZOOM_STEP,
   LANGUAGE_OPTIONS,
   buildThemeCards,
+  buildZoomItems,
   getSettingsSection,
   motionPreferenceFromStorage,
   languageFromStorage,
+  stepZoom,
   type SettingsSectionId,
   type SettingsToolId,
 } from './components/settingsModel';
@@ -2389,24 +2393,62 @@ export default function App() {
               <div data-settings-panel="appearance">
                 <div className="settings-group">
                   <div className="settings-group-title">界面与布局</div>
-                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="预设 90 / 100 / 125 / 150%，也可使用 −/+ 微调（50–200%）">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <div className="settings-segmented" role="group" aria-label="界面缩放">
-                        {ZOOM_PRESETS.map(v => (
-                          <button
-                            key={v}
-                            type="button"
-                            data-testid={`zoom-preset-${v}`}
-                            data-active={zoom === v ? 'true' : 'false'}
-                            onClick={() => { setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
-                          >
-                            {v}%
-                          </button>
+                  <SettingsRow icon={<ZoomIn size={16} />} label="界面缩放" description="选择预设或 −/+ 微调（50–200%）">
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
+                      <div className="zoom-control" role="group" aria-label="界面缩放">
+                        <button
+                          type="button"
+                          className="zoom-step"
+                          data-testid="zoom-minus"
+                          aria-label="缩小 10%"
+                          title={zoom <= ZOOM_MIN ? `已是最小 ${ZOOM_MIN}%` : `缩小（−${ZOOM_STEP}%）`}
+                          disabled={zoom <= ZOOM_MIN}
+                          onClick={() => { const v = stepZoom(zoom, -ZOOM_STEP); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                        >
+                          <Minus size={14} strokeWidth={2} />
+                        </button>
+                        {buildZoomItems(zoom).map(({ value: v, preset, active }) => (
+                          preset ? (
+                            <button
+                              key={v}
+                              type="button"
+                              className="zoom-preset"
+                              data-testid={`zoom-preset-${v}`}
+                              data-active={active ? 'true' : 'false'}
+                              aria-pressed={active ? 'true' : 'false'}
+                              title={`缩放到 ${v}%`}
+                              onClick={() => { setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                            >
+                              {v}%
+                            </button>
+                          ) : (
+                            <button
+                              key={`zoom-current-${v}`}
+                              type="button"
+                              className="zoom-preset"
+                              data-testid="zoom-current"
+                              data-active="true"
+                              aria-current="true"
+                              aria-label={`当前缩放 ${v}%`}
+                              title="当前缩放"
+                              onClick={() => { /* 当前值项仅用于展示，保持当前缩放 */ }}
+                            >
+                              {v}%
+                            </button>
+                          )
                         ))}
+                        <button
+                          type="button"
+                          className="zoom-step"
+                          data-testid="zoom-plus"
+                          aria-label="放大 10%"
+                          title={zoom >= ZOOM_MAX ? `已是最大 ${ZOOM_MAX}%` : `放大（+${ZOOM_STEP}%）`}
+                          disabled={zoom >= ZOOM_MAX}
+                          onClick={() => { const v = stepZoom(zoom, ZOOM_STEP); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }}
+                        >
+                          <Plus size={14} strokeWidth={2} />
+                        </button>
                       </div>
-                      <span style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)', minWidth: 50, textAlign: 'right' }}>当前 {zoom}%</span>
-                      <button type="button" data-testid="zoom-minus" title="缩小" onClick={() => { const v = Math.max(50, zoom - 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Minus size={13} /></button>
-                      <button type="button" data-testid="zoom-plus" title="放大" onClick={() => { const v = Math.min(200, zoom + 10); setZoom(v); localStorage.setItem('seelelink-zoom', String(v)); }} style={{ ...settingsBtnStyle, width: 28, padding: 0 }}><Plus size={13} /></button>
                     </div>
                   </SettingsRow>
                   <SettingsRow icon={<Globe size={16} />} label="界面语言" description="界面文案以中文为主；技术专名保留英文（Control API、MCP Server、WebBridge、Tailnet、TLS）">
@@ -2572,8 +2614,8 @@ export default function App() {
                 <div className="settings-group">
                   <div className="settings-group-title">配置文件</div>
                   <SettingsRow icon={<FileText size={16} />} label="用户配置文件" description="所有设置与连接均保存在此独立文件，应用更新不会改动；可打开查看/备份">
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 300 }}>
-                      <code style={{ flex: 1, minWidth: 200, fontSize: 11, color: 'var(--text-secondary)', wordBreak: 'break-all', background: 'var(--bg, #0E0F12)', border: '1px solid var(--border, #262A33)', borderRadius: 6, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', minWidth: 0, flex: '1 1 260px', maxWidth: 420 }}>
+                      <code style={{ flex: 1, minWidth: 0, fontSize: 11, color: 'var(--text-secondary)', wordBreak: 'break-all', background: 'var(--bg, #0E0F12)', border: '1px solid var(--border, #262A33)', borderRadius: 6, padding: '5px 8px' }}>{configPath || '~/.seelelink/config.yaml'}</code>
                       <button data-testid="config-open" onClick={async () => { await window.electronAPI?.configOpen?.(); }} style={settingsGhostBtnStyle}>打开</button>
                       <button data-testid="config-copy" onClick={() => { if (configPath) { navigator.clipboard.writeText(configPath); showToast('已复制配置路径'); } }} style={settingsGhostBtnStyle}>复制</button>
                     </div>
@@ -3078,8 +3120,9 @@ export default function App() {
       {!isOmni && (
       <div role="tablist" aria-label="Connection type" style={{
         display: 'flex', alignItems: 'center', gap: ui.tabPillGap,
+        flexWrap: 'wrap',
         backgroundColor: colors.bgSecondary, borderBottom: `1px solid ${colors.border}`,
-        padding: ui.tabBarPadding, overflowX: 'auto',
+        padding: ui.tabBarPadding,
       }}>
         {visibleTabs.map(tab => {
           const Icon = tab.IconComponent;
@@ -3979,14 +4022,14 @@ function WebBridgeSettings() {
         <div style={{ fontSize: 11, fontWeight: 500, color: colors.text, marginBottom: 6 }}>HTTP 访问地址（浏览器直接打开）</div>
         <div style={rowStyle}>
           <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.textSecondary, flex: 1 }}>本机: {localHttp}</code>
-          <button type="button" data-testid="webbridge-copy-local" onClick={() => copyToClipboard(localHttp, 'lh')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+          <button type="button" data-testid="webbridge-copy-local" onClick={() => copyToClipboard(localHttp, 'lh')} style={{ ...styles.button, height: 28, padding: '0 8px', fontSize: 11, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
             {copied === 'lh' ? '✓' : '复制'}
           </button>
         </div>
         {lanHttp && lanHttp !== localHttp && (
           <div style={rowStyle}>
             <code style={{ fontSize: 11, padding: '2px 6px', backgroundColor: colors.bg, borderRadius: 3, color: colors.primary, flex: 1 }}>局域网: {lanHttp}</code>
-            <button type="button" data-testid="webbridge-copy-lan" onClick={() => copyToClipboard(lanHttp, 'lws-h')} style={{ ...styles.button, height: 20, padding: '0 6px', fontSize: 10 }}>
+            <button type="button" data-testid="webbridge-copy-lan" onClick={() => copyToClipboard(lanHttp, 'lws-h')} style={{ ...styles.button, height: 28, padding: '0 8px', fontSize: 11, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
               {copied === 'lws-h' ? '✓' : '复制'}
             </button>
           </div>
@@ -4383,7 +4426,7 @@ function BackgroundModeSettings() {
               navigator.clipboard.writeText(lanUrl).then(() => { setCopied('lan'); setTimeout(() => setCopied(null), 1500); });
             }}
             disabled={!lanUrl}
-            style={{ ...styles.button, height: 24, padding: '0 8px', fontSize: 11 }}
+            style={{ ...styles.button, height: 28, padding: '0 10px', fontSize: 11, display: 'inline-flex', alignItems: 'center' }}
           >
             {copied === 'lan' ? '✓ 已复制' : '复制局域网地址'}
           </button>
