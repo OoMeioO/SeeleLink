@@ -10,8 +10,9 @@
  *   - 工厂遥控器(00 BF / FC):工厂键
  *   - Android TV(88 77)/ 移动定制(22 DD)/ 投影仪(21 DE)
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTheme, textColorForBg } from '../themes';
+import { useIrLogStore } from '../store/irLogStore';
 import {
   ArrowUp, ArrowDown, ArrowLeft, ArrowRight, CircleDot, CornerDownLeft,
   Home, Menu, Settings, Volume1, Volume2, VolumeX, Power, Cable, Loader,
@@ -102,39 +103,82 @@ export const IrBoardRemote: React.FC<{ port: string }> = ({ port }) => {
   const [addrHex, setAddrHex] = useState('00BF');
   const [cmdHex, setCmdHex] = useState('16');
   const [rawHex, setRawHex] = useState('');
+  const mountedRef = useRef(true);
 
   const profile = PROFILES.find(p => p.id === profileId) || PROFILES[0];
   const header = headerMode === 'FA' ? 0xFA : 0xA1;
+  const addLog = useCallback((text: string) => {
+    useIrLogStore.getState().add(connId, text);
+  }, [connId]);
+
+  const connectBoard = useCallback(async (opts?: { silent?: boolean }): Promise<boolean> => {
+    if (!mountedRef.current) return false;
+    setConnecting(true);
+    try {
+      const r = await window.electronAPI?.irBoardConnect?.(connId, port);
+      if (!mountedRef.current) return false;
+      const ok = !!r?.ok;
+      setConnected(ok);
+      if (ok) {
+        setStatus(`已连接 ${port} · 9600 8N1`);
+        if (!opts?.silent) addLog(`已连接 ${port} · 9600 8N1`);
+      } else {
+        const msg = `连接失败: ${r?.error || '未知错误'}`;
+        setStatus(msg);
+        addLog(msg);
+      }
+      return ok;
+    } catch (e: any) {
+      if (!mountedRef.current) return false;
+      setConnected(false);
+      const msg = '连接失败: ' + (e?.message || e);
+      setStatus(msg);
+      addLog(msg);
+      return false;
+    } finally {
+      if (mountedRef.current) setConnecting(false);
+    }
+  }, [connId, port, addLog]);
 
   useEffect(() => {
-    let alive = true;
-    setConnecting(true);
-    window.electronAPI?.irBoardConnect?.(connId, port).then(r => {
-      if (!alive) return;
-      setConnecting(false);
-      setConnected(!!r?.ok);
-      setStatus(r?.ok ? `已连接 ${port} · 9600 8N1` : `连接失败: ${r?.error || '未知错误'}`);
-    }).catch((e: any) => {
-      if (!alive) return;
-      setConnecting(false);
-      setStatus('连接失败: ' + (e?.message || e));
-    });
+    mountedRef.current = true;
+    void connectBoard();
     return () => {
-      alive = false;
+      mountedRef.current = false;
       window.electronAPI?.irBoardDisconnect?.(connId).catch(() => {});
     };
-  }, [connId, port]);
+  }, [connId, connectBoard]);
+
+  const notConnectedText = (r?: { code?: string; error?: string }) =>
+    (r?.code === 'NOT_CONNECTED' || r?.code === 'PORT_CLOSED' || /not connected/i.test(r?.error || ''))
+      ? '未连接（请点「重新连接」）'
+      : (r?.error || '未知错误');
 
   const doSend = useCallback(async (label: string, addr: number, cmd: number) => {
     setStatus(`发送 ${label} (${headerMode} F1 ${hex4(addr)} ${hex2(cmd)})...`);
+    const attempt = async () => window.electronAPI?.irBoardSend?.(connId, header, addr, cmd);
     try {
-      const r = await window.electronAPI?.irBoardSend?.(connId, header, addr, cmd);
-      if (r?.ok) setStatus(`已发送 ${label} · ${r.frame || ''}${r.ack ? ' · ACK' : ' · 无 ACK'}`);
-      else setStatus(`发送失败: ${r?.error || '未知错误'}`);
+      let r = await attempt();
+      if (!r?.ok && (r?.code === 'NOT_CONNECTED' || r?.code === 'PORT_CLOSED' || /not connected/i.test(r?.error || ''))) {
+        setConnected(false);
+        setStatus('连接已断开，正在重连…');
+        if (await connectBoard({ silent: true })) r = await attempt();
+      }
+      if (r?.ok) {
+        const text = `已发送 ${label} · ${r.frame || ''}${r.ack ? ' · ACK' : ' · 无 ACK'}`;
+        setStatus(text);
+        addLog(text);
+      } else {
+        if (r?.code === 'NOT_CONNECTED' || r?.code === 'PORT_CLOSED') setConnected(false);
+        const text = `发送失败: ${notConnectedText(r)}`;
+        setStatus(text);
+        addLog(`发送失败 ${label}: ${notConnectedText(r)}`);
+      }
     } catch (e: any) {
       setStatus('发送失败: ' + (e?.message || e));
+      addLog(`发送失败 ${label}: ${e?.message || e}`);
     }
-  }, [connId, header, headerMode]);
+  }, [connId, header, headerMode, connectBoard, addLog]);
 
   const sendKey = useCallback(async (key: keyof KeySet, label: string) => {
     if (!connected || sendingKey) return;
@@ -143,18 +187,41 @@ export const IrBoardRemote: React.FC<{ port: string }> = ({ port }) => {
   }, [connected, sendingKey, doSend, profile]);
 
   const sendCustom = useCallback(async () => {
-    const addr = parseInt(addrHex, 16);
-    const cmd = parseInt(cmdHex, 16);
-    if (!Number.isFinite(addr) || !Number.isFinite(cmd)) { setStatus('地址/命令需为十六进制'); return; }
-    await doSend('自定义帧', addr, cmd);
+    const a = addrHex.trim().replace(/^0x/i, '');
+    const c = cmdHex.trim().replace(/^0x/i, '');
+    if (!/^[0-9a-fA-F]{1,4}$/.test(a) || !/^[0-9a-fA-F]{1,2}$/.test(c)) {
+      setStatus('地址需 1-4 位十六进制，命令需 1-2 位十六进制');
+      return;
+    }
+    await doSend('自定义帧', parseInt(a, 16), parseInt(c, 16));
   }, [addrHex, cmdHex, doSend]);
 
   const sendRaw = useCallback(async () => {
     if (!rawHex.trim()) return;
     setStatus('发送原始帧...');
-    const r = await window.electronAPI?.irBoardSendRaw?.(connId, rawHex);
-    setStatus(r?.ok ? `已发送 ${r.bytes} 字节: ${r.hex}` : `发送失败: ${r?.error || '未知错误'}`);
-  }, [rawHex, connId]);
+    const attempt = async () => window.electronAPI?.irBoardSendRaw?.(connId, rawHex);
+    try {
+      let r = await attempt();
+      if (!r?.ok && (r?.code === 'NOT_CONNECTED' || r?.code === 'PORT_CLOSED' || /not connected/i.test(r?.error || ''))) {
+        setConnected(false);
+        setStatus('连接已断开，正在重连…');
+        if (await connectBoard({ silent: true })) r = await attempt();
+      }
+      if (r?.ok) {
+        const text = `已发送 ${r.bytes} 字节: ${r.hex}`;
+        setStatus(text);
+        addLog(`原始帧 ${r.hex}`);
+      } else {
+        if (r?.code === 'NOT_CONNECTED' || r?.code === 'PORT_CLOSED') setConnected(false);
+        const text = `发送失败: ${notConnectedText(r)}`;
+        setStatus(text);
+        addLog(`发送失败 原始帧: ${notConnectedText(r)}`);
+      }
+    } catch (e: any) {
+      setStatus('发送失败: ' + (e?.message || e));
+      addLog(`发送失败 原始帧: ${e?.message || e}`);
+    }
+  }, [rawHex, connId, connectBoard, addLog]);
 
   const btn = (onClick: () => void, title: string, node: React.ReactNode, opts: { primary?: boolean; danger?: boolean; key?: string } = {}) => {
     const disabled = !connected || (sendingKey !== null && sendingKey !== opts.key);
@@ -215,6 +282,17 @@ export const IrBoardRemote: React.FC<{ port: string }> = ({ port }) => {
           }}>
             {connecting ? '连接中...' : connected ? '已连接' : '未连接'}
           </span>
+          {!connected && !connecting && (
+            <button
+              type="button"
+              data-testid="ir-board-reconnect"
+              onClick={() => void connectBoard()}
+              style={{
+                fontSize: 11, padding: '3px 9px', borderRadius: 6, cursor: 'pointer',
+                background: colors.bgTertiary, color: colors.text, border: `1px solid ${colors.border}`,
+              }}
+            >重新连接</button>
+          )}
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <span style={{ fontSize: 11, color: colors.textSecondary }}>首字节</span>
@@ -323,7 +401,13 @@ export const IrBoardRemote: React.FC<{ port: string }> = ({ port }) => {
         {/* Status */}
         <div style={{
           marginTop: 14, minHeight: 22, fontSize: 12,
-          color: /失败/.test(status) ? colors.error : /已发送/.test(status) ? colors.success : colors.textSecondary,
+          color: /失败|未连接|断开/.test(status)
+            ? colors.error
+            : /无 ACK/.test(status)
+              ? colors.warning
+              : /已发送|已连接/.test(status)
+                ? colors.success
+                : colors.textSecondary,
           display: 'flex', alignItems: 'center', gap: 6,
         }}>
           {sendingKey && <Loader size={12} style={{ animation: 'spin 1s linear infinite' }} />}

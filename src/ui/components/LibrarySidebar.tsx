@@ -28,6 +28,7 @@ import { useUiStore } from '../store/uiStore';
 import { useNetSerialStore } from '../store/netSerialStore';
 import { useAndroidStore } from '../store/androidStore';
 import { useTransferStore } from '../store/transferStore';
+import { useIrLogStore } from '../store/irLogStore';
 import { useDevice } from './DeviceContext';
 import {
   DOMAINS,
@@ -667,19 +668,30 @@ export function LibrarySidebar({
     setIrStatus(`发送：${cmd.name}…`);
     try {
       if (device.connectionType === 'usb-serial') {
-        await window.electronAPI?.serialExecute?.(device.port || device.id, cmd.pattern || 'AA BB CC DD');
+        const payload = cmd.pattern || 'AA BB CC DD';
+        const result = await window.electronAPI?.serialExecute?.(device.port || device.id, payload);
+        if (result === 'not connected' || (typeof result === 'string' && result.startsWith('error:'))) {
+          const msg = result === 'not connected' ? '串口未连接' : result.slice('error:'.length).trim();
+          setIrStatus(`发送失败：${cmd.name}（${msg}）`);
+          useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${msg}`);
+          return;
+        }
+        useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ${payload}`);
       } else if (cmd.adbArgs && cmd.adbArgs.length > 0) {
         await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
+        useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ADB`);
       } else {
         await window.electronAPI?.execAdb([
           '-s', device.adbDeviceId || device.id,
           'shell', 'am', 'broadcast', '-a', 'com.irremote.transmit',
           '--es', 'hex_string', cmd.pattern || '0000',
         ]);
+        useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ADB broadcast`);
       }
       setIrStatus(`已发送：${cmd.name}`);
-    } catch {
+    } catch (e) {
       setIrStatus('发送失败');
+      useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setIrSending(false);
     }

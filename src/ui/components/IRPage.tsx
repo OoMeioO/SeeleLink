@@ -13,6 +13,7 @@ import { Play, Smartphone } from 'lucide-react';
 import type { IRDevice, IRCommandDef, IRDeviceType, IRSequence, IRData } from '../types';
 import type { Theme } from '../themes/types';
 import { useWorkspaceStore } from '../store/workspaceStore';
+import { useIrLogStore } from '../store/irLogStore';
 import { IrBoardRemote } from './IrBoardRemote';
 import { FormDialog } from './ui';
 
@@ -119,16 +120,28 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
       if (device.connectionType === 'usb-serial') {
         // Send via serial port - encode pattern as hex string
         const payload = cmd.pattern || 'AA BB CC DD';
-        await window.electronAPI?.serialExecute(device.port || device.id, payload);
-        setStatus(`已发送 [串口]: ${cmd.name}`);
+        const result = await window.electronAPI?.serialExecute(device.port || device.id, payload);
+        if (result === 'not connected') {
+          setStatus(`发送失败: 串口未连接 (${cmd.name})`);
+          useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: 串口未连接`);
+        } else if (typeof result === 'string' && result.startsWith('error:')) {
+          const msg = result.slice('error:'.length).trim();
+          setStatus(`发送失败: ${msg}`);
+          useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${msg}`);
+        } else {
+          setStatus(`已发送 [串口]: ${cmd.name}`);
+          useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ${payload}`);
+        }
       } else if (device.connectionType === 'usb-adb' || device.connectionType === 'network-adb') {
         if (cmd.adbArgs && cmd.adbArgs.length > 0) {
           // ADB 按键/命令模式(电视等):直接执行 `adb -s <dev> <adbArgs>`
           const result = await window.electronAPI?.execAdb(['-s', device.adbDeviceId || device.id, ...cmd.adbArgs]);
           if (result?.ok) {
             setStatus(`已发送 [ADB 按键]: ${cmd.name}`);
+            useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ADB`);
           } else {
             setStatus(`发送失败: ${result?.error || result?.stderr || '未知错误'} (ADB 命令未生效，请确认设备已连接)`);
+            useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${result?.error || result?.stderr || '未知错误'}`);
           }
         } else {
           // 红外广播模式:adb shell am broadcast -a com.irremote.transmit --es hex_string 'PATTERN'
@@ -141,13 +154,16 @@ export const IRPage: React.FC<IRPageProps> = ({ irData: initialData, onIrDataCha
           ]);
           if (result?.ok) {
             setStatus(`已发送 [ADB]: ${cmd.name}`);
+            useIrLogStore.getState().add(device.id, `已发送 ${cmd.name} · ADB broadcast`);
           } else {
             setStatus(`发送失败: ${result?.error || result?.stderr || '未知错误'} (红外广播依赖设备ROM支持，标准Android系统可能不支持)`);
+            useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${result?.error || result?.stderr || '未知错误'}`);
           }
         }
       }
     } catch (e) {
       setStatus(`发送失败: ${e instanceof Error ? e.message : String(e)}`);
+      useIrLogStore.getState().add(device.id, `发送失败 ${cmd.name}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setSending(false);
     }
