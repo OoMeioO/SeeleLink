@@ -1,4 +1,4 @@
-﻿const _electron = require('electron');
+const _electron = require('electron');
 const { app, BrowserWindow, ipcMain, Tray, Menu, clipboard, nativeImage, shell, safeStorage } = _electron;
 
 // Check for debug flags before app is ready (must be before app.whenReady())
@@ -463,6 +463,10 @@ function migrateSecretsAtStartup() {
       log('Connection passwords migrated to OS keychain');
     }
     for (const err of res.errors) log('WARNING: connection password migration failed:', err);
+    const unavailableCount = res.connections.filter((c) => c && c.passwordUnavailable).length;
+    if (unavailableCount > 0) {
+      log(`WARNING: ${unavailableCount} connection password(s) unavailable on this machine (keychain/machine-bound or app signature changed); re-enter them in connection settings`);
+    }
   } catch (e) {
     log('WARNING: connection password migration error:', e.message);
   }

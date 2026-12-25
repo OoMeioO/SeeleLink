@@ -89,6 +89,9 @@ function groupNameFor(session: WorkSession, input: BuildInspectorDetailInput): s
 export function buildInspectorDetailRows(input: BuildInspectorDetailInput): InspectorDetailRow[] {
   const { session } = input;
   const conn: Partial<SavedConn> = session.conn || {};
+  const authValue = conn.passwordUnavailable
+    ? '密码已失效，请重新输入'
+    : (conn.hasPassword || conn.password ? '密码（系统密钥库）' : '未保存密码');
   const rows: InspectorDetailRow[] = [
     { label: '协议', value: connectionKindLabel(session.kind) },
   ];
@@ -100,7 +103,7 @@ export function buildInspectorDetailRows(input: BuildInspectorDetailInput): Insp
   switch (session.kind) {
     case 'ssh':
       if (conn.username) rows.push({ label: '用户', value: conn.username, mono: true });
-      rows.push({ label: '认证', value: conn.hasPassword || conn.password ? '密码（系统密钥库）' : '未保存密码' });
+      rows.push({ label: '认证', value: authValue });
       if (conn.host) rows.push({ label: '主机', value: conn.host, mono: true });
       if (conn.port) rows.push({ label: '端口', value: String(conn.port), mono: true });
       break;
@@ -133,7 +136,7 @@ export function buildInspectorDetailRows(input: BuildInspectorDetailInput): Insp
       if (conn.host) rows.push({ label: '主机', value: conn.host, mono: true });
       if (conn.port) rows.push({ label: '端口', value: String(conn.port), mono: true });
       if (conn.username) rows.push({ label: '用户', value: conn.username, mono: true });
-      rows.push({ label: '认证', value: conn.hasPassword || conn.password ? '密码（系统密钥库）' : '未保存密码' });
+      rows.push({ label: '认证', value: authValue });
       break;
     case 'websocket':
       if (conn.url) rows.push({ label: 'URL', value: conn.url, mono: true });

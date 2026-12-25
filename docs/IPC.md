@@ -78,7 +78,7 @@
 | `irBoardList(opts)` | `ipcMain.handle('irboard:list')` | invoke | 列出 IR 小板；`probe:true`（或 `settings.serial.irProbe=true`）才打开并写入探测帧 |
 | `onSerialData(connId, cb)` | `webContents.send('serial:data:' + connId)` | on | 接收数据 |
 
-> 凭据：`saveConnection` 的密码经 OS 密钥库（Electron `safeStorage`）加密后写入 `config.yaml`（`0600`/目录 `0700`）；`loadConnections` 只返回 `hasPassword`，不返回明文密码。`sshConnect`/`ftpConnect` 可传 `connectionId` 由主进程从密钥库解析已保存密码。WebBridge/MCP token 仅返回 `hasToken/tokenSet`（重置时一次性 reveal）。
+> 凭据：`saveConnection` 的密码经 OS 密钥库（Electron `safeStorage`）加密后写入 `config.yaml`（`0600`/目录 `0700`）；`loadConnections` 只返回 `hasPassword`/`passwordUnavailable`，不返回明文密码。`sshConnect`/`ftpConnect` 可传 `connectionId` 由主进程从密钥库解析已保存密码。`safe:v1:` 密钥库 blob 与当前用户/机器及应用签名绑定，复制 `config.yaml` 到其他机器后无法解密：启动迁移会保留原密文并标记 `passwordUnavailable=true`，连接/详情页明确提示重新输入密码；迁移前可用 `npm run check:config-secrets -- <config.yaml>` 只读审计字段格式（不输出值）。WebBridge/MCP token 仅返回 `hasToken/tokenSet`（重置时一次性 reveal）。
 
 ---
 

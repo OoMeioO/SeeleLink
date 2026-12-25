@@ -208,4 +208,65 @@ describe('createConnectionStore (A-03 / D-02)', () => {
     const conns2 = createConnectionStore({ secretStore: unavailable });
     expect(() => conns2.prepareForSave([{ id: 'c1', host: 'h2' }], [{ id: 'c1', password: SENTINEL }])).toThrow(SecretStoreUnavailableError);
   });
+
+  it('marks cross-machine safe:v1 blobs unavailable, preserves ciphertext, and guides re-entry', () => {
+    const original = createSecretStore({ backend: makeFakeBackend() });
+    const blob = original.encrypt(SENTINEL, 'connection c1 password');
+    const otherMachineBackend = {
+      name: 'other-keychain',
+      isEncryptionAvailable: () => true,
+      encryptString: (plain: string) => Buffer.from('FAKEKEY:' + plain, 'utf8'),
+      decryptString: () => { throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.'); },
+    };
+    const store = createSecretStore({ backend: otherMachineBackend });
+    const conns = createConnectionStore({ secretStore: store });
+    const res = conns.migrateStored([{ id: 'c1', password: blob }]);
+    expect(res.changed).toBe(true);
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.connections[0].password).toBe(blob);
+    expect(res.connections[0].passwordUnavailable).toBe(true);
+
+    const pub = publicConnection(res.connections[0]);
+    expect(pub.password).toBeUndefined();
+    expect(pub.passwordUnavailable).toBe(true);
+    const resolved = conns.resolvePassword(res.connections[0], 'connection c1 password');
+    expect(resolved.ok).toBe(false);
+    expect(resolved.error).toMatch(/unavailable/i);
+    expect(resolved.error).toMatch(/re-enter the password/i);
+    expect(JSON.stringify(resolved)).not.toContain(SENTINEL);
+
+    // Saving without a new password keeps the ciphertext + unavailable flag.
+    const preserved = conns.prepareForSave([{ id: 'c1', host: 'h2' }], res.connections);
+    expect(preserved[0].password).toBe(blob);
+    expect(preserved[0].passwordUnavailable).toBe(true);
+    // Entering a new password re-encrypts on this machine and clears the flag.
+    const renewed = conns.prepareForSave([{ id: 'c1', host: 'h2', password: 'NEW_SECRET' }], res.connections);
+    expect(renewed[0].passwordUnavailable).toBeUndefined();
+    expect(renewed[0].password.startsWith(PREFIX)).toBe(true);
+    expect(JSON.stringify(renewed)).not.toContain('NEW_SECRET');
+  });
+
+  it('marks undecryptable legacy machine-AES blobs unavailable while preserving the blob', () => {
+    const store = createSecretStore({ backend: makeFakeBackend() });
+    const legacyBlob = 'a'.repeat(32) + ':' + 'b'.repeat(32) + ':' + 'deadbeef';
+    const conns = createConnectionStore({
+      secretStore: store,
+      legacyDecrypt: (blob: string) => blob, // old utils.decryptPassword returns input on failure
+    });
+    const res = conns.migrateStored([{ id: 'c1', password: legacyBlob }]);
+    expect(res.changed).toBe(true);
+    expect(res.errors.length).toBeGreaterThan(0);
+    expect(res.connections[0].password).toBe(legacyBlob);
+    expect(res.connections[0].passwordUnavailable).toBe(true);
+    expect(res.errors[0]).toMatch(/legacy machine-bound AES/i);
+    const resolved = conns.resolvePassword(res.connections[0]);
+    expect(resolved.ok).toBe(false);
+    expect(resolved.error).toMatch(/unavailable/i);
+    expect(resolved.error).toMatch(/re-enter the password/i);
+
+    // Saving another field without re-entering keeps the legacy blob intact.
+    const saved = conns.prepareForSave([{ id: 'c1', host: 'h2' }], res.connections);
+    expect(saved[0].password).toBe(legacyBlob);
+    expect(saved[0].passwordUnavailable).toBe(true);
+  });
 });
