@@ -354,8 +354,10 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
           sizeRef.current = { width: boot.width, height: boot.height };
           cbRef.current.onSession?.(boot.width, boot.height);
         }
-        if (!boot.keyframe || gotKeyframeRef.current) return;
+        // 静态起流时主进程可能已在渲染端挂载前收到过 SPS/PPS(config) 但还没有首帧:
+        // 必须先缓存 config, 否则后续首个关键帧没有参数集, 解码器会静默不出帧。
         if (!configRef.current && boot.config) configRef.current = boot.config;
+        if (!boot.keyframe || gotKeyframeRef.current) return;
         const decoder = ensureDecoder(boot.codec || 'avc1.42E01E');
         const config = configRef.current || boot.config || new Uint8Array(0);
         const data = config.length ? concatBytes(config, boot.keyframe.data) : boot.keyframe.data;
