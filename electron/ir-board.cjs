@@ -455,7 +455,6 @@ function send(connId, header, addr, cmd) {
       }
       if (classifyAck(rx)) {
         ack = true;
-        finish({ ok: true, ack: true, frame: frame.toString('hex').toUpperCase() });
       }
     };
     const onError = (e) => {
