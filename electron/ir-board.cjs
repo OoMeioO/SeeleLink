@@ -80,23 +80,100 @@ function isValidBoardPort(portPath) {
   return typeof portPath === 'string' && portPath.length > 0;
 }
 
+/**
+ * 解析单个帧参数:接受 number(兼容旧调用)或十六进制字符串(MCP schema 形态)。
+ *  - header: 1 字节(0..0xFF),缺省 0xA1
+ *  - addr:   2 字节(0..0xFFFF)
+ *  - cmd:    1 字节(0..0xFF)
+ * 非法值(非整数、超范围、坏 hex、过长)直接抛错,不再静默 NaN/截断成坏帧。
+ */
+function parseFrameParam(value, name, max, defaultValue) {
+  if (value === undefined || value === null || (typeof value === 'string' && value.trim() === '')) {
+    if (defaultValue !== undefined) return defaultValue;
+    throw new Error(`${name} is required`);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value)) {
+      throw new Error(`${name} must be a finite integer, got ${String(value)}`);
+    }
+    if (value < 0 || value > max) {
+      throw new Error(`${name} out of range (0..0x${max.toString(16).toUpperCase()}), got ${value}`);
+    }
+    return value;
+  }
+  if (typeof value === 'string') {
+    let s = value.trim();
+    if (/^0x/i.test(s)) s = s.slice(2);
+    const maxDigits = max > 0xFF ? 4 : 2;
+    if (!/^[0-9a-fA-F]+$/.test(s)) {
+      throw new Error(`${name} must be a hex string (max ${maxDigits} hex digits), got "${value}"`);
+    }
+    if (s.length > maxDigits) {
+      throw new Error(`${name} hex string too long (max ${maxDigits} hex digits), got "${value}"`);
+    }
+    const n = parseInt(s, 16);
+    if (!Number.isFinite(n) || n < 0 || n > max) {
+      throw new Error(`${name} out of range (0..0x${max.toString(16).toUpperCase()}), got "${value}"`);
+    }
+    return n;
+  }
+  throw new Error(`${name} must be a number or hex string, got ${typeof value}`);
+}
+
+function normalizeFrameParams(header, addr, cmd) {
+  return {
+    header: parseFrameParam(header, 'header', 0xFF, 0xA1),
+    addr: parseFrameParam(addr, 'addr', 0xFFFF),
+    cmd: parseFrameParam(cmd, 'cmd', 0xFF),
+  };
+}
+
 /** 组官方 5 字节帧:<header> F1 <addrHi> <addrLo> <cmd>
  *  例:通用电视上键 = A1 F1 00 BF 16(新批次红外头 header 用 FA)
  *  地址/键值来自《08 红外小板》说明书;header 也可为 FA/其他自定义值。 */
 function buildFrame(header, addr, cmd) {
-  const h = header & 0xFF;
-  const a = addr & 0xFFFF;
-  const c = cmd & 0xFF;
-  return Buffer.from([h, 0xF1, (a >> 8) & 0xFF, a & 0xFF, c]);
+  const p = normalizeFrameParams(header, addr, cmd);
+  return Buffer.from([p.header, 0xF1, (p.addr >> 8) & 0xFF, p.addr & 0xFF, p.cmd]);
 }
 
 /** 解析十六进制字符串("A1 F1 88 77 15 EA" / "a1f1887715ea" / "0xA1,0xF1...") */
 function parseHex(input) {
   const cleaned = String(input || '')
     .replace(/0x/gi, '')
-    .replace(/[^0-9a-fA-F]/g, '');
-  if (!cleaned || cleaned.length % 2 !== 0) return null;
+    .replace(/[\s,;:-]+/g, '');
+  if (!cleaned || !/^[0-9a-fA-F]+$/.test(cleaned) || cleaned.length % 2 !== 0) return null;
   return Buffer.from(cleaned, 'hex');
+}
+
+/** 兼容 MCP 调用方把 port 路径直接当 connId 传入:UI 会话用 "irboard:<port>"。 */
+function resolveConnId(connId) {
+  if (typeof connId !== 'string') return connId;
+  const id = connId.trim();
+  if (!id) return id;
+  if (sessions.has(id)) return id;
+  if (!id.startsWith('irboard:') && sessions.has('irboard:' + id)) return 'irboard:' + id;
+  return id;
+}
+
+function notConnectedResult(connId) {
+  const active = [...sessions.keys()];
+  const hint = active.length
+    ? `call irboard_connect first or use an active connId: ${active.join(', ')}`
+    : 'call irboard_connect with connId and port first';
+  return {
+    ok: false,
+    error: `not connected: no IR board session for connId "${connId || ''}"`,
+    code: 'NOT_CONNECTED',
+    hint,
+  };
+}
+
+function dropSession(connId, s) {
+  if (sessions.get(connId) !== s) return;
+  sessions.delete(connId);
+  if (arbiterRef) {
+    try { arbiterRef.release(s.port, s.owner || `ir:${connId}`); } catch (e) { /* ignore */ }
+  }
 }
 
 function listSerialPorts() {
@@ -341,21 +418,65 @@ function connect(connId, portPath) {
 function send(connId, header, addr, cmd) {
   return new Promise((resolve) => {
     const s = sessions.get(connId);
-    if (!s) return resolve({ ok: false, error: 'not connected' });
-    const frame = buildFrame(header, addr, cmd);
-    let ack = false;
-    const onData = (d) => { if (d.includes(ACK)) ack = true; };
-    s.sp.on('data', onData);
+    if (!s) return resolve(notConnectedResult(connId));
+    let frame;
     try {
-      s.sp.write(frame);
+      frame = buildFrame(header, addr, cmd);
     } catch (e) {
-      s.sp.removeListener('data', onData);
-      return resolve({ ok: false, error: e.message });
+      return resolve({ ok: false, error: e.message, code: 'INVALID_PARAMS' });
     }
-    setTimeout(() => {
-      s.sp.removeListener('data', onData);
-      resolve({ ok: true, ack, frame: frame.toString('hex').toUpperCase() });
+    if (!s.sp || !s.sp.isOpen) {
+      dropSession(connId, s);
+      return resolve({ ok: false, error: 'serial port is not open (IR board disconnected)', code: 'PORT_CLOSED', hint: 'reconnect with irboard_connect' });
+    }
+    let settled = false;
+    let ack = false;
+    let rx = Buffer.alloc(0);
+    let timer = null;
+    const cleanup = () => {
+      if (timer) { clearTimeout(timer); timer = null; }
+      try {
+        s.sp.removeListener('data', onData);
+        s.sp.removeListener('error', onError);
+        s.sp.removeListener('close', onClose);
+      } catch (e) { /* ignore */ }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onData = (d) => {
+      rx = Buffer.concat([rx, d]);
+      // 若小板回显整帧,先剥掉回显,只认独立的 0xF1 短 ACK(避免 includes(0xF1) 误判)。
+      while (rx.length >= frame.length && rx.subarray(0, frame.length).equals(frame)) {
+        rx = rx.subarray(frame.length);
+      }
+      if (classifyAck(rx)) {
+        ack = true;
+      }
+    };
+    const onError = (e) => {
+      finish({ ok: false, error: 'serial write error: ' + ((e && e.message) || e), code: 'WRITE_ERROR' });
+    };
+    const onClose = () => {
+      dropSession(connId, s);
+      finish({ ok: false, error: 'serial port closed (IR board disconnected)', code: 'PORT_CLOSED' });
+    };
+    s.sp.on('data', onData);
+    s.sp.on('error', onError);
+    s.sp.on('close', onClose);
+    timer = setTimeout(() => {
+      finish({ ok: true, ack, frame: frame.toString('hex').toUpperCase() });
     }, ACK_TIMEOUT);
+    try {
+      s.sp.write(frame, (err) => {
+        if (err) finish({ ok: false, error: 'serial write failed: ' + (err.message || err), code: 'WRITE_FAILED' });
+      });
+    } catch (e) {
+      finish({ ok: false, error: 'serial write failed: ' + (e.message || e), code: 'WRITE_FAILED' });
+    }
   });
 }
 
@@ -363,14 +484,44 @@ function send(connId, header, addr, cmd) {
 function sendRaw(connId, hex) {
   return new Promise((resolve) => {
     const s = sessions.get(connId);
-    if (!s) return resolve({ ok: false, error: 'not connected' });
+    if (!s) return resolve(notConnectedResult(connId));
     const buf = parseHex(hex);
-    if (!buf || !buf.length) return resolve({ ok: false, error: 'invalid hex' });
+    if (!buf || !buf.length) {
+      return resolve({ ok: false, error: 'invalid hex: expected hex bytes like "A1 F1 00 BF 16"', code: 'INVALID_PARAMS' });
+    }
+    if (!s.sp || !s.sp.isOpen) {
+      dropSession(connId, s);
+      return resolve({ ok: false, error: 'serial port is not open (IR board disconnected)', code: 'PORT_CLOSED', hint: 'reconnect with irboard_connect' });
+    }
+    let settled = false;
+    const cleanup = () => {
+      try {
+        s.sp.removeListener('error', onError);
+        s.sp.removeListener('close', onClose);
+      } catch (e) { /* ignore */ }
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+    const onError = (e) => {
+      finish({ ok: false, error: 'serial write error: ' + ((e && e.message) || e), code: 'WRITE_ERROR' });
+    };
+    const onClose = () => {
+      dropSession(connId, s);
+      finish({ ok: false, error: 'serial port closed (IR board disconnected)', code: 'PORT_CLOSED' });
+    };
+    s.sp.on('error', onError);
+    s.sp.on('close', onClose);
     try {
-      s.sp.write(buf);
-      resolve({ ok: true, bytes: buf.length, hex: buf.toString('hex').toUpperCase() });
+      s.sp.write(buf, (err) => {
+        if (err) return finish({ ok: false, error: 'serial write failed: ' + (err.message || err), code: 'WRITE_FAILED' });
+        finish({ ok: true, bytes: buf.length, hex: buf.toString('hex').toUpperCase() });
+      });
     } catch (e) {
-      resolve({ ok: false, error: e.message });
+      finish({ ok: false, error: 'serial write failed: ' + (e.message || e), code: 'WRITE_FAILED' });
     }
   });
 }
@@ -439,7 +590,10 @@ function registerIrBoard(deps = {}) {
     ipcMain.handle('irboard:disconnect', (event, params) => disconnect(params && params.connId));
   }
   if (log) log('[IRBoard] registered');
-  return { list, connect, send, sendRaw, disconnect, cleanupAll, releaseLeaked, sessions, leakedPorts, buildFrame, parseHex };
+  return {
+    list, connect, send, sendRaw, disconnect, cleanupAll, releaseLeaked, sessions, leakedPorts,
+    buildFrame, parseHex, normalizeFrameParams, resolveConnId,
+  };
 }
 
-module.exports = { registerIrBoard, buildFrame, parseHex, probePort, classifyAck };
+module.exports = { registerIrBoard, buildFrame, parseHex, probePort, classifyAck, normalizeFrameParams, resolveConnId };

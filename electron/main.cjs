@@ -6452,7 +6452,13 @@ function buildMcpTools() {
     {
       name: 'irboard_list',
       description: 'Scan USB serial ports for the IR transmitter board.',
-      inputSchema: { type: 'object', properties: { force: { type: 'boolean', description: 'Re-probe known ports' } } },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          force: { type: 'boolean', description: 'Re-probe known ports' },
+          probe: { type: 'boolean', description: 'Explicit opt-in to probe USB serial ports (writes a 5-byte probe frame)' },
+        },
+      },
     },
     {
       name: 'irboard_connect',
@@ -6465,12 +6471,14 @@ function buildMcpTools() {
     },
     {
       name: 'irboard_send',
-      description: 'Send a NEC IR frame (address + command).',
+      description: 'Send a NEC IR frame (address + command). Requires an active session opened by irboard_connect (or the UI IR remote) using the same connId.',
       inputSchema: {
         type: 'object',
         properties: {
-          connId: { type: 'string' }, addr: { type: 'string', description: 'Hex address, e.g. 00BF' },
-          cmd: { type: 'string', description: 'Hex command, e.g. 16' }, header: { type: 'string', description: 'A1 or FA' },
+          connId: { type: 'string', description: 'Session id from irboard_connect, e.g. irboard:/dev/tty.usbserial-11440' },
+          addr: { type: 'string', description: 'Hex address, e.g. 00BF (number also accepted)' },
+          cmd: { type: 'string', description: 'Hex command, e.g. 16 (number also accepted)' },
+          header: { type: 'string', description: 'Hex first byte: A1 (default) or FA (number also accepted)' },
         },
         required: ['connId', 'addr', 'cmd'],
       },
@@ -6480,7 +6488,7 @@ function buildMcpTools() {
       description: 'Send arbitrary hex bytes to the IR board.',
       inputSchema: {
         type: 'object',
-        properties: { connId: { type: 'string' }, hex: { type: 'string', description: 'e.g. "A1 F1 00 BF 16"' } },
+        properties: { connId: { type: 'string', description: 'Session id from irboard_connect' }, hex: { type: 'string', description: 'e.g. "A1 F1 00 BF 16"' } },
         required: ['connId', 'hex'],
       },
     },
@@ -7898,12 +7906,20 @@ async function startMcpServer(cfg) {
             return ok(await irBoardOps.list({ force: !!args.force, probe: args.probe === true }));
           case 'irboard_connect':
             return ok(await irBoardOps.connect(args.connId, args.port));
-          case 'irboard_send':
-            return ok(await irBoardOps.send(args.connId, args.header, args.addr, args.cmd));
+          case 'irboard_send': {
+            let params;
+            try {
+              params = irBoardOps.normalizeFrameParams(args.header, args.addr, args.cmd);
+            } catch (e) {
+              return fail('invalid irboard_send arguments: ' + e.message);
+            }
+            const connId = irBoardOps.resolveConnId(args.connId);
+            return ok(await irBoardOps.send(connId, params.header, params.addr, params.cmd));
+          }
           case 'irboard_send_raw':
-            return ok(await irBoardOps.sendRaw(args.connId, args.hex));
+            return ok(await irBoardOps.sendRaw(irBoardOps.resolveConnId(args.connId), args.hex));
           case 'irboard_disconnect':
-            return ok(irBoardOps.disconnect(args.connId));
+            return ok(irBoardOps.disconnect(irBoardOps.resolveConnId(args.connId)));
 
           // ── ADB Bridge ─────────────────────────────────────────────────
           case 'adb_bridge_status':

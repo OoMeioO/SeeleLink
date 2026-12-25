@@ -22,6 +22,7 @@ import type { ConnectionMeta, ConnectionGroup } from '../store/connectionMeta';
 import { useTransferStore } from '../store/transferStore';
 import { useNetSerialStore } from '../store/netSerialStore';
 import { useSessionStatusStore } from '../store/sessionStatusStore';
+import { useIrLogStore, type IrLogEntry } from '../store/irLogStore';
 import { NetSerialStatusBar } from './NetSerialStatusBar';
 import {
   getInspectorTabs,
@@ -62,6 +63,7 @@ export interface InspectorProps {
 }
 
 const EMPTY_NET_LOGS: never[] = [];
+const EMPTY_IR_LOGS: IrLogEntry[] = [];
 
 const smallBtn: React.CSSProperties = {
   height: 28,
@@ -127,6 +129,7 @@ export function Inspector({
   const netLogs = useNetSerialStore(s => (
     session.kind === 'netserial' ? (s.logs[session.connId] || EMPTY_NET_LOGS) : EMPTY_NET_LOGS
   ));
+  const irLogs = useIrLogStore(s => s.logs[session.connId] || EMPTY_IR_LOGS);
   // Select the stable store array reference and filter in useMemo. Returning a
   // fresh array directly from a Zustand v5 selector breaks useSyncExternalStore
   // snapshot caching and triggers "Maximum update depth exceeded" (#185).
@@ -521,9 +524,9 @@ export function Inspector({
         {active === 'ir-log' && (
           <div data-inspector-panel="ir-log">
             <div style={sectionTitle}>发送记录</div>
-            {activity.length === 0 ? (
+            {irLogs.length === 0 ? (
               <div style={{ fontSize: 11, color: 'var(--text-tertiary, #7C818C)' }}>暂无 IR 发送记录</div>
-            ) : activity.map((item, idx) => (
+            ) : irLogs.slice(-20).map((item, idx) => (
               <div key={idx} style={{ display: 'flex', gap: 6, fontSize: 11, lineHeight: 1.45 }}>
                 <span className="mono" style={{ color: 'var(--text-tertiary, #7C818C)', flexShrink: 0 }}>{item.time}</span>
                 <span style={{ color: 'var(--text-secondary, #A6AAB3)', wordBreak: 'break-word' }}>{item.text}</span>
