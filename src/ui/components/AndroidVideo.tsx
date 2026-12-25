@@ -90,6 +90,12 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
   const framesRef = useRef(0);
   const droppedRef = useRef(0);
   const decodeErrorTimesRef = useRef<number[]>([]);
+  // 渲染解耦: 解码输出只保留最新一帧, 由 rAF 绘制(丢的是过期的「显示帧」,
+  // 不丢编码 delta 帧 —— 丢 delta 会破坏 H.264 参考链, 1080p 会直接停流)。
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const pendingFrameRef = useRef<VideoFrame | null>(null);
+  const drawRafRef = useRef<number | null>(null);
+  const debugRef = useRef({ received: 0, keyframes: 0, decoded: 0, presented: 0, droppedRender: 0, decodeErrors: 0, queueReset: 0, lastDrawMs: 0 });
   const scrollAccumRef = useRef({ x: 0, y: 0 });
   const pointersRef = useRef<Set<number>>(new Set());
   const pendingMoveRef = useRef<AndroidControlEvent | null>(null);
@@ -105,8 +111,9 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
   const mapPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    const w = canvas.width;
-    const h = canvas.height;
+    // canvas 背板尺寸按显示区域缩放(省 1080p 绘制开销), 控制坐标必须用流的逻辑分辨率。
+    const w = sizeRef.current.width || canvas.width;
+    const h = sizeRef.current.height || canvas.height;
     if (!w || !h) return null;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
@@ -124,6 +131,8 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
   // ── 订阅视频事件 + 解码 ───────────────────────────────────────
   useEffect(() => {
     firstFrameRef.current = false;
+    debugRef.current = { received: 0, keyframes: 0, decoded: 0, presented: 0, droppedRender: 0, decodeErrors: 0, queueReset: 0, lastDrawMs: 0 };
+    ctxRef.current = null;
     if (typeof VideoDecoder === 'undefined') {
       cbRef.current.onError?.('当前环境不支持 WebCodecs, 无法实时投屏');
       return;
@@ -133,6 +142,7 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
       cbRef.current.onError?.('投屏接口不可用');
       return;
     }
+    let disposed = false;
 
     const destroyDecoder = () => {
       if (decoderRef.current) {
@@ -142,37 +152,89 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
       codecRef.current = null;
     };
 
+    const closePendingFrame = () => {
+      if (pendingFrameRef.current) {
+        try { pendingFrameRef.current.close(); } catch (e) { /* ignore */ }
+        pendingFrameRef.current = null;
+      }
+    };
+
+    const drawLatest = () => {
+      drawRafRef.current = null;
+      const frame = pendingFrameRef.current;
+      if (!frame) return;
+      pendingFrameRef.current = null;
+      const tDraw = performance.now();
+      try {
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const fw = frame.displayWidth || sizeRef.current.width || 16;
+          const fh = frame.displayHeight || sizeRef.current.height || 9;
+          // 按实际显示区域 × DPR 计算背板尺寸(不超过流分辨率): 1080p 流在
+          // 非全屏窗口里不必逐帧往 1920×1080 背板做整帧拷贝。
+          const dpr = window.devicePixelRatio || 1;
+          const cssW = canvas.clientWidth || fw;
+          const cssH = canvas.clientHeight || fh;
+          const scale = Math.min((cssW * dpr) / fw, (cssH * dpr) / fh, 1);
+          const bw = Math.max(2, Math.round(fw * scale));
+          const bh = Math.max(2, Math.round(fh * scale));
+          if (canvas.width !== bw || canvas.height !== bh) {
+            canvas.width = bw;
+            canvas.height = bh;
+            ctxRef.current = null;
+          }
+          let ctx = ctxRef.current;
+          if (!ctx) {
+            ctx = canvas.getContext('2d', { alpha: false });
+            ctxRef.current = ctx;
+          }
+          if (ctx) ctx.drawImage(frame, 0, 0, bw, bh);
+        }
+        debugRef.current.presented += 1;
+        if (!firstFrameRef.current) {
+          firstFrameRef.current = true;
+          cbRef.current.onFirstFrame?.();
+        }
+      } finally {
+        debugRef.current.lastDrawMs = +(performance.now() - tDraw).toFixed(2);
+        try { frame.close(); } catch (e) { /* ignore */ }
+      }
+    };
+
+    const scheduleDraw = () => {
+      if (disposed) return;
+      if (drawRafRef.current != null) return;
+      drawRafRef.current = requestAnimationFrame(drawLatest);
+    };
+
     const ensureDecoder = (codec: string): VideoDecoder => {
       if (decoderRef.current && codecRef.current === codec) return decoderRef.current;
       if (decoderRef.current) destroyDecoder();
       const decoder = new VideoDecoder({
         output: (frame) => {
-          try {
-            const canvas = canvasRef.current;
-            if (canvas) {
-              if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-                canvas.width = frame.displayWidth;
-                canvas.height = frame.displayHeight;
-              }
-              const ctx = canvas.getContext('2d', { alpha: false });
-              if (ctx) ctx.drawImage(frame, 0, 0);
-            }
-            framesRef.current += 1;
-            if (!firstFrameRef.current) {
-              firstFrameRef.current = true;
-              cbRef.current.onFirstFrame?.();
-            }
-          } finally {
-            frame.close();
+          if (disposed) { try { frame.close(); } catch (e) { /* ignore */ } return; }
+          debugRef.current.decoded += 1;
+          framesRef.current += 1;
+          // 成功出帧即清零连续错误计数(切换分辨率/关键帧后恢复不应被旧错误拖累)
+          if (decodeErrorTimesRef.current.length) decodeErrorTimesRef.current = [];
+          const pending = pendingFrameRef.current;
+          if (pending) {
+            try { pending.close(); } catch (e) { /* ignore */ }
+            pendingFrameRef.current = null;
+            debugRef.current.droppedRender += 1;
           }
+          pendingFrameRef.current = frame;
+          scheduleDraw();
         },
         error: (e) => {
           // 解码器错误不立刻停流: 关闭后等下一个关键帧重建, 连续失败才上报。
           destroyDecoder();
           needKeyframeRef.current = true;
+          debugRef.current.decodeErrors += 1;
           const now = Date.now();
-          decodeErrorTimesRef.current = [...decodeErrorTimesRef.current.filter(t => now - t < 5000), now];
-          if (decodeErrorTimesRef.current.length >= 3) {
+          const times = [...decodeErrorTimesRef.current.filter(t => now - t < 5000), now];
+          decodeErrorTimesRef.current = times;
+          if (times.length >= 3) {
             cbRef.current.onError?.('解码失败: ' + e.message);
           }
         },
@@ -184,35 +246,57 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
       return decoder;
     };
 
+    const debugApi = () => ({
+      ...debugRef.current,
+      decodeQueueSize: decoderRef.current?.decodeQueueSize ?? null,
+      canvasW: canvasRef.current?.width ?? 0,
+      canvasH: canvasRef.current?.height ?? 0,
+      streamW: sizeRef.current.width,
+      streamH: sizeRef.current.height,
+      dpr: window.devicePixelRatio || 1,
+    });
+    (window as any).__seelelinkAndroidVideoDebug = debugApi;
+
     const unsubscribe = api.onAndroidVideo(deviceId, (ev: AndroidVideoEvent) => {
       if (ev.type === 'session') {
         sizeRef.current = { width: ev.width, height: ev.height };
         cbRef.current.onSession?.(ev.width, ev.height);
-        const canvas = canvasRef.current;
-        if (canvas && (canvas.width !== ev.width || canvas.height !== ev.height)) {
-          canvas.width = ev.width;
-          canvas.height = ev.height;
-        }
-        // 分辨率/旋转变化: 等新的 config + 关键帧
-        if (decoderRef.current) {
-          try { decoderRef.current.reset(); } catch (e) { /* ignore */ }
-          needKeyframeRef.current = true;
-          gotKeyframeRef.current = false;
-        }
+        // 分辨率/流切换: 彻底重建解码器并等新流的 config + 关键帧
+        // (只 reset 旧解码器时 720p→1080p 偶发解码错误停流)。
+        destroyDecoder();
+        closePendingFrame();
+        configRef.current = null;
+        needKeyframeRef.current = true;
+        gotKeyframeRef.current = false;
         return;
       }
 
       if (ev.type === 'config') {
+        const prevCfg = configRef.current;
+        const changed = !prevCfg
+          || prevCfg.length !== ev.data.length
+          || prevCfg.some((b, i) => b !== ev.data[i]);
         configRef.current = ev.data;
-        needKeyframeRef.current = true;
-        // 分辨率/编码 profile 变化时重建解码器
-        if (decoderRef.current && ev.codec && codecRef.current && ev.codec !== codecRef.current) {
-          destroyDecoder();
+        if (changed) {
+          needKeyframeRef.current = true;
+          gotKeyframeRef.current = false;
+          if (decoderRef.current) destroyDecoder();
         }
         return;
       }
 
+      if (ev.type === 'closed') {
+        destroyDecoder();
+        closePendingFrame();
+        configRef.current = null;
+        needKeyframeRef.current = true;
+        gotKeyframeRef.current = false;
+        return;
+      }
+
       if (ev.type === 'data') {
+        debugRef.current.received += 1;
+        if (ev.keyframe) debugRef.current.keyframes += 1;
         if (needKeyframeRef.current && !ev.keyframe) return;
         let decoder: VideoDecoder;
         try {
@@ -228,10 +312,13 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
           data = concatBytes(configRef.current, ev.data);
         }
         try {
-          // 渲染端解码落后时不无限堆积 delta 帧(延迟会越积越大),
-          // 丢弃非关键帧, 等下一个关键帧恢复低延迟。
-          if (!ev.keyframe && decoder.decodeQueueSize > 4) {
+          // 正常路径不丢任何编码帧(delta 帧丢失会破坏 H.264 参考链导致停流);
+          // 仅当解码队列积压到极端值(>90 帧 ≈ 3s)时重建解码器等下一个关键帧。
+          if (!ev.keyframe && decoder.decodeQueueSize > 90) {
             droppedRef.current += 1;
+            debugRef.current.queueReset += 1;
+            destroyDecoder();
+            needKeyframeRef.current = true;
             return;
           }
           decoder.decode(new EncodedVideoChunk({
@@ -260,10 +347,22 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
     (async () => {
       try {
         const boot = await api.androidStreamBootstrap?.(deviceId);
-        if (!boot || !boot.ok || !boot.keyframe || gotKeyframeRef.current) return;
+        if (!boot || !boot.ok) return;
+        // 组件重挂载(如断连重连)后可能错过 session 事件, 用主进程 bootstrap 补齐逻辑分辨率,
+        // 否则鼠标/触控坐标换算会拿显示背板尺寸当设备分辨率而偏移。
+        if (boot.width && boot.height) {
+          sizeRef.current = { width: boot.width, height: boot.height };
+          cbRef.current.onSession?.(boot.width, boot.height);
+        }
+        // 静态起流时主进程可能已在渲染端挂载前收到过 SPS/PPS(config) 但还没有首帧:
+        // 必须先缓存 config, 否则后续首个关键帧没有参数集, 解码器会静默不出帧。
+        if (!configRef.current && boot.config) configRef.current = boot.config;
+        if (!boot.keyframe || gotKeyframeRef.current) return;
         const decoder = ensureDecoder(boot.codec || 'avc1.42E01E');
-        const config = boot.config || new Uint8Array(0);
+        const config = configRef.current || boot.config || new Uint8Array(0);
         const data = config.length ? concatBytes(config, boot.keyframe.data) : boot.keyframe.data;
+        debugRef.current.received += 1;
+        debugRef.current.keyframes += 1;
         decoder.decode(new EncodedVideoChunk({ type: 'key', timestamp: boot.keyframe.pts, data }));
         needKeyframeRef.current = false;
         gotKeyframeRef.current = true;
@@ -277,15 +376,25 @@ export const AndroidVideo: React.FC<AndroidVideoProps> = ({ deviceId, onSession,
     }, 1000);
 
     return () => {
+      disposed = true;
       unsubscribe?.();
       clearInterval(statsTimer);
       if (moveRafRef.current != null) {
         cancelAnimationFrame(moveRafRef.current);
         moveRafRef.current = null;
       }
+      if (drawRafRef.current != null) {
+        cancelAnimationFrame(drawRafRef.current);
+        drawRafRef.current = null;
+      }
       pendingMoveRef.current = null;
+      closePendingFrame();
       destroyDecoder();
+      ctxRef.current = null;
       pointersRef.current.clear();
+      if ((window as any).__seelelinkAndroidVideoDebug === debugApi) {
+        try { delete (window as any).__seelelinkAndroidVideoDebug; } catch (e) { /* ignore */ }
+      }
     };
   }, [deviceId]);
 

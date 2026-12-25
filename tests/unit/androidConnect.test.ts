@@ -94,4 +94,18 @@ describe('androidStore USB 连接', () => {
     expect(s.manualIp).toBe('192.0.2.1:5555');
     expect(execAdb.mock.calls.some((c) => c[0]?.[0] === 'connect' && c[0]?.[1] === '192.0.2.1:5555')).toBe(true);
   });
-});
+
+  it('同一设备连点/并发 connect 不会创建重复 tab', async () => {
+    const { execAdbScreenshot } = mockApi();
+    const { useAndroidStore } = await import('../../src/ui/store/androidStore');
+
+    const p1 = useAndroidStore.getState().connect({ id: USB_ID, type: 'usb', status: 'connected', model: 'TestTV' } as any);
+    const p2 = useAndroidStore.getState().connect({ id: USB_ID, type: 'usb', status: 'connected', model: 'TestTV' } as any);
+    await Promise.all([p1, p2]);
+
+    const s = useAndroidStore.getState();
+    expect(s.tabs).toHaveLength(1);
+    expect(s.tabs[0].deviceId).toBe(USB_ID);
+    expect(execAdbScreenshot).toHaveBeenCalledTimes(1);
+  });
+})
