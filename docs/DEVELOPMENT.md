@@ -127,7 +127,8 @@ npm run test:agent     # Device Agent Python unittest（agent/tests）
 npm run test:offline   # 离线门禁：UI smoke + FTP loopback + 日志配额/滚动
 npm run electron:install  # 按需安装/校验 Electron 45.8.2 二进制
 npm run test:electron  # Electron E2E（Playwright，需已构建 dist-electron；自动 ensure 二进制）
-npm run test:updater   # 更新包 digest 校验动态测试（Electron，本地 mock Release）
+npm run test:updater   # 更新清单/签名/SHA-256 校验动态测试（Electron，本地 mock 更新源）
+npm run test:ota       # 应用内 OTA 端到端（需先按 tests/electron/ota-upgrade.e2e.cjs 头注释构建 0.1.0/0.1.1 测试包）
 npm run test:unit:electron  # 在 Electron 内嵌 Node 下跑单测
 npm test               # 单测 + 在线集成（需先启动 SeeleLink 9380/9381）
 

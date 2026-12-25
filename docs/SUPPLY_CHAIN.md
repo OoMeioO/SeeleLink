@@ -72,7 +72,7 @@
   - **Windows**：`electron-updater` 读取 `latest.yml` 并校验 NSIS 包 sha512；更新源同样受上述 https/覆盖策略限制。
   - **Linux**：只检查版本并打开 Release 页面。
 - 本地联调 mock（`scripts/test-updater.cjs`）现在需要 mock Release 的 asset 提供 `digest: "sha256:..."`（以及可选 `size`）。
-- 动态测试 `npm run test:updater`（`tests/updater-integrity.cjs`，Electron 下运行）用本地 mock Release 验证：缺 digest 拒绝、正确 digest 下载并通过校验、digest 不匹配拒绝并删除文件；CI `electron-e2e` 任务执行。
+- 动态测试 `npm run test:updater`（`tests/updater-integrity.cjs`，Electron 下运行）用本地 mock 更新清单验证：签名身份不符/缺 SHA-256/降级拒绝、正确 SHA-256 下载并通过校验、SHA-256 不匹配拒绝、非 app 包安装失败且保留旧版；CI `electron-e2e` 任务执行。
 
 ## 8. Electron 二进制与镜像
 

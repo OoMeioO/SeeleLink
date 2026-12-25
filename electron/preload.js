@@ -164,6 +164,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   updateCheck: () => ipcRenderer.invoke('update:check'),
   updateDownload: () => ipcRenderer.invoke('update:download'),
   updateInstall: () => ipcRenderer.invoke('update:install'),
+  updateUpgrade: () => ipcRenderer.invoke('update:upgrade'),
   updateGetConfig: () => ipcRenderer.invoke('update:getConfig'),
   updateSetConfig: (cfg) => ipcRenderer.invoke('update:setConfig', cfg),
   onUpdateStatus: (callback) => {

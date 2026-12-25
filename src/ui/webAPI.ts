@@ -221,6 +221,7 @@ interface WebAPI {
   updateCheck: () => Promise<UpdateState>;
   updateDownload: () => Promise<UpdateState>;
   updateInstall: () => Promise<UpdateState>;
+  updateUpgrade: () => Promise<UpdateState>;
   updateGetConfig: () => Promise<UpdateConfig>;
   updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
   onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;
@@ -1216,6 +1217,7 @@ class WebAPIClient {
   async updateCheck(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
   async updateDownload(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
   async updateInstall(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
+  async updateUpgrade(): Promise<UpdateState> { return this.unsupportedUpdateState(); }
   async updateGetConfig(): Promise<UpdateConfig> { return { autoCheck: false }; }
   async updateSetConfig(_cfg: Partial<UpdateConfig>): Promise<UpdateConfig> { return { autoCheck: false }; }
   onUpdateStatus(_callback: (state: UpdateState) => void): () => void { return () => {}; }

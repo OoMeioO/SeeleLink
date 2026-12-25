@@ -40,6 +40,7 @@
     "audit": "npm audit --audit-level=high --omit=dev",
     "sbom": "node scripts/generate-sbom.cjs",
     "test:updater": "node scripts/ensure-electron.cjs && electron tests/updater-integrity.cjs",
+    "test:ota": "node tests/electron/ota-upgrade.e2e.cjs",
     "electron:install": "node scripts/ensure-electron.cjs",
     "test:agent": "node scripts/run-agent-tests.cjs",
     "test:unit:electron": "node scripts/run-unit-in-electron.cjs"

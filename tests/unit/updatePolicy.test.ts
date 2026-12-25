@@ -142,3 +142,192 @@ describe('update-policy: helpers', () => {
     }
   });
 });
+
+describe('update-policy: manifest source config', () => {
+  it('uses default Gitee raw manifest (with GitHub fallback) in packaged builds', () => {
+    const cfg = policy.resolveUpdateConfig({}, true);
+    expect(cfg.manifestUrl).toBeNull();
+    expect(cfg.manifestUrlSource).toBe('default');
+    expect(cfg.manifestUrls[0]).toBe('https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json');
+    expect(cfg.manifestUrls.some((u: string) => u.includes('github.com'))).toBe(true);
+  });
+
+  it('ignores SEELELINK_UPDATE_MANIFEST_URL in packaged builds without opt-in', () => {
+    const cfg = policy.resolveUpdateConfig({ SEELELINK_UPDATE_MANIFEST_URL: 'https://evil.example/update.json' }, true);
+    expect(cfg.manifestUrl).toBeNull();
+    expect(cfg.ignoredOverrides).toContain('SEELELINK_UPDATE_MANIFEST_URL');
+    expect(cfg.manifestUrls[0]).toContain('gitee.com');
+  });
+
+  it('honours manifest URL override in dev / controlled env including loopback http', () => {
+    const dev = policy.resolveUpdateConfig({ SEELELINK_UPDATE_MANIFEST_URL: 'http://127.0.0.1:9099/update-manifest.json' }, false);
+    expect(dev.manifestUrl).toBe('http://127.0.0.1:9099/update-manifest.json');
+    expect(dev.manifestUrlSource).toBe('env');
+    const controlled = policy.resolveUpdateConfig({
+      SEELELINK_ALLOW_UPDATE_OVERRIDE: '1',
+      SEELELINK_UPDATE_MANIFEST_URL: 'https://updates.example/update-manifest.json',
+    }, true);
+    expect(controlled.manifestUrl).toBe('https://updates.example/update-manifest.json');
+  });
+
+  it('accepts explicit config manifest URL (https or private LAN http) and rejects public http', () => {
+    const httpsCfg = policy.resolveUpdateConfig({}, true, { manifestUrl: 'https://updates.example/manifest.json' });
+    expect(httpsCfg.manifestUrl).toBe('https://updates.example/manifest.json');
+    expect(httpsCfg.manifestUrlSource).toBe('config');
+    const lanHost = ['192', '168', '1', '20'].join('.');
+    const lanCfg = policy.resolveUpdateConfig({}, true, { manifestUrl: `http://${lanHost}:8080/seelelink/update-manifest.json` });
+    expect(lanCfg.manifestUrl).toBe(`http://${lanHost}:8080/seelelink/update-manifest.json`);
+    expect(() => policy.resolveUpdateConfig({}, true, { manifestUrl: 'http://updates.example/manifest.json' })).toThrow(/https/);
+    expect(() => policy.resolveUpdateConfig({}, true, { manifestUrl: 'https://user:pass@updates.example/m.json' })).toThrow(/用户名|密码/);
+  });
+
+  it('recognises private LAN hostnames', () => {
+    const ip = (...parts: string[]) => parts.join('.');
+    for (const h of ['127.0.0.1', 'localhost', ip('10', '0', '0', '5'), ip('172', '16', '4', '2'), ip('192', '168', '0', '9'), 'printer.local']) {
+      expect(policy.isPrivateHostname(h)).toBe(true);
+    }
+    for (const h of ['example.com', '8.8.8.8', ip('172', '32', '0', '1'), ip('192', '169', '1', '1')]) {
+      expect(policy.isPrivateHostname(h)).toBe(false);
+    }
+  });
+});
+
+describe('update-policy: manifest validation', () => {
+  const sha = 'b'.repeat(64);
+  const baseManifest = () => ({
+    schema: 1,
+    app: 'SeeleLink',
+    version: '0.2.0',
+    notes: '修复问题并改进体验',
+    publishedAt: '2026-12-25T00:00:00.000Z',
+    signing: {
+      bundleId: policy.PINNED_SIGNING.bundleId,
+      identityName: policy.PINNED_SIGNING.identityName,
+      authority: policy.PINNED_SIGNING.authority,
+      certificateSha1: policy.PINNED_SIGNING.certificateSha1.toUpperCase(),
+      designatedRequirement: policy.PINNED_SIGNING.designatedRequirement,
+    },
+    url: 'SeeleLink-0.2.0-mac-arm64-upgrade.zip',
+    sha256: sha,
+    size: 1234,
+    asarSha256: 'c'.repeat(64),
+  });
+
+  it('validates a manifest and resolves a relative asset URL', () => {
+    const out = policy.validateManifest(baseManifest(), {
+      manifestUrl: 'https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json',
+      platform: 'darwin',
+      arch: 'arm64',
+    });
+    expect(out.version).toBe('0.2.0');
+    expect(out.notes).toContain('修复');
+    expect(out.asset.url).toBe('https://gitee.com/OoMeioO/SeeleLink/raw/main/SeeleLink-0.2.0-mac-arm64-upgrade.zip');
+    expect(out.asset.sha256).toBe(sha);
+    expect(out.asset.size).toBe(1234);
+    expect(out.asset.asarSha256).toBe('c'.repeat(64));
+    expect(out.signing.certificateSha1).toBe(policy.PINNED_SIGNING.certificateSha1);
+  });
+
+  it('selects per-arch assets map and array', () => {
+    const m = baseManifest();
+    delete (m as any).url; delete (m as any).sha256; delete (m as any).size; delete (m as any).asarSha256;
+    (m as any).assets = {
+      'darwin-arm64': { url: 'https://updates.example/a.zip', sha256: sha, size: 10 },
+      'darwin-x64': { url: 'https://updates.example/x.zip', sha256: 'd'.repeat(64), size: 11 },
+    };
+    const arm = policy.validateManifest(m, { manifestUrl: 'https://updates.example/update-manifest.json', platform: 'darwin', arch: 'arm64' });
+    expect(arm.asset.url).toBe('https://updates.example/a.zip');
+    const x64 = policy.validateManifest(m, { manifestUrl: 'https://updates.example/update-manifest.json', platform: 'darwin', arch: 'x64' });
+    expect(x64.asset.url).toBe('https://updates.example/x.zip');
+    const arr = baseManifest();
+    delete (arr as any).url; delete (arr as any).sha256;
+    (arr as any).assets = [{ platform: 'darwin', arch: 'arm64', url: 'https://updates.example/arr.zip', sha256: sha }];
+    expect(policy.validateManifest(arr, { manifestUrl: 'https://updates.example/m.json', platform: 'darwin', arch: 'arm64' }).asset.url)
+      .toBe('https://updates.example/arr.zip');
+  });
+
+  it('rejects mismatched signing identity / cert / DR', () => {
+    const badCert = baseManifest(); badCert.signing.certificateSha1 = 'f'.repeat(40);
+    expect(() => policy.validateManifest(badCert, { manifestUrl: 'https://x.example/m.json' })).toThrow(/证书/);
+    const badAuthority = baseManifest(); badAuthority.signing.authority = 'Evil Signing';
+    expect(() => policy.validateManifest(badAuthority, { manifestUrl: 'https://x.example/m.json' })).toThrow(/签名身份/);
+    const badBundle = baseManifest(); badBundle.signing.bundleId = 'com.evil.app';
+    expect(() => policy.validateManifest(badBundle, { manifestUrl: 'https://x.example/m.json' })).toThrow(/应用标识/);
+    const badDr = baseManifest(); badDr.signing.designatedRequirement = 'identifier "com.evil.app"';
+    expect(() => policy.validateManifest(badDr, { manifestUrl: 'https://x.example/m.json' })).toThrow(/designated requirement/);
+    const noSigning = baseManifest(); delete (noSigning as any).signing;
+    expect(() => policy.validateManifest(noSigning, { manifestUrl: 'https://x.example/m.json' })).toThrow(/签名信息/);
+  });
+
+  it('rejects missing/invalid sha256, bad schema/app/version, and insecure public http asset', () => {
+    const noSha = baseManifest(); delete (noSha as any).sha256;
+    expect(() => policy.validateManifest(noSha, { manifestUrl: 'https://x.example/m.json' })).toThrow(/SHA-256/);
+    const badSha = baseManifest(); badSha.sha256 = 'xyz';
+    expect(() => policy.validateManifest(badSha, { manifestUrl: 'https://x.example/m.json' })).toThrow(/SHA-256/);
+    expect(() => policy.validateManifest({ ...baseManifest(), schema: 2 }, { manifestUrl: 'https://x.example/m.json' })).toThrow(/schema/);
+    expect(() => policy.validateManifest({ ...baseManifest(), app: 'Other' }, { manifestUrl: 'https://x.example/m.json' })).toThrow(/SeeleLink/);
+    expect(() => policy.validateManifest({ ...baseManifest(), version: 'latest' }, { manifestUrl: 'https://x.example/m.json' })).toThrow(/版本号/);
+    const httpAsset = baseManifest(); httpAsset.url = 'http://updates.example/a.zip';
+    expect(() => policy.validateManifest(httpAsset, { manifestUrl: 'https://x.example/m.json' })).toThrow(/https/);
+    const lanHost = ['192', '168', '1', '5'].join('.');
+    const lanAsset = baseManifest(); lanAsset.url = `http://${lanHost}/a.zip`;
+    expect(policy.validateManifest(lanAsset, {
+      manifestUrl: `http://${lanHost}/update-manifest.json`,
+      allowInsecureAssetHttp: true,
+    }).asset.url).toBe(`http://${lanHost}/a.zip`);
+  });
+
+  it('compares versions and detects downgrades', () => {
+    expect(policy.isNewerVersion('0.2.0', '0.1.0')).toBe(true);
+    expect(policy.isNewerVersion('v0.1.0', '0.1.0')).toBe(false);
+    expect(policy.isDowngradeVersion('0.1.0', '0.2.0')).toBe(true);
+    expect(policy.compareVersions('1.0.0', '1.0.0-beta.1')).toBe(1);
+    expect(policy.compareVersions('1.0.0-beta.1', '1.0.0')).toBe(-1);
+  });
+});
+
+describe('update-policy: codesign parsing and candidate identity', () => {
+  const validInfo = {
+    identifier: policy.PINNED_SIGNING.bundleId,
+    signature: 'cms',
+    authority: policy.PINNED_SIGNING.authority,
+    designatedRequirement: policy.PINNED_SIGNING.designatedRequirement,
+    version: '0.2.0',
+    asarSha256: 'e'.repeat(64),
+  };
+
+  it('parses codesign -dv output and designated requirement', () => {
+    const dv = policy.parseCodesignDv('Identifier=com.seelelink.app\nFormat=app bundle\nSignature=cms\nAuthority=SeeleLink Local Signing\nTeamIdentifier=not set\n');
+    expect(dv.Identifier).toBe('com.seelelink.app');
+    expect(dv.Authority).toBe('SeeleLink Local Signing');
+    expect(policy.parseDesignatedRequirement('# designated => identifier "com.seelelink.app" and certificate leaf = H"1a6a"\n'))
+      .toBe('identifier "com.seelelink.app" and certificate leaf = H"1a6a"');
+  });
+
+  it('accepts a candidate matching pinned identity/version/asar', () => {
+    const out = policy.validateCandidateIdentity(validInfo, {
+      expectedVersion: '0.2.0',
+      expectedAsarSha256: 'e'.repeat(64),
+    });
+    expect(out.authority).toBe(policy.PINNED_SIGNING.authority);
+  });
+
+  it('rejects ad-hoc, wrong authority/DR, version mismatch and asar mismatch', () => {
+    expect(() => policy.validateCandidateIdentity({ ...validInfo, signature: 'adhoc' })).toThrow(/ad-hoc/);
+    expect(() => policy.validateCandidateIdentity({ ...validInfo, authority: 'Other' })).toThrow(/签名证书/);
+    expect(() => policy.validateCandidateIdentity({ ...validInfo, designatedRequirement: 'cdhash H"abc"' })).toThrow(/designated requirement/);
+    expect(() => policy.validateCandidateIdentity({ ...validInfo, identifier: 'com.evil.app' })).toThrow(/应用标识/);
+    expect(() => policy.validateCandidateIdentity(validInfo, { expectedVersion: '0.3.0' })).toThrow(/版本/);
+    expect(() => policy.validateCandidateIdentity(validInfo, { expectedAsarSha256: '0'.repeat(64) })).toThrow(/app\.asar/);
+  });
+
+  it('allows ad-hoc migration once but rejects other identity changes', () => {
+    const oldAdhoc = { signature: 'adhoc', designatedRequirement: 'cdhash H"abc"' };
+    expect(policy.validateUpgradeIdentity(oldAdhoc, validInfo)).toEqual({ identityChanged: true, migratedFromAdhoc: true });
+    expect(policy.validateUpgradeIdentity(validInfo, validInfo)).toEqual({ identityChanged: false, migratedFromAdhoc: false });
+    expect(() => policy.validateUpgradeIdentity(
+      { signature: 'cms', designatedRequirement: 'identifier "com.seelelink.app" and certificate leaf = H"ffff"' },
+      validInfo,
+    )).toThrow(/签名身份不一致/);
+  });
+});

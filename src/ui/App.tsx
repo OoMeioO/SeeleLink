@@ -4068,6 +4068,8 @@ function UpdateSettings() {
   const isDesktop = typeof navigator !== 'undefined' && /electron/i.test(navigator.userAgent);
   const [state, setState] = React.useState<UpdateState | null>(null);
   const [autoCheck, setAutoCheck] = React.useState(true);
+  const [manifestUrl, setManifestUrl] = React.useState('');
+  const [manifestMsg, setManifestMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   React.useEffect(() => {
@@ -4081,7 +4083,10 @@ function UpdateSettings() {
         ]);
         if (cancelled) return;
         if (s) setState(s);
-        if (c) setAutoCheck(!!c.autoCheck);
+        if (c) {
+          setAutoCheck(!!c.autoCheck);
+          setManifestUrl(c.manifestUrl || '');
+        }
       } catch (e) { /* 主进程未就绪时忽略 */ }
     })();
     const off = window.electronAPI?.onUpdateStatus?.((s) => setState(s));
@@ -4094,8 +4099,10 @@ function UpdateSettings() {
     try {
       const next = await fn();
       if (next) setState(next);
-    } catch (e) { /* 状态里会带 error */ }
-    finally { setBusy(false); }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e || '更新操作失败');
+      setState((prev) => prev ? { ...prev, status: 'error', error: msg } : prev);
+    } finally { setBusy(false); }
   };
 
   const toggleAuto = async () => {
@@ -4104,22 +4111,44 @@ function UpdateSettings() {
     try { await window.electronAPI?.updateSetConfig?.({ autoCheck: next }); } catch (e) { /* ignore */ }
   };
 
+  const saveManifestUrl = async () => {
+    setManifestMsg(null);
+    try {
+      const res = await window.electronAPI?.updateSetConfig?.({ manifestUrl: manifestUrl.trim() });
+      if (res?.error) {
+        setManifestMsg({ ok: false, text: res.error });
+        return;
+      }
+      setManifestUrl(res?.manifestUrl || '');
+      setManifestMsg({ ok: true, text: res?.manifestUrl ? '已保存自定义更新源' : '已恢复默认更新源' });
+    } catch (e) {
+      setManifestMsg({ ok: false, text: e instanceof Error ? e.message : '保存失败' });
+    }
+  };
+
   const status = state?.status || 'idle';
   const pct = state?.progress || 0;
   const canInstall = status === 'downloaded';
-  const statusColor = status === 'error' ? colors.error : (status === 'available' || status === 'downloaded') ? colors.success : colors.textSecondary;
+  const inProgress = ['checking', 'downloading', 'verifying', 'installing', 'restarting'].includes(status);
+  const statusColor = status === 'error' ? colors.error : (status === 'available' || status === 'downloaded' || status === 'restarting') ? colors.success : colors.textSecondary;
   const statusText = (() => {
     switch (status) {
       case 'dev': return '开发模式不检查更新';
-      case 'checking': return '正在检查…';
+      case 'checking': return '正在检查更新…';
       case 'available': return `发现新版本 v${state?.latestVersion || ''}`;
       case 'not-available': return '已是最新版本';
-      case 'downloading': return `下载中 ${pct}%`;
+      case 'downloading': return `正在下载 v${state?.latestVersion || ''}… ${pct}%`;
+      case 'verifying': return '正在校验更新包（SHA-256 / 签名）…';
+      case 'installing': return '正在解压并替换应用（失败自动回滚）…';
+      case 'restarting': return `已安装 v${state?.installedVersion || state?.latestVersion || ''}，正在重启到新版本…`;
       case 'downloaded': return state?.canAutoInstall ? '下载完成，可以安装' : '安装包已下载';
       case 'error': return `更新失败：${state?.error || ''}`;
       default: return state?.checkedAt ? '尚未发现更新' : '尚未检查';
     }
   })();
+  const assetSizeText = state?.asset?.size ? `${(state.asset.size / 1024 / 1024).toFixed(1)} MB` : '';
+  const signing = state?.signing;
+  const showVersionInfo = !!state?.latestVersion && ['available', 'not-available', 'downloaded', 'downloading', 'verifying', 'installing', 'restarting', 'error'].includes(status);
 
   const btn = (primary?: boolean) => ({
     padding: '4px 14px', fontSize: 11, borderRadius: 4,
@@ -4138,11 +4167,11 @@ function UpdateSettings() {
           <div style={{ fontSize: 13, fontWeight: 500, color: colors.text }}>软件更新</div>
           <div style={{ fontSize: 11, color: colors.textTertiary, marginTop: 2 }}>
             {isDesktop
-              ? '从 GitHub Releases 检查新版本：Windows 静默原地升级，macOS 通过 pkg 安装器替换应用'
+              ? '应用内在线升级：检查更新清单 → 下载并校验 SHA-256/签名 → 原子替换应用 → 自动重启（保留密码与钥匙串）'
               : '仅桌面客户端支持在线更新'}
           </div>
         </div>
-        <span style={{ marginLeft: 'auto', fontSize: 11, color: colors.textSecondary }}>
+        <span data-testid="update-current-version" style={{ marginLeft: 'auto', fontSize: 11, color: colors.textSecondary }}>
           当前 v{state?.currentVersion || '—'}
         </span>
       </div>
@@ -4150,16 +4179,16 @@ function UpdateSettings() {
         {isDesktop ? (
           <>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" style={btn()} disabled={busy || status === 'checking'}
+              <button type="button" style={btn()} disabled={busy || inProgress}
                 data-testid="update-check"
                 onClick={() => apply(window.electronAPI?.updateCheck)}>
                 {status === 'checking' ? '检查中…' : '检查更新'}
               </button>
               {status === 'available' && (
                 <button type="button" style={btn(true)} disabled={busy}
-                  data-testid="update-download"
-                  onClick={() => apply(window.electronAPI?.updateDownload)}>
-                  下载 v{state?.latestVersion}
+                  data-testid="update-upgrade"
+                  onClick={() => apply(window.electronAPI?.updateUpgrade)}>
+                  立即升级 v{state?.latestVersion}
                 </button>
               )}
               {canInstall && (
@@ -4169,18 +4198,50 @@ function UpdateSettings() {
                   {state?.canAutoInstall ? '安装并重启' : '打开安装包'}
                 </button>
               )}
-              <span style={{ fontSize: 11, color: statusColor }}>{statusText}</span>
+              <span data-testid="update-status" style={{ fontSize: 11, color: statusColor }}>{statusText}</span>
             </div>
-            {status === 'downloading' && (
-              <div style={{ height: 4, borderRadius: 2, background: colors.bgTertiary, overflow: 'hidden' }}>
-                <div style={{ width: `${pct}%`, height: '100%', background: colors.primary, transition: 'width 0.2s' }} />
+            {inProgress && status !== 'checking' && (
+              <div data-testid="update-progress" style={{ height: 4, borderRadius: 2, background: colors.bgTertiary, overflow: 'hidden' }}>
+                <div style={{ width: `${status === 'downloading' ? pct : 100}%`, height: '100%', background: colors.primary, transition: 'width 0.2s' }} />
               </div>
             )}
-            {state?.installMode === 'installer' && status === 'downloaded' && (
-              <div style={{ fontSize: 11, color: colors.textTertiary }}>
-                安装器会替换 /Applications/SeeleLink.app；安装完成后 Dock/启动台图标自动指向新版本。
+            {showVersionInfo && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 10px', borderRadius: 6, background: colors.bg, border: `1px solid ${colors.border}` }}>
+                <div data-testid="update-latest-version" style={{ fontSize: 11, color: colors.text, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                  <span>当前 v{state?.currentVersion || '—'}</span>
+                  <span>最新 v{state?.latestVersion || '—'}</span>
+                  {assetSizeText && <span>安装包 {assetSizeText}</span>}
+                </div>
+                {state?.notes && (
+                  <div data-testid="update-notes" style={{ fontSize: 11, color: colors.textSecondary, whiteSpace: 'pre-wrap', lineHeight: 1.5 }}>
+                    {state.notes}
+                  </div>
+                )}
+                {signing && (
+                  <div data-testid="update-signing-info" style={{ fontSize: 10, color: colors.textTertiary, wordBreak: 'break-all' }}>
+                    签名校验：{signing.authority || signing.identityName || '固定签名身份'} · 证书 SHA-1 {signing.certificateSha1 || '—'}
+                  </div>
+                )}
               </div>
             )}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 11, color: colors.textSecondary, minWidth: 72 }}>更新源</span>
+              <input
+                type="text"
+                data-testid="update-manifest-url"
+                value={manifestUrl}
+                onChange={(e) => { setManifestUrl(e.target.value); setManifestMsg(null); }}
+                placeholder="留空使用默认更新清单（Gitee raw main / GitHub Release）"
+                style={{ flex: 1, minWidth: 180, padding: '4px 8px', fontSize: 11, borderRadius: 4, border: `1px solid ${colors.border}`, background: colors.bg, color: colors.text }}
+              />
+              <button type="button" data-testid="update-manifest-url-save" style={btn()} onClick={saveManifestUrl}>保存</button>
+              {manifestMsg && (
+                <span data-testid="update-manifest-url-msg" style={{ fontSize: 10, color: manifestMsg.ok ? colors.success : colors.error }}>{manifestMsg.text}</span>
+              )}
+            </div>
+            <div style={{ fontSize: 10, color: colors.textTertiary }}>
+              默认读取 Gitee 仓库 main 分支的 update-manifest.json；也可填入内网/本地静态目录的清单地址（https，或回环/内网 http）。升级包会同时校验清单 SHA-256 与固定代码签名身份。
+            </div>
             <button type="button" data-testid="update-auto-check" onClick={toggleAuto}
               style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%', padding: '4px 0', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
               <span style={{ width: 32, height: 18, borderRadius: 9, position: 'relative', flexShrink: 0, backgroundColor: autoCheck ? colors.primary : colors.bgTertiary, transition: 'all 0.15s' }}>

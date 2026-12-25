@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "app": "SeeleLink",
+  "version": "0.1.0",
+  "notes": "SeeleLink 0.1.0：应用内在线升级（OTA）— 设置页检查更新/立即升级，下载校验 SHA-256 与固定签名后原子替换并自动重启，保留密码与钥匙串。",
+  "publishedAt": "2026-12-25T07:52:01.489Z",
+  "signing": {
+    "bundleId": "com.seelelink.app",
+    "identityName": "SeeleLink Local Signing",
+    "authority": "SeeleLink Local Signing",
+    "certificateSha1": "1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e",
+    "designatedRequirement": "identifier \"com.seelelink.app\" and certificate leaf = H\"1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e\""
+  },
+  "url": "https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+  "sha256": "f5d02ee64e3bea2f068992de3ed37c839f3fc873ae8be3391eb3e61ff15001c5",
+  "size": 135453560,
+  "asarSha256": "1a717c31afe84130de4b76e7328cdabd85fc7ca26efc2b6b2a9911927d579fe5",
+  "assets": {
+    "darwin-arm64": {
+      "name": "SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+      "url": "https://gitee.com/OoMeioO/SeeleLink/releases/download/v0.1.0/SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+      "sha256": "f5d02ee64e3bea2f068992de3ed37c839f3fc873ae8be3391eb3e61ff15001c5",
+      "size": 135453560,
+      "asarSha256": "1a717c31afe84130de4b76e7328cdabd85fc7ca26efc2b6b2a9911927d579fe5"
+    }
+  }
+}

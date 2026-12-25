@@ -288,6 +288,7 @@ export interface ElectronAPI {
   updateCheck: () => Promise<UpdateState>;
   updateDownload: () => Promise<UpdateState>;
   updateInstall: () => Promise<UpdateState>;
+  updateUpgrade: () => Promise<UpdateState>;
   updateGetConfig: () => Promise<UpdateConfig>;
   updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
   onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;

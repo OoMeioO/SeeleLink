@@ -5,6 +5,7 @@
 #   SeeleLink-<version>-mac-<arch>-upgrade.zip
 #   SeeleLink-<version>-mac-<arch>-upgrade.zip.sha256
 #   SeeleLink-<version>-mac-<arch>-upgrade.zip.meta.json
+#   update-manifest.json   (in-app OTA manifest: version/notes/signing/asset)
 #
 # The app is signed with the stable local identity created by
 # scripts/macos-signing-setup.sh, so its designated requirement (and thus the
@@ -20,6 +21,9 @@ OUT_DIR="release"
 SKIP_BUILD=0
 IDENTITY="${SEELELINK_SIGNING_CN:-SeeleLink Local Signing}"
 KEYCHAIN="${SEELELINK_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
+VERSION_OVERRIDE="${SEELELINK_BUILD_VERSION:-}"
+NOTES="${SEELELINK_RELEASE_NOTES:-}"
+ASSET_BASE_URL=""
 
 usage() {
   cat <<EOF
@@ -34,6 +38,9 @@ Options:
   --skip-build          Skip "npm run build" (use existing dist-electron)
   --identity <CN>       Signing identity common name (default: $IDENTITY)
   --keychain <path>     Signing keychain (default: $KEYCHAIN)
+  --version <x.y.z>     Override app version (writes extraMetadata + Info.plist)
+  --notes <text>        Release notes written into update-manifest.json
+  --asset-base-url <u>  Prefix for the manifest asset URL (default: relative zip name)
   -h, --help            Show this help
 EOF
 }
@@ -47,6 +54,9 @@ while [ $# -gt 0 ]; do
     --skip-build) SKIP_BUILD=1; shift ;;
     --identity) [ $# -ge 2 ] || die "--identity requires a value"; IDENTITY="$2"; shift 2 ;;
     --keychain) [ $# -ge 2 ] || die "--keychain requires a value"; KEYCHAIN="$2"; shift 2 ;;
+    --version) [ $# -ge 2 ] || die "--version requires a value"; VERSION_OVERRIDE="$2"; shift 2 ;;
+    --notes) [ $# -ge 2 ] || die "--notes requires a value"; NOTES="$2"; shift 2 ;;
+    --asset-base-url) [ $# -ge 2 ] || die "--asset-base-url requires a value"; ASSET_BASE_URL="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
@@ -70,11 +80,16 @@ export CSC_IDENTITY_AUTO_DISCOVERY=false
 # Build unsigned (identity=null); scripts/macos-sign-app.cjs performs the
 # inside-out signing with our stable identity (electron-builder's own signing
 # path requires a trusted identity, which we intentionally do not install).
+EXTRA_META_ARGS=()
+if [ -n "$VERSION_OVERRIDE" ]; then
+  EXTRA_META_ARGS+=(-c.extraMetadata.version="$VERSION_OVERRIDE")
+fi
 ./node_modules/.bin/electron-builder --mac --"$ARCH" --dir \
   -c.mac.identity=null \
   -c.mac.notarize=false \
   -c.directories.output="$OUT_DIR" \
-  -c.electronDist="$ROOT/node_modules/electron/dist"
+  -c.electronDist="$ROOT/node_modules/electron/dist" \
+  "${EXTRA_META_ARGS[@]}"
 
 APP=""
 for candidate in "$OUT_DIR/mac-$ARCH/SeeleLink.app" "$OUT_DIR/mac/SeeleLink.app" "$OUT_DIR/mac-x64/SeeleLink.app"; do
@@ -99,9 +114,11 @@ if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then GIT_DIRTY="true"
 
 ZIP_NAME="SeeleLink-${VERSION}-mac-${ARCH}-upgrade.zip"
 ZIP="$OUT_DIR/$ZIP_NAME"
-rm -f "$ZIP" "$ZIP.sha256" "$ZIP.meta.json"
+MANIFEST="$OUT_DIR/update-manifest.json"
+rm -f "$ZIP" "$ZIP.sha256" "$ZIP.meta.json" "$MANIFEST"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 ZIP_SHA="$(shasum -a 256 "$ZIP" | awk '{print $1}')"
+ZIP_SIZE="$(stat -f%z "$ZIP")"
 printf '%s  %s\n' "$ZIP_SHA" "$ZIP_NAME" > "$ZIP.sha256"
 
 node -e '
@@ -119,6 +136,7 @@ const meta = {
   asarSha256: process.argv[6],
   zip: process.argv[7],
   zipSha256: process.argv[8],
+  zipSize: Number(process.argv[10]),
   signing: {
     identityName: sign.identityName,
     identitySha1: sign.identitySha1,
@@ -129,12 +147,54 @@ const meta = {
   },
 };
 fs.writeFileSync(process.argv[9], JSON.stringify(meta, null, 2) + "\n");
-' "$SIGN_JSON" "$VERSION" "$ARCH" "$COMMIT" "$GIT_DIRTY" "$ASAR_SHA" "$ZIP_NAME" "$ZIP_SHA" "$ZIP.meta.json"
+' "$SIGN_JSON" "$VERSION" "$ARCH" "$COMMIT" "$GIT_DIRTY" "$ASAR_SHA" "$ZIP_NAME" "$ZIP_SHA" "$ZIP.meta.json" "$ZIP_SIZE"
+
+if [ -n "$ASSET_BASE_URL" ]; then
+  ASSET_URL="${ASSET_BASE_URL%/}/$ZIP_NAME"
+else
+  ASSET_URL="$ZIP_NAME"
+fi
+
+node -e '
+const fs = require("fs");
+const sign = JSON.parse(process.argv[1]);
+const [version, arch, commit, notes, zipName, zipSha, zipSize, asarSha, assetUrl] = process.argv.slice(2);
+const manifest = {
+  schema: 1,
+  app: "SeeleLink",
+  version,
+  notes: notes || `SeeleLink ${version} (${commit})`,
+  publishedAt: new Date().toISOString(),
+  signing: {
+    bundleId: sign.identifier,
+    identityName: sign.identityName,
+    authority: sign.authority,
+    certificateSha1: String(sign.identitySha1 || "").toLowerCase(),
+    designatedRequirement: sign.designatedRequirement,
+  },
+  // Single-arch convenience fields + per-arch assets map (merge assets for multi-arch).
+  url: assetUrl,
+  sha256: zipSha,
+  size: Number(zipSize),
+  asarSha256: asarSha,
+  assets: {
+    [`darwin-${arch}`]: {
+      name: zipName,
+      url: assetUrl,
+      sha256: zipSha,
+      size: Number(zipSize),
+      asarSha256: asarSha,
+    },
+  },
+};
+fs.writeFileSync(process.argv[11], JSON.stringify(manifest, null, 2) + "\n");
+' "$SIGN_JSON" "$VERSION" "$ARCH" "$COMMIT" "$NOTES" "$ZIP_NAME" "$ZIP_SHA" "$ZIP_SIZE" "$ASAR_SHA" "$ASSET_URL" "$MANIFEST"
 
 echo "upgrade_zip=$ZIP"
 echo "upgrade_zip_sha256=$ZIP_SHA"
 echo "upgrade_zip_sha256_file=$ZIP.sha256"
 echo "upgrade_meta=$ZIP.meta.json"
+echo "update_manifest=$MANIFEST"
 echo "asar_sha256=$ASAR_SHA"
 echo "version=$VERSION"
 echo "arch=$ARCH"

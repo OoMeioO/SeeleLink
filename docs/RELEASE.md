@@ -187,15 +187,47 @@ npm run mac:upgrade -- release/SeeleLink-<version>-mac-<arch>-upgrade.zip
 - **旧 `safe:v1:` 密文**：只要本机登录钥匙串条目 `seelelink Safe Storage` 还在，授权一次后旧密文仍可解密（密钥未变，只是 ACL 增加新应用的 designated requirement）。如果钥匙串条目被删除，或 `config.yaml` 来自其它机器/用户，则旧密文不可恢复，只能重新输入密码（应用会标记 `passwordUnavailable` 并提示重新输入）。旧 Windows 的 legacy machine-AES 密文换机后同样不可恢复。
 - **升级后新保存的密码**：使用固定证书签名后写入的 `safe:v1:` 密文，后续用同一证书升级均可继续解密，不会再要求重输。
 
-> 应用内「软件更新」检查 GitHub Release 时仍按 `.pkg` 安装器流程；本地/受控环境的构建与升级统一走上面的 `mac:build:upgrade` + `mac:upgrade` zip 原地升级流程。
+### 应用内 OTA 升级（点「立即升级」自动完成）
+
+macOS 桌面版的应用内「设置 → 关于与更新 → 软件更新」现在直接走 OTA 流程：点「检查更新」→ 显示当前版本、最新版本、更新说明、安装包大小与签名信息 → 点「立即升级」后自动下载、校验 SHA-256 与固定代码签名、解压到 `/Applications` 同卷暂存目录、原子替换 `SeeleLink.app`（保留旧版备份，失败自动回滚）、自动重启到新版本。全程不修改 `~/.seelelink` 与钥匙串条目，密码/Token 继续可解密。
+
+- **更新清单**：`update-manifest.json`（JSON）包含：
+  ```json
+  {
+    "schema": 1,
+    "app": "SeeleLink",
+    "version": "0.1.0",
+    "notes": "更新说明",
+    "publishedAt": "2026-12-25T00:00:00.000Z",
+    "signing": {
+      "bundleId": "com.seelelink.app",
+      "identityName": "SeeleLink Local Signing",
+      "authority": "SeeleLink Local Signing",
+      "certificateSha1": "1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e",
+      "designatedRequirement": "identifier \"com.seelelink.app\" and certificate leaf = H\"1a6a9395183e9b97c3f86b07b73fd3a0b730ee2e\""
+    },
+    "url": "SeeleLink-0.1.0-mac-arm64-upgrade.zip",
+    "sha256": "<zip sha256>",
+    "size": 123456,
+    "asarSha256": "<app.asar sha256>",
+    "assets": {
+      "darwin-arm64": { "name": "...", "url": "...", "sha256": "...", "size": 123456, "asarSha256": "..." }
+    }
+  }
+  ```
+  `assets` 按 `darwin-<arch>` 选择当前架构；也兼容顶层 `url`/`sha256` 单包写法。`npm run mac:build:upgrade` 会自动在输出目录生成 `update-manifest.json`。
+- **更新源**：默认读取 Gitee 仓库 `main` 分支的 `update-manifest.json`（`https://gitee.com/OoMeioO/SeeleLink/raw/main/update-manifest.json`），GitHub Release 清单作为回退；也可在设置页「更新源」填入自定义 URL（https，或本机回环/内网静态目录 http），或开发/受控环境用 `SEELELINK_UPDATE_MANIFEST_URL` + `SEELELINK_ALLOW_UPDATE_OVERRIDE=1` 覆盖。
+- **安全校验**：清单的 `signing` 必须匹配内置固定签名身份（bundle id + 证书 SHA-1 + authority + DR）；下载后校验大小与 SHA-256；解压后校验 `codesign --verify --deep --strict`、Identifier、非 ad-hoc、Authority、DR、Info.plist 版本与清单一致、可选 app.asar SHA-256 一致；版本低于当前版本直接拒绝降级。任一失败都会给出中文错误提示并保留旧版。
+- **发布一次更新**：提升 `package.json` 版本号 → `npm run mac:build:upgrade -- --notes "更新说明" --asset-base-url https://gitee.com/OoMeioO/SeeleLink/releases/download/v<version>`（或把 zip 与 manifest 放到内网静态目录）→ 把 `release/SeeleLink-<version>-mac-<arch>-upgrade.zip` 上传到 Release / 静态目录 → 把生成的 `update-manifest.json` 提交到 `main`（或放到自定义更新源）。当前仓库根目录的 `update-manifest.json` 为 0.1.0 示例清单。
+- **验证**：单测 `tests/unit/updatePolicy.test.ts`；Electron 动态校验 `npm run test:updater`（`tests/updater-integrity.cjs`）；应用内 OTA 端到端 `tests/electron/ota-upgrade.e2e.cjs`（旧版 App 内点击升级 → 新版自动重启 → 隔离钥匙串假密码仍可解密，需先用 `macos-build-upgrade.sh` 构建 0.1.0 与 0.1.1 两个测试包，详见脚本头注释）。
 
 ## 更新机制
 
 - **Windows**：`electron-updater` 读取 Release 里的 `latest.yml`（含 NSIS 包 sha512），后台下载
   安装包，用户点「安装并重启」后静默覆盖原安装目录。签名后首次安装不再触发 SmartScreen。
-- **macOS**：应用通过 GitHub Releases API 检查版本，要求安装包资产带有效 `sha256:<64hex>` digest，
-  下载后校验大小与 sha256，安装前再次校验文件哈希，然后打开系统安装器；安装器把
-  `/Applications/SeeleLink.app` 替换为新版本。缺少 digest 或校验不匹配会直接拒绝。
+- **macOS**：应用读取 `update-manifest.json` 检查版本，要求清单带固定签名信息与 `sha256`，
+  应用内下载 zip、校验 SHA-256/代码签名后原子替换 `/Applications/SeeleLink.app` 并自动重启；
+  缺少校验或签名不符会直接拒绝并保留旧版（详见上文「应用内 OTA 升级」）。
 - **Linux**：仅检查版本并提供 Release 页链接。
 
 自动检查：应用启动 15 秒后一次，之后每 6 小时一次；可在 Settings → 软件更新里
@@ -208,6 +240,7 @@ npm run mac:upgrade -- release/SeeleLink-<version>-mac-<arch>-upgrade.zip
 - `SEELELINK_GITHUB_REPO=owner/repo`
 - `SEELELINK_UPDATE_API=https://...`（仅 https；http 只允许 localhost/127.0.0.1/::1 mock）
 - `SEELELINK_UPDATE_BASE=https://...`（Windows `latest.yml` feed）
+- `SEELELINK_UPDATE_MANIFEST_URL=https://...`（macOS OTA 清单；http 仅允许回环/内网）
 - `SEELELINK_FORCE_UPDATE=1`（仅未打包开发运行生效）
 
 受控测试环境确实需要覆盖时，必须显式设置 `SEELELINK_ALLOW_UPDATE_OVERRIDE=1`；本地 mock 联调

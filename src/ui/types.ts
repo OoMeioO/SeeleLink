@@ -525,24 +525,53 @@ export interface StartupConfig {
 }
 
 /** Software update state pushed from the main process. */
+export interface UpdateSigningInfo {
+  bundleId?: string;
+  identityName?: string;
+  authority?: string;
+  certificateSha1?: string;
+  designatedRequirement?: string;
+}
+export interface UpdateAssetInfo {
+  name: string;
+  sha256: string;
+  size: number | null;
+  asarSha256?: string | null;
+}
 export interface UpdateState {
   supported: boolean;
   platform: string;
   canAutoInstall: boolean;
-  installMode: 'silent' | 'installer';
+  installMode: 'silent' | 'ota' | 'link' | 'installer';
   currentVersion: string;
   latestVersion: string | null;
-  status: 'idle' | 'dev' | 'checking' | 'available' | 'not-available' | 'downloading' | 'downloaded' | 'error';
+  status: 'idle' | 'dev' | 'checking' | 'available' | 'not-available' | 'downloading' | 'verifying' | 'installing' | 'restarting' | 'downloaded' | 'error';
+  stage?: string;
   progress: number;
   releaseUrl: string | null;
   notes: string;
   error: string | null;
   checkedAt: number | null;
   repo: string;
+  manifestUrl?: string | null;
+  manifestSource?: string;
+  signing?: UpdateSigningInfo | null;
+  asset?: UpdateAssetInfo | null;
+  installedVersion?: string | null;
+  backupPath?: string | null;
+  preserved?: {
+    configHashBefore?: string | null;
+    configHashAfter?: string | null;
+    configUnchanged: boolean;
+    keychainPresentBefore: boolean;
+    keychainPresentAfter: boolean;
+  } | null;
 }
 
 export interface UpdateConfig {
   autoCheck: boolean;
+  manifestUrl?: string;
+  error?: string | null;
 }
 
 /** 平台能力描述（由后端适配器提供，前端据此做 UI 决策） */
@@ -648,6 +677,7 @@ export interface WindowAPI {
   updateCheck: () => Promise<UpdateState>;
   updateDownload: () => Promise<UpdateState>;
   updateInstall: () => Promise<UpdateState>;
+  updateUpgrade: () => Promise<UpdateState>;
   updateGetConfig: () => Promise<UpdateConfig>;
   updateSetConfig: (cfg: Partial<UpdateConfig>) => Promise<UpdateConfig>;
   onUpdateStatus: (callback: (state: UpdateState) => void) => () => void;

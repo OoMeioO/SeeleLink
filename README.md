@@ -56,12 +56,13 @@ npm run dist:win        # Windows 安装包（NSIS exe）
 npm run dist:mac        # macOS 安装包（pkg + dmg）
 npm run mac:signing:setup  # macOS 一次性创建本地固定代码签名身份（私钥仅存登录钥匙串）
 npm run mac:keychain:fix   # macOS 一次性给钥匙串条目加入 req:<designated requirement> 分区（需在终端交互输入登录钥匙串密码）
-npm run mac:build:upgrade  # macOS 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json）
-npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # 原地升级 /Applications/SeeleLink.app，保留 ~/.seelelink 与钥匙串
+npm run mac:build:upgrade  # macOS 构建固定签名升级包（release/*-upgrade.zip + .sha256 + .meta.json + update-manifest.json）
+npm run mac:upgrade -- release/SeeleLink-<version>-mac-arm64-upgrade.zip  # 命令行原地升级 /Applications/SeeleLink.app，保留 ~/.seelelink 与钥匙串
+# 应用内 OTA：设置 → 关于与更新 → 软件更新 → 检查更新 / 立即升级（下载校验 → 原子替换 → 自动重启）
 ```
 
 > 发布流程、签名/公证、自动更新与图标说明见 [docs/RELEASE.md](docs/RELEASE.md)；依赖治理/CI/SBOM 见 [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md)；macOS 安装、权限（屏幕录制/辅助功能）、Gatekeeper 与构建说明见 [docs/macos.md](docs/macos.md)。
-> macOS 本地更新请走「升级包 + 原地升级」流程（固定签名身份，升级不再丢密码），详见 [docs/RELEASE.md](docs/RELEASE.md#macos-升级式更新固定签名身份不丢密码)。
+> macOS 本地更新支持应用内 OTA（设置 → 关于与更新 → 立即升级）与命令行升级包两种方式，固定签名身份 + 清单 SHA-256/签名校验，升级不再丢密码，详见 [docs/RELEASE.md](docs/RELEASE.md#macos-升级式更新固定签名身份不丢密码)。
 >
 > 截图黑屏？用 `npm run electron:dev -- --debug-gpu` 禁用硬件加速，或在 Settings 配置截图模式（auto / foreground / gdi）。
 

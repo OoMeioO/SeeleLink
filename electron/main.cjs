@@ -35,6 +35,7 @@ const {
   sanitizeDeviceId, sanitizeCoordinate, isValidSerialPort,
 } = require('./utils.cjs');
 const { createUpdater } = require('./updater.cjs');
+const updatePolicy = require('./update-policy.cjs');
 const { logMcpToolCall, redactText, formatLogArgs } = require('./log-redact.cjs');
 const { ensurePrivateDir, writePrivateFile, appendPrivateFile, hardenFile, hardenTree } = require('./secure-fs.cjs');
 const { createSecretStore, createElectronSafeStorageBackend } = require('./secret-store.cjs');
@@ -9821,6 +9822,7 @@ async function handleControlCommand(req, context = {}) {
 // ============================================================
 app.whenReady().then(() => {
   log('App ready');
+  log(`SeeleLink version ${app.getVersion()} (packaged=${app.isPackaged}, arch=${process.arch})`);
 
   // A-03: migrate legacy secrets to OS keychain + tighten permissions first.
   migrateSecretsAtStartup();
@@ -9852,6 +9854,7 @@ app.whenReady().then(() => {
     log,
     getWindow: () => mainWindow,
     onBeforeInstall: () => { quitting = true; },
+    getManifestUrl: () => appConfig.update?.manifestUrl || '',
   });
   updater.registerIpc();
 
@@ -10868,20 +10871,42 @@ ipcMain.handle('app:getInfo', async () => {
   };
 });
 
-// ── 更新设置(自动检查开关)────────────────────────────────────────────
+// ── 更新设置(自动检查开关 + 自定义更新源)──────────────────────────────
 ipcMain.handle('update:getConfig', async () => ({
   autoCheck: appConfig.update?.autoCheck !== false,
+  manifestUrl: appConfig.update?.manifestUrl || '',
 }));
 
 ipcMain.handle('update:setConfig', async (_event, patch) => {
-  const next = { ...(appConfig.update || {}), ...(patch && typeof patch === 'object' ? patch : {}) };
+  const src = patch && typeof patch === 'object' ? patch : {};
+  const next = { ...(appConfig.update || {}) };
+  if (Object.prototype.hasOwnProperty.call(src, 'autoCheck')) {
+    next.autoCheck = src.autoCheck !== false;
+  }
+  if (Object.prototype.hasOwnProperty.call(src, 'manifestUrl')) {
+    const raw = typeof src.manifestUrl === 'string' ? src.manifestUrl.trim() : '';
+    if (!raw) {
+      delete next.manifestUrl;
+    } else {
+      try {
+        next.manifestUrl = updatePolicy.normalizeManifestUrl(raw, '自定义更新源地址', { allowInsecurePrivate: true });
+      } catch (err) {
+        return {
+          autoCheck: appConfig.update?.autoCheck !== false,
+          manifestUrl: appConfig.update?.manifestUrl || '',
+          error: err && err.message ? err.message : '更新源地址无效',
+        };
+      }
+    }
+  }
   appConfig.update = next;
   saveConfig(appConfig);
   if (updater) {
     updater.stopAutoCheck();
+    if (typeof updater.reloadConfig === 'function') updater.reloadConfig();
     if (next.autoCheck !== false) updater.startAutoCheck({ autoCheck: true });
   }
-  return { autoCheck: next.autoCheck !== false };
+  return { autoCheck: next.autoCheck !== false, manifestUrl: next.manifestUrl || '', error: null };
 });
 
 // ── Startup / Background-mode config (Settings UI + tray) ─────────────

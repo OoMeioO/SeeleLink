@@ -94,7 +94,7 @@ SeeleLink-<version>-mac-x64.dmg
 ## 已知限制
 
 1. **桌面自动化**：`DarwinControl.cjs` 是有限实现。截图可用；鼠标/键盘依赖可选的 `cliclick`（`brew install cliclick`）+ 辅助功能权限，但能力位仍为 `automation:false`，主进程会拒绝 `control:mouse:*` / `control:keyboard:*`（**设计如此**）。MCP 键盘工具（`control_keyboard_*`）共用同一个能力门禁，不会绕过 Control API 的拒绝。需要完整自动化时再实现 CGEvent 并打开能力位。
-2. **自动更新**：应用内 GitHub Release 检查仍走 `.pkg` 安装器（非 Squirrel 静默替换），要求资产带有效 `sha256` digest 并校验大小/哈希后再打开安装器，需要用户确认 + 管理员密码；本地/受控升级使用 `npm run mac:build:upgrade` + `npm run mac:upgrade` 的 zip 原地升级（见上文）。
+2. **自动更新**：应用内「设置 → 关于与更新 → 软件更新」已改为 OTA 清单流程：读取 `update-manifest.json`（默认 Gitee raw main，可配置自定义更新源）→ 下载 zip → 校验 SHA-256 与固定代码签名 → 原子替换 `/Applications/SeeleLink.app`（失败回滚并保留旧版备份）→ 自动重启；全程保留 `~/.seelelink` 与钥匙串（见 `docs/RELEASE.md`「应用内 OTA 升级」）。命令行 `npm run mac:upgrade -- <zip>` 仍可用于离线/手工升级。
 3. **登录项隐藏启动**：macOS 登录项不支持 `--hidden` 参数；应用用 `wasOpenedAtLogin + launchHidden` 判断是否隐藏启动。macOS 13+ 可能需要在“系统设置 → 通用 → 登录项”允许。
 4. **ADB Bridge**：需要系统 SSH 客户端（macOS 自带 `/usr/bin/ssh`）。若 PATH 异常，应用会回退到 `/usr/local/bin/ssh`、`/opt/homebrew/bin/ssh`、`which ssh`。
 5. **IR 小板**：macOS 的 `SerialPort.list()` 可能不提供 `pnpId`/`manufacturer`；应用会额外匹配 `friendlyName`、`serialNumber` 和 `/dev/cu.usb*` 路径。

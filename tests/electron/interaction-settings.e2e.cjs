@@ -482,7 +482,37 @@ async function main() {
       check('SETTINGS-ABOUT', '关于与更新: version info, 检查更新 button, 自动检查更新 toggle persists',
         about.version.includes('SeeleLink') && about.check && about.autoCheck && autoAfter !== autoBefore && cfg().settings?.update?.autoCheck === autoBefore,
         { autoCheckFlipped: true }, { about: { version: about.version.slice(0, 80), check: about.check, autoCheck: about.autoCheck }, autoBefore, autoAfter });
-      rec.record('SETTINGS-UPDATE-CHECK', '检查更新 (skipped: would contact GitHub Releases)', 'SKIP', 'network update check', 'not clicked');
+      // Custom OTA update source: rejects insecure public http, saves https, clears back to default
+      try {
+        const srcUi = await win.evaluate(() => ({
+          manifestInput: !!document.querySelector('[data-testid="update-manifest-url"]'),
+          saveBtn: !!document.querySelector('[data-testid="update-manifest-url-save"]'),
+          currentVersion: document.querySelector('[data-testid="update-current-version"]')?.textContent?.trim() || '',
+        }));
+        await win.locator('[data-testid="update-manifest-url"]').fill('http://example.com/update-manifest.json');
+        await win.click('[data-testid="update-manifest-url-save"]');
+        await H.sleep(350);
+        const badMsg = await win.evaluate(() => document.querySelector('[data-testid="update-manifest-url-msg"]')?.textContent?.trim() || '');
+        const badRejected = !cfg().settings?.update?.manifestUrl;
+        await win.locator('[data-testid="update-manifest-url"]').fill('https://updates.example/update-manifest.json');
+        await win.click('[data-testid="update-manifest-url-save"]');
+        await H.sleep(450);
+        const goodMsg = await win.evaluate(() => document.querySelector('[data-testid="update-manifest-url-msg"]')?.textContent?.trim() || '');
+        const savedUrl = cfg().settings?.update?.manifestUrl || '';
+        await win.locator('[data-testid="update-manifest-url"]').fill('');
+        await win.click('[data-testid="update-manifest-url-save"]');
+        await H.sleep(400);
+        const cleared = !cfg().settings?.update?.manifestUrl;
+        check('SETTINGS-UPDATE-SOURCE', '软件更新: 自定义更新源输入框拒绝公网 http，保存 https 到 config，留空恢复默认',
+          srcUi.manifestInput && srcUi.saveBtn && srcUi.currentVersion.includes('v0.')
+            && /https/.test(badMsg) && badRejected
+            && /已保存/.test(goodMsg) && savedUrl === 'https://updates.example/update-manifest.json' && cleared,
+          { rejectPublicHttp: true, savedHttps: true, cleared: true },
+          { srcUi, badMsg, badRejected, goodMsg, savedUrl, cleared });
+      } catch (e) {
+        rec.record('SETTINGS-UPDATE-SOURCE', 'custom update source', 'FAIL', 'no exception', e.stack || e.message);
+      }
+      rec.record('SETTINGS-UPDATE-CHECK', '检查更新 (skipped: would contact default Gitee manifest)', 'SKIP', 'network update check', 'not clicked');
 
       await app.shot('10-settings-about');
     } catch (e) {
