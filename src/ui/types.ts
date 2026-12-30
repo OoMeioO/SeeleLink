@@ -10,6 +10,8 @@ export interface ComPortInfo {
   pnpId?: string;
   vendorId?: string;
   productId?: string;
+  /** USB physical-port locationID (hex string, e.g. 0x1141000). */
+  locationId?: string;
 }
 
 /** Layout preset: Omni (default, N1+) or Classic (existing protocol-tab layout). */
@@ -60,6 +62,38 @@ export interface SerialConnectConfig {
   /** Optional session token; when omitted main resolves the OS-keychain device token. */
   token?: string;
   allowProbe?: boolean;
+  /** Expected USB physical-port binding for path-drift detection. */
+  serialLocationId?: string;
+  serialAdapterLabel?: string;
+  /** Allow connecting even when the saved USB binding drifted. */
+  allowDrift?: boolean;
+}
+
+export interface SerialPortDriftInfo {
+  status: 'unbound' | 'match' | 'moved' | 'drift' | 'missing' | 'unverified';
+  reason?: string;
+  message?: string;
+  portPath?: string;
+  suggestedPath?: string | null;
+  effectivePort?: string;
+}
+
+export interface SerialConnectResult {
+  ok?: boolean;
+  connected?: boolean;
+  connId?: string;
+  port?: string;
+  portPath?: string;
+  requestedPort?: string;
+  baudRate?: string | number;
+  transport?: SerialTransportKind;
+  locationId?: string | null;
+  adapterLabel?: string;
+  device?: string | null;
+  message?: string;
+  portDrift?: SerialPortDriftInfo | null;
+  code?: string;
+  error?: string;
 }
 
 export interface SerialConnectionStatus {
@@ -71,6 +105,9 @@ export interface SerialConnectionStatus {
   tcpPort?: number | null;
   device?: string | null;
   baudRate?: string | number;
+  requestedBaud?: number | null;
+  locationId?: string | null;
+  adapterLabel?: string | null;
   state: SerialConnectionState;
   isOpen: boolean;
   shared: boolean;
@@ -133,6 +170,10 @@ export interface SavedConn {
   passwordUnavailable?: boolean;
   serialPort?: string;
   baudRate?: string;
+  /** USB physical-port locationID bound to this saved serial connection. */
+  serialLocationId?: string;
+  /** Stable USB adapter label bound to this saved serial connection. */
+  serialAdapterLabel?: string;
   url?: string;
   // ── N1 connection library metadata (optional, additive) ──────────────
   /** Pinned to the 收藏 section of the unified connection library. */
@@ -632,7 +673,7 @@ export interface WindowAPI {
   onSshData: (connId: string, callback: (data: string) => void) => void;
   
   // Serial
-  serialConnect: (config: SerialConnectConfig) => Promise<void>;
+  serialConnect: (config: SerialConnectConfig) => Promise<SerialConnectResult | string>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<unknown>;
   serialList: () => Promise<ComPortInfo[]>;

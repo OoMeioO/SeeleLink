@@ -107,6 +107,22 @@ describe('decodeTermData (UTF-8 / GBK 自动探测)', () => {
     expect(out).toBe('开机状态正常:温度25度');
   });
 
+  it('recovers UTF-8 Chinese after switching to GBK (GBK stickiness regression)', () => {
+    // 先来一包 GBK 把连接推到 GBK 模式
+    expect(decodeTermData('sticky1', iconv.encode('开机状态', 'gbk'))).toBe('开机状态');
+    // 之后是合法 UTF-8 中文:GBK 也能无坏字符地解成 鑺傛祦(平局),
+    // 旧实现平局保持 GBK 导致永久乱码;新实现应切回 UTF-8。
+    expect(decodeTermData('sticky1', Buffer.from('节流, 实际25.0帧/s', 'utf8'))).toBe('节流, 实际25.0帧/s');
+    expect(encodeSerialOutbound('sticky1', '中文')).toBe('中文');
+  });
+
+  it('keeps GBK on a clean tie when the UTF-8 coincidence is not CJK', () => {
+    // GBK 的 0xCCAC=态 恰好也是合法 UTF-8(U+032C 组合符号),不是中日韩文本,
+    // 平局时应继续按 GBK 解码,避免纯 GBK 设备被误切回 UTF-8。
+    expect(decodeTermData('tiegbk', iconv.encode('开', 'gbk'))).toBe('开');
+    expect(decodeTermData('tiegbk', Buffer.from([0xCC, 0xAC]))).toBe('态');
+  });
+
   it('passes ASCII through unchanged', () => {
     expect(decodeTermData('a1', Buffer.from('hello world 123 !@#'))).toBe('hello world 123 !@#');
     expect(decodeTermData('a2', Buffer.alloc(0))).toBe('');

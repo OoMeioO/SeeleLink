@@ -9,7 +9,7 @@
  *   // Or auto-detected in App.tsx
  */
 
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, TailnetDiscoverResult } from './types.js';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, AdbBridgeTunnel, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectResult, SerialConnectionStatus, NetSerialConfig, TailnetDiscoverResult } from './types.js';
 
 export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnelStatus, OperationPreset, LogSessionStartParams, LogSessionInfo, StartupConfig, AdbDeviceStatus };
 
@@ -44,7 +44,7 @@ interface WebAPI {
 
   // --- Serial ---
   serialList: () => Promise<ComPortInfo[]>;
-  serialConnect: (config: SerialConnectConfig) => Promise<void>;
+  serialConnect: (config: SerialConnectConfig) => Promise<SerialConnectResult | string>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute: (connId: string, data: string) => Promise<unknown>;
   serialStatus: (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;
@@ -603,7 +603,7 @@ class WebAPIClient {
     return this.sendMessage('invoke', 'serial:list', {});
   }
 
-  async serialConnect(config: SerialConnectConfig): Promise<void> {
+  async serialConnect(config: SerialConnectConfig): Promise<SerialConnectResult | string> {
     return this.sendMessage('invoke', 'serial:connect', config);
   }
 

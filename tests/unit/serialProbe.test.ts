@@ -89,6 +89,26 @@ describe('serial-baud probe (B-02)', () => {
     expect(MAIN_SRC).toContain('validatePort: isValidSerialPort');
     expect(MAIN_SRC).toContain('arbiter: serialArbiter');
   });
+
+  it('rejects auto baud when autoProbe is disabled instead of silently falling back to 115200', () => {
+    expect(MAIN_SRC).toContain("err.code = 'AUTO_BAUD_DISABLED'");
+    expect(MAIN_SRC).toContain('auto baud disabled (settings.serial.autoProbe=false)');
+    expect(MAIN_SRC).not.toContain("'[Auto-detect disabled; using 115200]\\r\\n'");
+  });
+
+  it('records actual effective baud, port and USB locationID in serial log headers', () => {
+    expect(MAIN_SRC).toContain('function serialLogMeta(port, baud, portInfo, extra = {})');
+    expect(MAIN_SRC).toContain('meta.LocationID =');
+    expect(MAIN_SRC).toContain('BaudRate: String(baud)');
+    expect(MAIN_SRC).toContain('serialLogMeta(port, requestedBaud, portInfo)');
+  });
+
+  it('enriches serial:list with locationId and checks USB binding drift before connecting', () => {
+    expect(MAIN_SRC).toContain('normalizeSerialPortInfo');
+    expect(MAIN_SRC).toContain('evaluateSerialBinding');
+    expect(MAIN_SRC).toContain("err.code = 'PORT_DRIFT'");
+    expect(MAIN_SRC).toContain('locationId: result.locationId || null');
+  });
 });
 
 describe('IR board probe (B-02)', () => {

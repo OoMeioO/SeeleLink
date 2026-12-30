@@ -83,6 +83,14 @@ const { pairNetSerialTarget, unpairNetSerialTarget, sanitizePeerRecord } = requi
 const { discoverTailnetPeers } = require('./tailnet-discovery.cjs');
 const { createSerialArbiter, canonicalSerialPortKey } = require('./serial-arbiter.cjs');
 const { createPortHub: createPortHubBase, detachPortHub } = require('./serial-hub.cjs');
+const {
+  parseBaudRate,
+  normalizeSerialPortInfo,
+  serialAdapterLabel,
+  findSerialPortInfo,
+  serialBindingFromConn,
+  evaluateSerialBinding,
+} = require('./serial-identity.cjs');
 const { validateLanAllowlistEntry } = require('./lan-policy.cjs');
 const {
   findLocalIpForTarget,
@@ -2602,6 +2610,9 @@ function serialConnectionStatus(info) {
     device: fields.device || info.device || null,
     requestedDevice: fields.requestedDevice || info.requestedDevice || null,
     baudRate: info.baudRate,
+    requestedBaud: info.requestedBaud != null ? info.requestedBaud : null,
+    locationId: info.locationId || null,
+    adapterLabel: info.adapterLabel || null,
     state: fields.state,
     isOpen: !!(info.port && info.port.isOpen),
     shared: !!info.shared,
@@ -2664,11 +2675,41 @@ async function connectSerialFromRequest(connId, request, opts = {}) {
     throw new Error((request && request.error) || 'invalid serial request');
   }
   if (request.transport === 'local') {
-    const resolvedBaud = await resolveSerialBaud(request.port, request.baudRate, opts.notify || null, {
+    const ports = await listSerialPortsSafe().catch(() => []);
+    const binding = serialBindingFromConn(request);
+    const drift = evaluateSerialBinding({
+      portPath: request.port,
+      serialLocationId: binding.locationId,
+      serialAdapterLabel: binding.adapterLabel,
+      ports,
+    });
+    if (drift.status === 'drift' && request.allowDrift !== true) {
+      const err = new Error(drift.message);
+      err.code = 'PORT_DRIFT';
+      err.drift = drift;
+      throw err;
+    }
+    const effectivePort = drift.status === 'moved' && drift.suggestedPath ? drift.suggestedPath : request.port;
+    const portInfo = findSerialPortInfo(ports, effectivePort);
+    if (drift.status === 'moved' && opts.notify) opts.notify(`[${drift.message}]\r\n`);
+    if (drift.status === 'drift' && request.allowDrift === true && opts.notify) {
+      opts.notify(`[警告] ${drift.message}\r\n`);
+    }
+    const resolvedBaud = await resolveSerialBaud(effectivePort, request.baudRate, opts.notify || null, {
       allowProbe: request.allowProbe === true,
     });
-    const message = await connectSerial(connId, request.port, resolvedBaud, opts);
-    return { port: request.port, portPath: request.port, baudRate: resolvedBaud, transport: 'local', message };
+    const message = await connectSerial(connId, effectivePort, resolvedBaud, { ...opts, portInfo });
+    return {
+      port: effectivePort,
+      portPath: effectivePort,
+      requestedPort: request.port,
+      baudRate: resolvedBaud,
+      transport: 'local',
+      locationId: portInfo ? portInfo.locationId : '',
+      adapterLabel: serialAdapterLabel(portInfo) || '',
+      portDrift: drift.status === 'moved' || drift.status === 'drift' ? drift : null,
+      message,
+    };
   }
   if (request.transport === 'tcp' || request.transport === 'agent') {
     const baud = resolveNetworkBaud(request.baudRate);
@@ -2791,6 +2832,34 @@ function connectNetSerial(connId, request, opts = {}) {
   });
 }
 
+function serialLogMeta(port, baud, portInfo, extra = {}) {
+  const meta = { Port: port, BaudRate: String(baud), ...extra };
+  const info = portInfo || null;
+  meta.LocationID = (info && info.locationId) || 'unknown';
+  const adapter = serialAdapterLabel(info);
+  if (adapter) meta.Adapter = adapter;
+  return meta;
+}
+
+function serialConnectionLineSuffix(portInfo) {
+  if (!portInfo) return '';
+  const parts = [];
+  if (portInfo.locationId) parts.push('USB ' + portInfo.locationId);
+  const adapter = serialAdapterLabel(portInfo);
+  if (adapter) parts.push(adapter);
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}
+
+async function resolveSerialPortInfoForConnect(port, opts = {}) {
+  if (opts && opts.portInfo) return opts.portInfo;
+  try {
+    const ports = await listSerialPortsSafe();
+    return findSerialPortInfo(ports, port);
+  } catch (e) {
+    return null;
+  }
+}
+
 function connectSerial(connId, port, baudRate = 115200, opts = {}) {
   if (typeof opts.guard === 'function' && !opts.guard()) {
     return Promise.reject(new Error('connection ownership lost: ' + connId));
@@ -2820,16 +2889,17 @@ function connectSerial(connId, port, baudRate = 115200, opts = {}) {
       });
       if (!acq.ok) throw new Error(acq.error);
       const sharedBaud = hubBaud || requestedBaud;
-      const logId = createSessionLog('serial', `${port}_${sharedBaud}`, {
-        Port: port, BaudRate: String(sharedBaud), Shared: 'yes',
-      });
+      const sharedPortInfo = await resolveSerialPortInfoForConnect(port, opts);
+      const logId = createSessionLog('serial', `${port}_${sharedBaud}`, serialLogMeta(port, sharedBaud, sharedPortInfo, { Shared: 'yes' }));
       const info = {
         port: existingHub.transport, portPath: port, portKey, connId, baudRate: sharedBaud,
         logId, shared: true, transport: 'local', hub: existingHub, generation: existingHub.generation,
+        requestedBaud, locationId: (sharedPortInfo && sharedPortInfo.locationId) || '',
+        adapterLabel: serialAdapterLabel(sharedPortInfo) || '', portInfo: sharedPortInfo || null,
       };
       addHubSession(existingHub, info);
       if (typeof opts.onEntry === 'function') opts.onEntry(info);
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, `[Connected to ${port} at ${sharedBaud} (shared)]\r\n`);
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, `[Connected to ${port} at ${sharedBaud} (shared${serialConnectionLineSuffix(sharedPortInfo)})]\r\n`);
       return 'connected';
     }
     if (existingHub) {
@@ -2846,9 +2916,8 @@ function connectSerial(connId, port, baudRate = 115200, opts = {}) {
     });
     if (!acq.ok) throw new Error(acq.error);
 
-    const logId = createSessionLog('serial', `${port}_${requestedBaud}`, {
-      Port: port, BaudRate: String(requestedBaud),
-    });
+    const portInfo = await resolveSerialPortInfoForConnect(port, opts);
+    const logId = createSessionLog('serial', `${port}_${requestedBaud}`, serialLogMeta(port, requestedBaud, portInfo));
     let leaseHeld = true;
     let lastInfo = null;
     const releaseLease = () => {
@@ -2899,6 +2968,8 @@ function connectSerial(connId, port, baudRate = 115200, opts = {}) {
         const info = {
           port: transport, portPath: port, portKey, connId, baudRate: requestedBaud,
           logId, shared: false, transport: 'local', hub, generation: hub.generation,
+          requestedBaud, locationId: (portInfo && portInfo.locationId) || '',
+          adapterLabel: serialAdapterLabel(portInfo) || '', portInfo: portInfo || null,
         };
         lastInfo = info;
         addHubSession(hub, info);
@@ -2956,7 +3027,7 @@ function connectSerial(connId, port, baudRate = 115200, opts = {}) {
       }
 
       if (typeof opts.guard === 'function' && !opts.guard()) throw new Error('connection ownership lost: ' + connId);
-      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + requestedBaud + ']\r\n');
+      if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, '[Connected to ' + port + ' at ' + requestedBaud + serialConnectionLineSuffix(portInfo) + ']\r\n');
       return 'connected';
     } catch (e) {
       const cur = serialConnections.get(connId);
@@ -2989,12 +3060,8 @@ async function resolveSerialBaud(port, baudRate, notify, opts = {}) {
   // B-02: validate the endpoint before any probe/open.
   if (!isValidSerialPort(port)) throw new Error('invalid serial port');
   const raw = typeof baudRate === 'string' ? baudRate.trim() : baudRate;
-  const auto = raw === undefined || raw === null || raw === ''
-    || /^auto$/i.test(String(raw)) || String(raw) === '自动';
-  if (!auto) {
-    const n = parseInt(raw, 10);
-    if (Number.isFinite(n) && n > 0) return n;
-  }
+  const parsed = parseBaudRate(raw);
+  if (!parsed.auto && parsed.baud) return parsed.baud;
 
   // 同一端口已有会话(共享句柄)时沿用现有波特率,避免重新探测打断数据流
   const portKey = serialKey(port);
@@ -3010,12 +3077,14 @@ async function resolveSerialBaud(port, baudRate, notify, opts = {}) {
   }
 
   // B-02: auto baud probing is explicit opt-in (per-request allowProbe or
-  // settings.serial.autoProbe). Default falls back to 115200 without writing.
+  // settings.serial.autoProbe). Without opt-in, reject 'auto' explicitly
+  // instead of silently falling back to 115200 while the UI still says auto.
   const allowProbe = opts.allowProbe === true
     || !!(appConfig && appConfig.serial && appConfig.serial.autoProbe === true);
   if (!allowProbe) {
-    if (notify) notify('[Auto-detect disabled; using 115200]\r\n');
-    return 115200;
+    const err = new Error('auto baud disabled (settings.serial.autoProbe=false): select an explicit baud rate (e.g. 115200 or 921600) or enable autoProbe');
+    err.code = 'AUTO_BAUD_DISABLED';
+    throw err;
   }
 
   // Never probe a port currently leased by Serial/IR/probe.
@@ -3075,14 +3144,9 @@ async function listSerialPortsSafe() {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        const mapped = ports.map(p => ({
-          path: p.path,
-          manufacturer: p.manufacturer || '',
-          serialNumber: p.serialNumber || '',
-          pnpId: p.pnpId || '',
-          vendorId: p.vendorId || '',
-          productId: p.productId || '',
-        })).filter(p => p.path && adapter.serialAccept(p.path));
+        const mapped = ports
+          .map(p => normalizeSerialPortInfo(p))
+          .filter(p => p && p.path && adapter.serialAccept(p.path));
         lastGoodSerialList = mapped;
         resolve(mapped);
       }).catch((e) => {
@@ -5419,6 +5483,9 @@ function buildMcpTools() {
           tls: { type: 'boolean', description: 'Use TLS (https/wss) for transport=agent (default false; WireGuard already encrypts tailnet traffic)' },
           reconnect: { type: 'boolean', description: 'Auto-reconnect with exponential backoff for network transports (default true)' },
           allowProbe: { type: 'boolean', description: 'Explicit opt-in to write auto-baud probe bytes when baudRate=auto (default false; also settings.serial.autoProbe)' },
+          serialLocationId: { type: 'string', description: 'Expected USB physical-port locationID for path-drift detection (optional)' },
+          serialAdapterLabel: { type: 'string', description: 'Expected USB adapter label for path-drift detection (optional)' },
+          allowDrift: { type: 'boolean', description: 'Allow connecting even if the saved USB binding drifted (default false)' },
         },
         required: ['id'],
       },
@@ -6928,11 +6995,15 @@ async function startMcpServer(cfg) {
               tls: args.tls,
               reconnect: args.reconnect,
               allowProbe: args.allowProbe,
+              serialLocationId: args.serialLocationId,
+              serialAdapterLabel: args.serialAdapterLabel,
+              allowDrift: args.allowDrift,
             });
             if (!request.ok) return { content: [{ type: 'text', text: request.error }], isError: true };
             try {
               const result = await connectSerialFromRequest(args.id, request, {});
-              return { content: [{ type: 'text', text: 'Serial ' + result.port + ' connected [' + args.id + '] at ' + result.baudRate }] };
+              const loc = result.locationId ? ' (USB ' + result.locationId + ')' : '';
+              return { content: [{ type: 'text', text: 'Serial ' + result.port + ' connected [' + args.id + '] at ' + result.baudRate + loc }] };
             } catch (e) {
               return { content: [{ type: 'text', text: e.message }], isError: true };
             }
@@ -8670,10 +8741,14 @@ async function handleControlCommand(req, context = {}) {
           connected: true,
           connId,
           port: result.port,
+          requestedPort: result.requestedPort || request.port,
           baudRate: result.baudRate,
           transport: result.transport,
+          locationId: result.locationId || null,
+          adapterLabel: result.adapterLabel || '',
           device: request.device || null,
           message: result.message,
+          ...(result.portDrift ? { portDrift: result.portDrift } : {}),
         };
       } catch (e) {
         return { connected: false, code: e.code || 'CONNECT_FAILED', error: e.message };
@@ -10075,7 +10150,21 @@ ipcMain.handle('serial:connect', async (event, params) => {
         if (mainWindow) mainWindow.webContents.send('serial:data:' + connId, msg);
       },
     });
-    return result.message;
+    return {
+      ok: true,
+      connected: true,
+      connId,
+      port: result.port,
+      portPath: result.portPath,
+      requestedPort: result.requestedPort || request.port,
+      baudRate: result.baudRate,
+      transport: result.transport,
+      locationId: result.locationId || null,
+      adapterLabel: result.adapterLabel || '',
+      device: request.device || null,
+      message: result.message,
+      ...(result.portDrift ? { portDrift: result.portDrift } : {}),
+    };
   } catch (e) {
     const friendly = request.transport === 'local' ? friendlySerialError(request.port, e) : e.message;
     log('Serial connect error:', e.message);

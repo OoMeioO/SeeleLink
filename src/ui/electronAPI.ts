@@ -4,9 +4,9 @@
  * All IPC communication flows through this module. Shared types (SavedConn,
  * ComPortInfo) are imported from ./types.ts to avoid duplication.
  */
-import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult } from './types';
+import type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectResult, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult } from './types';
 
-export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult };
+export type { SavedConn, ComPortInfo, AndroidDevice, AndroidHierarchy, AndroidPageInfo, AndroidStreamInfo, AndroidVideoEvent, AndroidControlEvent, ControlApiConfig, McpApiConfig, McpCopyConfigResult, McpSetConfigResult, LogConfig, FtpFileEntry, FtpProgressEvent, StartupConfig, AdbDeviceStatus, AdbBridgeStatus, AdbBridgeTunnelCfg, AdbBridgeTunnel, AdbBridgeTunnelStatus, SerialPresetButton, UpdateState, UpdateConfig, AppCapabilities, SerialConnectConfig, SerialConnectResult, SerialConnectionStatus, NetSerialConfig, NetSerialPeer, TailnetDiscoverResult };
 
 /** SSH 路径跟随文件面板的目录项 */
 export interface SshFileEntry {
@@ -96,7 +96,7 @@ export interface ElectronAPI {
   // --- Serial ---
   serialList:      () => Promise<ComPortInfo[]>;
   serialDetectBaud: (port: string, opts?: { force?: boolean; allowProbe?: boolean }) => Promise<{ ok: boolean; baud?: number; reason?: string; error?: string; cached?: boolean }>;
-  serialConnect:   (config: SerialConnectConfig) => Promise<void>;
+  serialConnect:   (config: SerialConnectConfig) => Promise<SerialConnectResult | string>;
   serialDisconnect: (connId: string) => Promise<void>;
   serialExecute:   (connId: string, data: string) => Promise<unknown>;
   serialStatus:    (connId?: string) => Promise<{ ok: boolean; connections: SerialConnectionStatus[] }>;

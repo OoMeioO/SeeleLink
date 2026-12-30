@@ -56,7 +56,10 @@ function decryptPassword(encryptedText) {
 // 板串口日志)。策略是**逐包比较 + 沿用当前模式**:
 //   1) 先剥掉末尾不完整的 UTF-8 多字节序列,carry 到下一包续接;
 //   2) 同一包分别按 UTF-8(非 fatal)和 GBK 解码,数替换符 U+FFFD;
-//   3) 只有"另一种编码明显更少坏字符"才切换,数量相同则维持当前模式。
+//   3) 只有"另一种编码明显更少坏字符"才切换;数量相同时一般维持当前模式,
+//      但当前是 GBK 且本包是干净的 UTF-8 中日韩文本时切回 UTF-8(修 GBK 粘滞:
+//      一旦因噪声切到 GBK,后续合法 UTF-8 中文会被按 GBK 解成 鑺傛祦 且平局
+//      永远回不来)。
 // 旧实现是"UTF-8 一旦失败就永久切 GBK 且不回跳",串口上一个噪声字节(线路毛刺、
 // 8-bit 转义字节、二进制碎片)就会把整条连接永久变成 GBK,导致之后所有合法 UTF-8
 // 中文被按 GBK 解码(如 节流→鑺傛祦)。改成比较后,一个坏字节(两种编码都是 1 个
@@ -69,6 +72,20 @@ function countReplacement(s) {
   let n = 0;
   for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 0xFFFD) n++;
   return n;
+}
+
+// UTF-8 文本里的中日韩字符(汉字/假名/谚文):GBK 巧合双字节对按 UTF-8 解码
+// 通常落到组合符号/标点(如 CCAC→U+032C、D7B4→U+05F4),不会命中这里。
+function hasCjkText(s) {
+  for (let i = 0; i < s.length; i++) {
+    const cp = s.codePointAt(i);
+    if (cp > 0xFFFF) i++;
+    if ((cp >= 0x4E00 && cp <= 0x9FFF)
+      || (cp >= 0x3400 && cp <= 0x4DBF)
+      || (cp >= 0x3040 && cp <= 0x30FF)
+      || (cp >= 0xAC00 && cp <= 0xD7AF)) return true;
+  }
+  return false;
 }
 
 // 末尾不完整 UTF-8 序列的字节数(需留到下一包);0 表示落在字符边界上,
@@ -115,7 +132,14 @@ function decodeTermData(connId, data) {
   // 以当前模式为基准:只有对方"明显更好"才切换。数量相同则维持现状,
   // 这样纯 GBK 设备(分包边界可能恰好是合法 UTF-8,如 CCAC=态)不会被误切回
   // UTF-8,而 UTF-8 连接上的一个噪声字节(两边都是 1 个 U+FFFD)也不会被切成 GBK。
-  const useGbk = st.gbk ? gbkBad <= utf8Bad : gbkBad < utf8Bad;
+  // 例外:当前是 GBK 且这一包是干净的 UTF-8 中日韩文本(utf8Bad === 0),平局
+  // 时切回 UTF-8,否则一旦切到 GBK 就再也解不出后续合法 UTF-8 中文(GBK 粘滞)。
+  let useGbk;
+  if (!st.gbk) useGbk = gbkBad < utf8Bad;
+  else if (gbkBad < utf8Bad) useGbk = true;
+  else if (gbkBad > utf8Bad) useGbk = false;
+  else if (gbkBad === utf8Bad && utf8Bad === 0 && hasCjkText(utf8Text)) useGbk = false;
+  else useGbk = true;
   if (!useGbk) { st.gbk = false; return utf8Text; }
 
   st.gbk = true;

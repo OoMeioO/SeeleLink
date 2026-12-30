@@ -61,6 +61,23 @@ describe('normalizeSerialConnectRequest — legacy local payload compatibility',
     expect(normalizeSerialConnectRequest(null).ok).toBe(false);
   });
 
+  it('passes USB binding fields and allowDrift through for local requests', () => {
+    const r = normalizeSerialConnectRequest({
+      connId: 'c1',
+      port: '/dev/cu.usbserial-11410',
+      baudRate: '115200',
+      serialLocationId: '0x1141000',
+      serialAdapterLabel: 'Prolific 067b:2303',
+      allowDrift: true,
+    });
+    expect(r.ok).toBe(true);
+    expect(r.serialLocationId).toBe('0x1141000');
+    expect(r.serialAdapterLabel).toBe('Prolific 067b:2303');
+    expect(r.allowDrift).toBe(true);
+    const legacy = normalizeSerialConnectRequest({ connId: 'c2', port: 'COM3' });
+    expect(legacy.allowDrift).toBe(false);
+  });
+
   it('returns structured error codes for pre-validation failures', () => {
     expect(normalizeSerialConnectRequest(null)).toMatchObject({ ok: false, code: 'INVALID_REQUEST' });
     expect(normalizeSerialConnectRequest({ connId: 'c', port: 'not-a-port' })).toMatchObject({ ok: false, code: 'INVALID_PORT' });

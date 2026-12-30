@@ -105,7 +105,7 @@ async function main() {
       await submitForm(win, async () => {
         await win.locator('[data-testid="conn-name"]').fill('交互串口');
         await win.locator('[data-testid="conn-serial-port"]').selectOption('/dev/cu.seelelink-fake0');
-        await win.locator('[data-testid="conn-baud"]').fill('auto');
+        await win.locator('[data-testid="conn-baud"]').selectOption('115200');
       });
       // FTP (local mock server)
       await openPickerOption(win, 'ftp');

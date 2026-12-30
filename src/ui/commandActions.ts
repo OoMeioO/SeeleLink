@@ -235,7 +235,7 @@ export const COMMAND_ACTIONS: CommandActionDef[] = [
   {
     id: 'serial:connect',
     label: '新建串口连接',
-    hint: '扫描本机串口并新建连接（8N1 / 自动波特率）',
+    hint: '扫描本机串口并新建连接（8N1 / 显式波特率 + USB 物理口绑定）',
     section: 'actions',
     common: true,
     keywords: ['串口', 'serial', 'com', '波特率', '扫描', '新建'],

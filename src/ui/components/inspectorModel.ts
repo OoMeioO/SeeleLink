@@ -109,6 +109,13 @@ export function buildInspectorDetailRows(input: BuildInspectorDetailInput): Insp
       break;
     case 'serial':
       if (conn.serialPort) rows.push({ label: '串口', value: conn.serialPort, mono: true });
+      if (conn.serialLocationId) {
+        rows.push({
+          label: 'USB 物理口',
+          value: `${conn.serialLocationId}${conn.serialAdapterLabel ? ' · ' + conn.serialAdapterLabel : ''}`,
+          mono: true,
+        });
+      }
       rows.push({ label: '串口参数', value: `${conn.baudRate || '—'} · 8N1`, mono: true });
       break;
     case 'netserial': {

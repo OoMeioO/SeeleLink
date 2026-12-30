@@ -15,9 +15,11 @@ import { SerialPresetBar } from '../../components/SerialPresetBar.js';
 import { ConfirmDialog } from '../../components/ui';
 import { connectNetSerialSession } from '../../netSerialClient.js';
 import { useSessionStatusStore } from '../../store/sessionStatusStore.js';
+import { useWorkspaceStore } from '../../store/workspaceStore.js';
 import { describeConnectionError } from '../../components/connectionErrorModel.js';
 import { connectionEndpoint } from '../../connectionFormat.js';
 import type { TerminalHandle, ProtocolAdapter } from '../core/types.js';
+import type { SavedConn, SerialConnectResult } from '../../types.js';
 
 export interface TerminalPanelTab {
   id: string;
@@ -32,6 +34,8 @@ export interface TerminalPanelTab {
     password?: string;
     serialPort?: string;
     baudRate?: string;
+    serialLocationId?: string;
+    serialAdapterLabel?: string;
     url?: string;
     // Tailnet network serial session (type === 'netserial')
     serialTransport?: 'local' | 'tcp' | 'agent';
@@ -269,9 +273,26 @@ export function TerminalPanel({ connTabs, activeConnTabId, visibleTabIds, onTerm
             assertConnectOk(await electronAPI.cmdConnect(connId));
             await electronAPI.cmdReady(connId);
             break;
-          case 'serial':
-            assertConnectOk(await electronAPI.serialConnect({ connId, port: conn.serialPort!, baudRate: conn.baudRate! }));
+          case 'serial': {
+            const serialRes = await electronAPI.serialConnect({
+              connId,
+              port: conn.serialPort!,
+              baudRate: conn.baudRate!,
+              ...(conn.serialLocationId ? { serialLocationId: conn.serialLocationId } : {}),
+              ...(conn.serialAdapterLabel ? { serialAdapterLabel: conn.serialAdapterLabel } : {}),
+            });
+            assertConnectOk(serialRes);
+            if (serialRes && typeof serialRes === 'object' && (serialRes as SerialConnectResult).ok !== false) {
+              const info = serialRes as SerialConnectResult;
+              const patch: Partial<SavedConn> = {};
+              if (info.baudRate !== undefined && info.baudRate !== null) patch.baudRate = String(info.baudRate);
+              if (info.port) patch.serialPort = info.port;
+              if (info.locationId) patch.serialLocationId = info.locationId;
+              if (info.adapterLabel) patch.serialAdapterLabel = info.adapterLabel;
+              if (Object.keys(patch).length > 0) useWorkspaceStore.getState().updateConn(tab.id, patch);
+            }
             break;
+          }
           case 'netserial': {
             const r = await connectNetSerialSession(connId, conn as Parameters<typeof connectNetSerialSession>[1]);
             if (!r.ok) {

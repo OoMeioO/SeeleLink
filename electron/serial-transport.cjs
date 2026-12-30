@@ -109,6 +109,12 @@ function normalizeSerialConnectRequest(params, opts = {}) {
       tcpPort: null,
       baudRate,
       allowProbe,
+      // Optional USB physical-port binding (locationID / adapter label) for
+      // path-drift detection. Legacy callers omit these fields.
+      serialLocationId: raw.serialLocationId !== undefined ? raw.serialLocationId
+        : (raw.serialUsbLocationId !== undefined ? raw.serialUsbLocationId : raw.locationId),
+      serialAdapterLabel: raw.serialAdapterLabel !== undefined ? raw.serialAdapterLabel : raw.adapterLabel,
+      allowDrift: raw.allowDrift === true,
       target: null,
     };
   }

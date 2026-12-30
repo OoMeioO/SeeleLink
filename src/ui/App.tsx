@@ -46,6 +46,15 @@ import {
   DEFAULT_LAYOUT_PRESET,
   normalizeLayoutPreset,
 } from './store/uiPrefs';
+import {
+  DEFAULT_SERIAL_BAUD,
+  explicitSerialBaud,
+  isAutoSerialBaud,
+  evaluateSerialPortBinding,
+  serialPortOptionLabel,
+  serialBindingFieldsForPort,
+  serialBaudOptions,
+} from './serialIdentity';
 import { useUiStore, persistRestorableActiveView } from './store/uiStore';
 import { CommandPalette } from './components/CommandPalette';
 import { ShortcutsSheet } from './components/ShortcutsSheet';
@@ -280,10 +289,12 @@ export default function App() {
   const applySwitchTabRef = useRef<(tab: TabType) => void>(() => {});
   const [form, setForm] = useState({
     name: '', host: '', port: '22', username: '', password: '',
-    serialPort: '', baudRate: '115200', url: 'ws://localhost:8080'
+    serialPort: '', baudRate: '115200', serialLocationId: '', serialAdapterLabel: '',
+    url: 'ws://localhost:8080'
   });
   const [editingConn, setEditingConn] = useState<SavedConn | null>(null);
   const [availableComPorts, setAvailableComPorts] = useState<ComPortInfo[]>([]);
+  const [serialBaud, setSerialBaud] = useState(DEFAULT_SERIAL_BAUD);
   const [searchQuery, setSearchQuery] = useState('');
   const [apiReady, setApiReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -914,34 +925,51 @@ export default function App() {
 
   // 打开会话(terminal 类型可多开;ftp 同连接去重聚焦)
   const openConnection = useCallback((conn: SavedConn) => {
-    if (conn.id) {
-      useUiStore.getState().markConnectionUsed(conn.id);
-      useWorkspaceStore.getState().touchConnection(conn.id);
+    let targetConn = conn;
+    if (conn.type === 'serial') {
+      const binding = evaluateSerialPortBinding(conn, availableComPorts);
+      if (binding.status === 'drift') {
+        showToast(binding.message);
+        return false;
+      }
+      if (binding.status === 'moved' && binding.suggestedPath) {
+        targetConn = { ...targetConn, serialPort: binding.suggestedPath };
+        showToast(binding.message);
+      }
+      if (isAutoSerialBaud(targetConn.baudRate)) {
+        targetConn = { ...targetConn, baudRate: serialBaud };
+        showToast(`已使用显式波特率 ${serialBaud}（不再使用自动波特率）`);
+      }
+    }
+    if (targetConn.id) {
+      useUiStore.getState().markConnectionUsed(targetConn.id);
+      useWorkspaceStore.getState().touchConnection(targetConn.id);
     }
     // Opening from the library/palette returns to a single pane; split-open
     // (palette ⌘↵) re-applies splitLayout right after opening.
     clearActiveSplit();
-    const tabForType = SESSION_KIND_TO_TAB[conn.type as SessionKind] || 'ssh';
+    const tabForType = SESSION_KIND_TO_TAB[targetConn.type as SessionKind] || 'ssh';
     setActiveTab(tabForType);
-    if (conn.type === 'ftp') {
-      const existing = ftpSessions.find(t => t.conn?.id === conn.id);
+    if (targetConn.type === 'ftp') {
+      const existing = ftpSessions.find(t => t.conn?.id === targetConn.id);
       if (existing) {
         wsActivate(existing.key);
         useUiStore.getState().setActiveView({ kind: 'session', key: existing.key });
-        return;
+        return true;
       }
       const connId = 'ftpsess-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 6);
-      const key = wsOpen({ kind: 'ftp', connId, title: conn.name, conn });
+      const key = wsOpen({ kind: 'ftp', connId, title: targetConn.name, conn: targetConn });
       useUiStore.getState().setActiveView({ kind: 'session', key });
-      return;
+      return true;
     }
     const connId = `tab-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-    const key = wsOpen({ kind: conn.type as SessionKind, connId, title: conn.name, conn });
+    const key = wsOpen({ kind: targetConn.type as SessionKind, connId, title: targetConn.name, conn: targetConn });
     useUiStore.getState().setActiveView({ kind: 'session', key });
-  }, [clearActiveSplit, ftpSessions, wsOpen, wsActivate]);
+    return true;
+  }, [clearActiveSplit, ftpSessions, wsOpen, wsActivate, availableComPorts, serialBaud, showToast]);
 
-  // Serial 页"可用串口"列表点击 → 自动探测波特率后打开会话
-  // (先试 115200,不通再扫常见档位,全不通兜底 115200;不落库,和 Android 设备列表一致)
+  // Serial 页"可用串口"列表点击 → 用 Serial 页显式选择的波特率打开会话
+  // (不再使用「自动」伪装;不落库,和 Android 设备列表一致)
   // M-4: 同端口已打开则聚焦;已有同端口保存连接则复用保存连接(显示已保存名);
   // 临时会话优先用设备描述命名,而不是原始设备路径。
   const openSerialPort = useCallback((portPath: string) => {
@@ -961,9 +989,10 @@ export default function App() {
     const title = resolveSerialSessionTitle({ portInfo, portPath });
     openConnection({
       id: 'serial-' + portPath, name: title, type: 'serial',
-      serialPort: portPath, baudRate: 'auto',
+      serialPort: portPath, baudRate: serialBaud,
+      ...serialBindingFieldsForPort(portInfo),
     });
-  }, [sessions, savedConns, availableComPorts, wsActivate, openConnection]);
+  }, [sessions, savedConns, availableComPorts, wsActivate, openConnection, serialBaud]);
 
   // Tailnet 串口：用当前连接参数（传输/端口/波特率/重连/Agent 设备/TLS/内存 Token）
   // 为已配对节点打开网络串口会话；Token 只进 netSerialStore 内存并在 serialConnect
@@ -1659,7 +1688,9 @@ export default function App() {
     username: conn.username || '',
     password: '',
     serialPort: conn.serialPort || '',
-    baudRate: conn.baudRate || '115200',
+    baudRate: explicitSerialBaud(conn.baudRate, DEFAULT_SERIAL_BAUD),
+    serialLocationId: conn.serialLocationId || '',
+    serialAdapterLabel: conn.serialAdapterLabel || '',
     url: conn.url || 'ws://localhost:8080',
   }), []);
 
@@ -3212,6 +3243,8 @@ export default function App() {
             onNewFtp={() => openConnectionForm('ftp')}
             onOpenLocalShell={openLocalShell}
             serialPorts={availableComPorts}
+            serialBaud={serialBaud}
+            onSerialBaudChange={setSerialBaud}
             onRefreshSerial={refreshSerialPorts}
             onConnectSerial={openSerialPort}
             onConnectNetSerial={openNetSerialSession}
@@ -3275,6 +3308,16 @@ export default function App() {
               <div style={{ borderBottom: `1px solid ${colors.border}`, padding: '4px 0 6px' }}>
                 <div style={{ padding: '4px 16px', fontSize: 10, color: colors.textTertiary, letterSpacing: '0.5px', textTransform: 'uppercase', display: 'flex', alignItems: 'center', gap: 6 }}>
                   <Cable size={11} style={{ verticalAlign: 'middle' }} /> 可用串口 ({availableComPorts.length})
+                  <select
+                    data-testid="classic-serial-baud"
+                    aria-label="串口波特率"
+                    title="连接波特率（显式选择，不再自动探测）"
+                    value={serialBaud}
+                    onChange={e => setSerialBaud(e.target.value)}
+                    style={{ marginLeft: 'auto', fontSize: 10, color: colors.textSecondary, backgroundColor: colors.bg, border: `1px solid ${colors.border}`, borderRadius: 4, padding: '1px 2px' }}
+                  >
+                    {serialBaudOptions(serialBaud).map(b => <option key={b} value={b}>{b}</option>)}
+                  </select>
                 </div>
                 {availableComPorts.length === 0 ? (
                   <div style={{ padding: '2px 16px 4px', fontSize: 11, color: colors.textTertiary }}>未检测到串口设备</div>
@@ -3284,15 +3327,16 @@ export default function App() {
                     <div
                       key={p.path}
                       data-testid={`classic-serial-${p.path}`}
+                      data-serial-location-id={p.locationId || ''}
                       onClick={() => openSerialPort(p.path)}
-                      title={`${p.path}${p.manufacturer ? ' — ' + p.manufacturer : ''} · 自动波特率`}
+                      title={`${serialPortOptionLabel(p)} · ${serialBaud} 8N1`}
                       style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '2px 8px', padding: '6px 10px', cursor: 'pointer', borderRadius: theme.radius.md }}
                       onMouseEnter={e => { e.currentTarget.style.backgroundColor = colors.bgHover; }}
                       onMouseLeave={e => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                     >
                       <Cable size={13} style={{ color: opened ? colors.success : colors.primary, flexShrink: 0 }} />
                       <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: colors.text }}>{p.path}</span>
-                      <span style={{ fontSize: 10, color: colors.textTertiary, flexShrink: 0 }}>{p.manufacturer || '自动'}</span>
+                      <span style={{ fontSize: 10, color: colors.textTertiary, flexShrink: 0 }}>{p.manufacturer || (p.locationId ? '@' + p.locationId : '串口')}</span>
                     </div>
                   );
                 })}
@@ -3766,7 +3810,7 @@ export default function App() {
             setShowModal(false);
             setNewConnTab(null);
             setEditingConn(null);
-            setForm({ name: '', host: '', port: '22', username: '', password: '', serialPort: '', baudRate: '115200', url: 'ws://localhost:8080' });
+            setForm({ name: '', host: '', port: '22', username: '', password: '', serialPort: '', baudRate: '115200', serialLocationId: '', serialAdapterLabel: '', url: 'ws://localhost:8080' });
           }}
           onClose={() => { setShowModal(false); setNewConnTab(null); setEditingConn(null); }}
         />
@@ -3796,8 +3840,7 @@ export default function App() {
         nextThemeName={nextDesignTheme?.name}
         layoutPreset={layoutPreset}
         onOpenConnection={(conn) => {
-          openConnection(conn);
-          showToast(`已打开连接：${conn.name}`);
+          if (openConnection(conn)) showToast(`已打开连接：${conn.name}`);
         }}
         onActivateSession={(sess) => {
           activateSession(sess);
@@ -4517,7 +4560,10 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
 }) {
   const { theme, styles } = useTheme();
   const colors = theme.colors;
-  const [localForm, setLocalForm] = useState(form);
+  const [localForm, setLocalForm] = useState<ModalForm>(() => ({
+    ...form,
+    baudRate: form.baudRate && !isAutoSerialBaud(form.baudRate) ? String(form.baudRate) : DEFAULT_SERIAL_BAUD,
+  }));
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -4537,8 +4583,25 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
   }, [activeTab, refreshPorts]);
 
   const dirty = JSON.stringify(localForm) !== JSON.stringify(form);
+  const selectedPortInfo = activeTab === 'serial'
+    ? availableComPorts.find(p => p.path === localForm.serialPort) || null
+    : null;
+  const selectedBinding = serialBindingFieldsForPort(selectedPortInfo);
+  const willBindCurrentPort = !localForm.serialLocationId && !!selectedBinding.serialLocationId;
+  const willRebindCurrentPort = !!(localForm.serialLocationId && selectedBinding.serialLocationId
+    && localForm.serialLocationId !== selectedBinding.serialLocationId);
 
   const handleSave = async () => {
+    if (activeTab === 'serial' && isAutoSerialBaud(localForm.baudRate)) {
+      setSaveError('请选择显式波特率（不再支持自动波特率）');
+      return;
+    }
+    const binding = activeTab === 'serial'
+      ? {
+        serialLocationId: selectedPortInfo ? (serialBindingFieldsForPort(selectedPortInfo).serialLocationId || '') : (localForm.serialLocationId || ''),
+        serialAdapterLabel: selectedPortInfo ? (serialBindingFieldsForPort(selectedPortInfo).serialAdapterLabel || '') : (localForm.serialAdapterLabel || ''),
+      }
+      : { serialLocationId: '', serialAdapterLabel: '' };
     const base: SavedConn = editing
       ? { ...editing }
       : { id: `conn-${Date.now()}`, name: '', type: activeTab as SavedConn['type'] };
@@ -4552,8 +4615,12 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
       username: localForm.username,
       serialPort: localForm.serialPort,
       baudRate: localForm.baudRate,
+      ...(binding.serialLocationId ? { serialLocationId: binding.serialLocationId } : {}),
+      ...(binding.serialAdapterLabel ? { serialAdapterLabel: binding.serialAdapterLabel } : {}),
       url: localForm.url,
     };
+    if (!binding.serialLocationId) delete conn.serialLocationId;
+    if (!binding.serialAdapterLabel) delete conn.serialAdapterLabel;
     if (editing) {
       if (localForm.password) conn.password = localForm.password;
       else delete conn.password;
@@ -4619,22 +4686,63 @@ function NewConnectionModal({ activeTab, form, editing, availableComPorts, setAv
                 data-testid="conn-serial-port"
                 title="串口端口"
                 value={localForm.serialPort}
-                onChange={e => setLocalForm({ ...localForm, serialPort: e.target.value })}
+                onChange={e => {
+                  const portPath = e.target.value;
+                  const portInfo = availableComPorts.find(p => p.path === portPath);
+                  setLocalForm({
+                    ...localForm,
+                    serialPort: portPath,
+                    serialLocationId: '',
+                    serialAdapterLabel: '',
+                    ...serialBindingFieldsForPort(portInfo),
+                  });
+                }}
                 style={styles.select}
               >
                 <option value="">请选择…</option>
                 {availableComPorts.map(port => (
                   <option key={port.path} value={port.path}>
-                    {port.path}{port.manufacturer ? ` (${port.manufacturer})` : ''}
-                    {port.serialNumber ? ` #${port.serialNumber}` : ''}
+                    {serialPortOptionLabel(port)}
                   </option>
                 ))}
               </select>
               {availableComPorts.length === 0 && (
                 <div style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>未检测到串口</div>
               )}
+              {localForm.serialLocationId && (
+                <div data-testid="conn-serial-binding" style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+                  USB 物理口绑定：{localForm.serialLocationId}{localForm.serialAdapterLabel ? ` · ${localForm.serialAdapterLabel}` : ''}
+                </div>
+              )}
+              {willBindCurrentPort && (
+                <div data-testid="conn-serial-bind-hint" style={{ fontSize: 10, color: colors.textTertiary, marginTop: 4 }}>
+                  保存后将绑定当前 USB 物理口：{selectedBinding.serialLocationId}
+                </div>
+              )}
+              {willRebindCurrentPort && (
+                <div data-testid="conn-serial-rebind-hint" style={{ fontSize: 10, color: colors.warning || '#f59e0b', marginTop: 4 }}>
+                  USB 物理口已变化（{localForm.serialLocationId} → {selectedBinding.serialLocationId}），保存将重新绑定到当前端口
+                </div>
+              )}
             </div>
-            <SimpleInput label="波特率" icon={<Hash size={11} />} value={localForm.baudRate} onChange={v => setLocalForm({ ...localForm, baudRate: v })} placeholder="115200 / auto" />
+            <div style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 11, fontWeight: 500, color: colors.textSecondary, display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
+                <Hash size={11} style={{ opacity: 0.7, verticalAlign: 'middle' }} /> 波特率（显式选择）
+              </div>
+              <select
+                id="serial-baud-select"
+                data-testid="conn-baud"
+                aria-label="波特率"
+                title="连接波特率（显式选择；实际生效值会显示在连接和日志中）"
+                value={explicitSerialBaud(localForm.baudRate)}
+                onChange={e => setLocalForm({ ...localForm, baudRate: e.target.value })}
+                style={styles.select}
+              >
+                {serialBaudOptions(localForm.baudRate).map(b => (
+                  <option key={b} value={b}>{b} 8N1</option>
+                ))}
+              </select>
+            </div>
           </>
         )}
 

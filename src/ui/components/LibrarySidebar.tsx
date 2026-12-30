@@ -50,6 +50,14 @@ import { SerialPresetBar } from './SerialPresetBar';
 import { QuickKeys } from './QuickKeys';
 import { useAndroidAutoScan } from './useAndroidAutoScan';
 import { useIrAutoRefresh } from './irAutoRefresh';
+import {
+  DEFAULT_SERIAL_BAUD,
+  evaluateSerialPortBinding,
+  serialPortOptionLabel,
+  serialPortSubtitle,
+  serialBaudOptions,
+  explicitSerialBaud,
+} from '../serialIdentity';
 
 const RAIL_ICONS: Record<string, LucideIcon> = {
   ssh: Server,
@@ -125,6 +133,8 @@ export interface LibrarySidebarProps {
   onNewFtp?: () => void;
   onOpenLocalShell?: (opt: LocalShellOption) => void;
   serialPorts: ComPortInfo[];
+  serialBaud?: string;
+  onSerialBaudChange?: (baud: string) => void;
   onRefreshSerial: () => void;
   onConnectSerial: (path: string) => void;
   onConnectNetSerial: (target: { host: string; name?: string; port?: number }) => void;
@@ -222,6 +232,8 @@ export function LibrarySidebar({
   onNewFtp,
   onOpenLocalShell,
   serialPorts,
+  serialBaud = DEFAULT_SERIAL_BAUD,
+  onSerialBaudChange,
   onRefreshSerial,
   onConnectSerial,
   onConnectNetSerial,
@@ -437,6 +449,7 @@ export function LibrarySidebar({
   // ── Connection row (favorite + action menu; shared with saved rows) ──────
   const renderConnectionRow = (row: { conn: SavedConn; meta: { favorite: boolean }; endpoint: string; badge: string; icon: string; kindLabel: string }, scope = 'row') => {
     const { conn, meta } = row;
+    const serialBinding = conn.type === 'serial' ? evaluateSerialPortBinding(conn, serialPorts) : null;
     const active = isConnActive(conn.id);
     const open = isConnOpen(conn.id);
     const menuKey = `${scope}:${conn.id}`;
@@ -478,6 +491,13 @@ export function LibrarySidebar({
               flex: 1,
               minWidth: 0,
             }}>{conn.name || row.endpoint || conn.id}</span>
+            {serialBinding && serialBinding.status === 'drift' && (
+              <span
+                data-testid={`serial-drift-${conn.id}`}
+                title={serialBinding.message}
+                style={{ fontSize: 10, color: 'var(--warning, #E0A458)', flexShrink: 0 }}
+              >USB口漂移</span>
+            )}
             <span
               className={open ? 'status-dot status-dot--ok' : 'status-dot status-dot--idle'}
               title={open ? '已打开会话' : '未打开'}
@@ -744,8 +764,30 @@ export function LibrarySidebar({
 
   const renderDiscovery = () => {
     if (selectedDomain === 'serial') {
+      const baudValue = explicitSerialBaud(serialBaud, DEFAULT_SERIAL_BAUD);
       return (
         <>
+          <div style={{ padding: '0 12px 6px', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>连接波特率</span>
+            <select
+              data-testid="domain-serial-baud"
+              aria-label="串口波特率"
+              title="显式选择连接波特率（实际生效值显示在连接与日志中）"
+              value={baudValue}
+              onChange={e => onSerialBaudChange?.(e.target.value)}
+              style={{
+                marginLeft: 'auto',
+                fontSize: 10.5,
+                color: 'var(--text-secondary, #A6AAB3)',
+                backgroundColor: 'var(--surface, #17191E)',
+                border: '1px solid var(--border, #262A33)',
+                borderRadius: 5,
+                padding: '1px 4px',
+              }}
+            >
+              {serialBaudOptions(baudValue).map(b => <option key={b} value={b}>{b}</option>)}
+            </select>
+          </div>
           {serialItems.length === 0 ? (
             <div data-testid="domain-empty-serial" style={emptyLineStyle}>
               <span>未发现串口</span>
@@ -755,14 +797,15 @@ export function LibrarySidebar({
               key={p.path}
               type="button"
               data-discovery-item={`serial:${p.path}`}
+              data-serial-location-id={p.locationId || ''}
               onClick={() => onConnectSerial(p.path)}
               style={panelRowStyle}
-              title={`${p.path} · 自动波特率`}
+              title={`${serialPortOptionLabel(p)} · ${baudValue} 8N1`}
             >
               <RowIcon icon="cable" badge="serial" />
               <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1 }}>
                 <span className="mono" style={{ fontSize: 12, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{p.path}</span>
-                <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)' }}>{p.manufacturer || '自动波特率'}</span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-tertiary, #7C818C)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{serialPortSubtitle(p)}</span>
               </span>
             </button>
           ))}
